@@ -157,14 +157,12 @@ void testOnset()
     double after = 0.0;
     for (std::size_t i = on; i < on + 960; ++i) after += std::fabs(h[i]);
     CHECK(after > 0.0);
-    // T30 は始まりがあっても入力の T に戻る。分析は始まり以降だけに掛ける —
-    // 直接音と最初の反射の間の**完全な無音**は、RirAnalyzer の分析終了点の
-    // 探索 (包絡がノイズ基準を最初に下回った点) がそこで止まってしまい
-    // 2k/4k の T30 が無効になる (雑音の無い合成 RIR に固有の別の問題。
-    // 実測 RIR では隙間に背景雑音がある)
+    // T30 は始まりがあっても入力の T に戻る。RIR 全体 (直接音と最初の反射の
+    // 間の完全な無音を含む) をそのまま分析する — 以前は RirAnalyzer の分析
+    // 終了点がこの無音で止まって 2k/4k の T30 が無効になるので始まり以降だけを
+    // 分析していた (SchroederDecay の再探索で解消、2026-12-14)
     RirAnalyzer an;
-    const AcousticResult<RirAnalysisResult> res =
-        an.analyze(ArrayView<const double>(h.data() + on, h.size() - on), 48000.0);
+    const AcousticResult<RirAnalysisResult> res = an.analyze(r.value());
     CHECK(res.success());
     // 1 つの実現なので許容は ISO 3382-2 の不確かさの 2σ 相当 (125 Hz で ±12%)
     if (res.success())

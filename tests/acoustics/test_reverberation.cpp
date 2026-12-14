@@ -137,6 +137,69 @@ int main() {
         }
     }
 
+    // ── 直接音の後の無音の隙間 (ITDG) ──
+    // 雑音の無い RIR (合成・幾何音響) では直接音と最初の反射の間が完全な
+    // 無音になる。分析終了点を「平滑化包絡がノイズ基準 + margin を最初に
+    // 下回った点」だけで決めると、隙間の中で打ち切って高い帯域の T30 が無効に
+    // なっていた (2026-11-01 実測: 20 ms で 2k/4k、40 ms で 1k〜4k)。
+    // 隙間の無い RIR の直接音と残響の尾の間に無音を差し込む (尾のサンプルは
+    // そのまま後ろへずらす) ので、直接音も尾もエネルギーも同じ — 隙間の
+    // 長さによらず T30 は変わらないはず (減衰の傾きは尾だけで決まる)
+    std::printf("== silent gap after the direct sound ==\n");
+    {
+        testutil::SyntheticRirSpec spec;
+        spec.rt60 = 1.5;
+        spec.durationSeconds = 3.0;
+        spec.directDelaySeconds = 0.05;
+        // 尾は直接音より弱くする (RMS 0.02 = −34 dB)。終了点の探索は帯域包絡の
+        // 最大点より後ろから始まるので、尾の最初の 5 ms が直接音より強いと
+        // 隙間は探索範囲に入らず、従来の規則でも落ちない (RMS 0.05 では 0 件、
+        // 0.02 では 6 隙間 × 6 帯域のうち 17 件が無効になるのを実測して選んだ)
+        spec.decayNoiseRms = 0.02;
+        spec.seed = 12345u;
+        const std::vector<double> base = testutil::makeSyntheticRir(spec);
+        const std::size_t d0 =
+            static_cast<std::size_t>(spec.directDelaySeconds * spec.sampleRateHz + 0.5);
+
+        RirAnalyzerConfig cfg;
+        cfg.bandSet = BandSet::Compat6;
+        RirAnalyzer analyzer(cfg);
+        double ref[6] = {0, 0, 0, 0, 0, 0};
+        const double gapsMs[6] = {0.0, 10.0, 20.0, 40.0, 80.0, 150.0};
+        for (int g = 0; g < 6; ++g) {
+            const std::size_t gap =
+                static_cast<std::size_t>(gapsMs[g] * 1e-3 * spec.sampleRateHz + 0.5);
+            std::vector<double> h(base.size() + gap, 0.0);
+            for (std::size_t i = 0; i <= d0; ++i) h[i] = base[i];          // 直接音まで
+            for (std::size_t i = d0 + 1; i < base.size(); ++i) h[i + gap] = base[i];
+            AcousticResult<RirAnalysisResult> r = analyzer.analyze(
+                ArrayView<const double>(h.data(), h.size()), spec.sampleRateHz);
+            CHECK(r.success());
+            if (!r.success()) continue;
+            const std::vector<BandMetricsResult> &bands = r.value().bands;
+            CHECK(bands.size() == 6);
+            std::printf("  gap %3.0f ms:", gapsMs[g]);
+            for (std::size_t b = 0; b < bands.size() && b < 6; ++b) {
+                const MetricValue &t30 = bands[b].metrics.t30;
+                CHECK(t30.valid);
+                if (!t30.valid) {
+                    std::printf(" %s=INVALID", bands[b].band.label.c_str());
+                    continue;
+                }
+                std::printf(" %s=%.4f", bands[b].band.label.c_str(), t30.value);
+                if (g == 0) {
+                    ref[b] = t30.value;
+                    // 1 つの雑音実現の帯域 T30 のばらつき (ISO 3382-2 で 125 Hz
+                    // 約 7%) を見込んで、隙間なしの値は ±15% で入力の T と照合
+                    CHECK_REL(t30.value, spec.rt60, 0.15);
+                } else {
+                    CHECK_REL(t30.value, ref[b], 0.005);
+                }
+            }
+            std::printf("\n");
+        }
+    }
+
     // ── 校正状態: Absolute のときのみ絶対 SPL が valid ──
     {
         testutil::SyntheticRirSpec spec;
