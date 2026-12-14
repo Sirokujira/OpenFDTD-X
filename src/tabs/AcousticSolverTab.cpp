@@ -375,15 +375,19 @@ const bool s_i18n = [] {
         "オンで .ofdx に acoustic.ga.diffraction を書き、幾何音響ソルバーが"
         "障害物の稜線 (直方体・三角柱・角錐台) からの 1 次回折を Biot–Tolstoy–"
         "Medwin の厳密解 (剛な楔) で足す。影の側に回り込む音が出て、影の境界で"
-        "音が途切れなくなる。2 次以上の回折・反射を含む回折・曲面の縁は扱わない。"
+        "音が途切れなくなる。稜線の前後に室の壁 (床など) で 1 回ずつ鏡面反射する"
+        "経路も含む。2 次以上の回折・障害物の面での反射を含む回折・曲面の縁は"
+        "扱わない。"
         "オフ (既定) は従来どおり回折なし (キーも書かない)。FDTD は波動方程式を"
         "解くので回折はもともと含む。",
         "On: writes acoustic.ga.diffraction to the .ofdx and the geometric "
         "solver adds first-order diffraction from obstacle edges (boxes, prisms, "
         "frustums) with the Biot-Tolstoy-Medwin solution for rigid wedges, so "
         "sound reaches into the shadow and does not cut off at the shadow "
-        "boundary. Higher-order diffraction, diffraction combined with "
-        "reflections and the rims of curved obstacles are not included. Off "
+        "boundary. Paths with one specular reflection on a room wall (e.g. the "
+        "floor) before and/or after the edge are included. Higher-order "
+        "diffraction, diffraction combined with reflections on obstacle faces "
+        "and the rims of curved obstacles are not included. Off "
         "(default): no diffraction, as before (no key written). The FDTD "
         "solver already includes diffraction, as it solves the wave equation.");
     I18n::reg("acs_ga_temp", "温度 [°C]", "Temperature [°C]");
