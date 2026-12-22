@@ -209,6 +209,8 @@ const bool s_i18n = [] {
     I18n::reg("psol_grating_fmt", "格子 (fill=%1, εr %2 / %3)",
               "Grating (fill=%1, εr %2 / %3)");
     I18n::reg("psol_uniform_fmt", "一様 (εr %1)", "Uniform (εr %1)");
+    I18n::reg("psol_shaped_fmt", "円・楕円 %1 個 (内 εr %2 / 外 %3)",
+              "%1 circle(s) / ellipse(s) (εr %2 inside / %3 outside)");
     I18n::reg("psol_layer_invalid", "不正な層", "Invalid layer");
     // ハイブリッド表は手法の対応関係を示す静的な一覧 (実行連携は未実装)
     I18n::reg("psol_hy_note",
@@ -960,7 +962,12 @@ void PhotonicsSolversTab::rebuildLayerTable()
         m_layerTable->setItem(r, 0, num);
 
         const bool valid = isValidRcwaLayer(l);
-        const bool grating = (l.eps1 != l.eps2 && l.fill > 0.0 && l.fill < 1.0);
+        // 円・楕円 (rcwashape) を持つ層は fill / fill_y を使わない
+        int nShapes = 0;
+        for (const RcwaShape &sh : m_p->optical().rcwaShapes)
+            if (sh.layer == r + 1) ++nShapes;
+        const bool grating = nShapes > 0 ||
+                             (l.eps1 != l.eps2 && l.fill > 0.0 && l.fill < 1.0);
         // 材質: 一様なら n、格子なら 2 材質の n を併記
         auto nOf = [](double eps) {
             return QString::number(eps > 0 ? std::sqrt(eps) : 0.0, 'f', 3);
@@ -980,7 +987,12 @@ void PhotonicsSolversTab::rebuildLayerTable()
         m_layerTable->setItem(r, 2, th);
 
         m_layerTable->setItem(r, 3, new QTableWidgetItem(
-            grating ? I18n::tr("psol_grating_fmt")
+            nShapes > 0
+                ? I18n::tr("psol_shaped_fmt")
+                      .arg(QString::number(nShapes),
+                           QString::number(l.eps1, 'g', 4),
+                           QString::number(l.eps2, 'g', 4))
+            : grating ? I18n::tr("psol_grating_fmt")
                           .arg(QString::number(l.fill, 'g', 3),
                                QString::number(l.eps1, 'g', 4),
                                QString::number(l.eps2, 'g', 4))

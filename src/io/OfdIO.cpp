@@ -72,11 +72,11 @@ QString OfdIO::serialize(const Project &p)
     // FMM (Fourier Modal Method) は RCWA と同一手法の別名で、カーネルも
     // 同じ OpenRCWA (orcwa) を使う — 調和次数だけ FMM 設定 (fmmHarmonics)
     // を反映する。
-    // 分散極 (rcwadispersion) が 1 つでも不正なら層が不正なときと同じく
-    // RCWA 設定を丸ごと書かない (isValidRcwaConfig)。
+    // 分散極 (rcwadispersion) や円・楕円 (rcwashape) が 1 つでも不正なら
+    // 層が不正なときと同じく RCWA 設定を丸ごと書かない (isValidRcwaOptions)。
     const bool rcwaOut = (oo.solver == OpticalSolver::RCWA ||
                           oo.solver == OpticalSolver::FMM) &&
-                         isValidRcwaConfig(oo.rcwaLayerList, oo.rcwaPoles);
+                         isValidRcwaOptions(oo);
 
     // ヘッダ: orcwa のパーサは "OpenRCWA" / "OpenTHFD" しか受け付けない
     // (OpenRCWA/sol/input_data.c)。RCWA 設定を出力するときだけ切り替える。
@@ -258,6 +258,8 @@ QString OfdIO::serialize(const Project &p)
     //   rcwalayer      = <eps1r> <eps2r> <fill> <厚さ[m]> [<eps1i> <eps2i> [<fill_y>]]
     //   rcwadispersion = <layer(1..)> <side(1|2)> <einf> <ae> <be> <ce>   [rad/s]
     //   rcwaincidence  = <θ[deg]> <φ[deg]>   (planewave より優先)
+    //   rcwashape      = <layer(2..)> circle <cx> <cy> <r> | ellipse <cx> <cy> <rx> <ry>  [m]
+    //   rcwaraster     = <n>   (形状の層の格子、既定 64 は書かない)
     // 1D (rcwa2d = false かつ全層 fill_y = 1) なら従来どおり Nx Λx だけを書き、
     // 虚部・fill_y・分散が既定値のままなら行の書式も従来と 1 バイトも変えない。
     // 2D は Ny / Λy を書く (FMM は x/y とも fmmHarmonics)。
@@ -266,7 +268,7 @@ QString OfdIO::serialize(const Project &p)
         const bool fmm = (oo.solver == OpticalSolver::FMM);
         const int harmonics = fmm ? oo.fmmHarmonics : oo.rcwaNx;
         out << "rcwa = " << harmonics << " " << num(oo.rcwaPeriodX * 1e-9);
-        if (rcwaNeeds2D(oo.rcwa2d, oo.rcwaLayerList))
+        if (rcwaNeeds2D(oo))
             out << " " << (fmm ? oo.fmmHarmonics : oo.rcwaNy) << " "
                 << num(oo.rcwaPeriodY * 1e-9);
         out << "\n";
@@ -293,6 +295,18 @@ QString OfdIO::serialize(const Project &p)
                                 p.planewave().enabled))
             out << "rcwaincidence = " << num(oo.rcwaTheta_deg) << " "
                 << num(oo.rcwaPhi_deg) << "\n";
+        // 円・楕円 (形状が無ければ書かない = 従来とバイト一致)
+        for (const RcwaShape &sh : oo.rcwaShapes) {
+            out << "rcwashape = " << sh.layer
+                << (sh.ellipse ? " ellipse " : " circle ")
+                << num(sh.cx_nm * 1e-9) << " " << num(sh.cy_nm * 1e-9) << " "
+                << num(sh.rx_nm * 1e-9);
+            if (sh.ellipse)
+                out << " " << num(sh.ry_nm * 1e-9);
+            out << "\n";
+        }
+        if (oo.rcwaRaster != 64)
+            out << "rcwaraster = " << oo.rcwaRaster << "\n";
     }
 
     // ── 非線形 (TPA) / ONN 活性化キー (OpenBPM: tpa+powersweep, OpenFDTD:
@@ -627,6 +641,23 @@ bool OfdIO::parse(const QString &text, Project &project, QString *err)
             project.optical().rcwaTheta_deg = d(0);
             project.optical().rcwaPhi_deg = d(1);
         }
+        // rcwashape = <layer> circle <cx> <cy> <r> | ellipse <cx> <cy> <rx> <ry>
+        // 形状名が分からない行は extraLines に残す (下の else) — 黙って捨てない
+        else if (key == "rcwashape" &&
+                 ((t.size() == 5 && t[1] == QLatin1String("circle")) ||
+                  (t.size() == 6 && t[1] == QLatin1String("ellipse")))) {
+            RcwaShape sh;
+            sh.layer = n(0);
+            sh.ellipse = (t[1] == QLatin1String("ellipse"));
+            sh.cx_nm = d(2) * 1e9;     // m → nm
+            sh.cy_nm = d(3) * 1e9;
+            sh.rx_nm = d(4) * 1e9;
+            sh.ry_nm = sh.ellipse ? d(5) * 1e9 : sh.rx_nm;
+            project.optical().rcwaShapes.push_back(sh);
+        }
+        else if (key == "rcwaraster" && t.size() >= 1) {
+            project.optical().rcwaRaster = n(0);
+        }
         // ── 非線形 (TPA) / ONN 活性化キー ───────────────────────────────
         else if (key == "tpa" && t.size() >= 2) {
             OpticalOpts &o = project.optical();
@@ -745,6 +776,21 @@ QByteArray OfdxIO::serialize(const Project &p)
                     {"ce_rad_s", q.ce_rad_s} });
             rcwaObj["dispersion"] = poles;
         }
+        // 円・楕円 / rcwaraster — 既定 (形状なし / 64) ならキーを書かない
+        if (!o.rcwaShapes.isEmpty()) {
+            QJsonArray shapes;
+            for (const RcwaShape &sh : o.rcwaShapes) {
+                QJsonObject so{
+                    {"layer", sh.layer},
+                    {"type", sh.ellipse ? "ellipse" : "circle"},
+                    {"cx_nm", sh.cx_nm}, {"cy_nm", sh.cy_nm},
+                    {"rx_nm", sh.rx_nm} };
+                if (sh.ellipse) so["ry_nm"] = sh.ry_nm;
+                shapes.append(so);
+            }
+            rcwaObj["shapes"] = shapes;
+        }
+        if (o.rcwaRaster != 64) rcwaObj["raster"] = o.rcwaRaster;
         opt["rcwa"] = rcwaObj;
         // 順次光学系の面テーブル — 利用者が編集したときだけ書く。
         // 空 (= 既定の設計例のまま) なら **キーごと出さない** ので、
@@ -1492,6 +1538,24 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
                 o.rcwaPoles.push_back(q);
             }
         }
+        // 円・楕円 / rcwaraster — 欠落していれば .ofd から読んだ値を残す
+        if (rc.contains("shapes")) {
+            o.rcwaShapes.clear();
+            for (const QJsonValue &v : rc["shapes"].toArray()) {
+                const QJsonObject so = v.toObject();
+                RcwaShape sh;
+                sh.layer = so.value("layer").toInt(sh.layer);
+                sh.ellipse = (so.value("type").toString() == QLatin1String("ellipse"));
+                sh.cx_nm = so.value("cx_nm").toDouble(sh.cx_nm);
+                sh.cy_nm = so.value("cy_nm").toDouble(sh.cy_nm);
+                sh.rx_nm = so.value("rx_nm").toDouble(sh.rx_nm);
+                sh.ry_nm = sh.ellipse ? so.value("ry_nm").toDouble(sh.rx_nm)
+                                      : sh.rx_nm;
+                o.rcwaShapes.push_back(sh);
+            }
+        }
+        if (rc.contains("raster"))
+            o.rcwaRaster = rc.value("raster").toInt(o.rcwaRaster);
         // 面テーブル — キーが無ければ空のまま (= 既定の設計例)
         if (opt.contains("lens")) {
             o.lensSurfaces.clear();

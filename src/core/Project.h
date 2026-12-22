@@ -79,6 +79,22 @@ struct RcwaPole {
     double ce_rad_s = 0.0;     // 共鳴周波数 (≥ 0。Drude なら 0)
 };
 
+// RCWA 層の断面の円・楕円 (1 形状)。OpenRCWA の
+//   rcwashape = <layer> circle  <cx[m]> <cy[m]> <r[m]>
+//   rcwashape = <layer> ellipse <cx[m]> <cy[m]> <rx[m]> <ry[m]>
+// に 1:1 対応する (GUI は nm で保持し、書き出し時に ×1e-9 で m へ換算)。
+// 形状を 1 つ以上持つ層は、形状の和集合の内側が ε1・外側が ε2 になり、
+// RcwaLayer の fill / fill_y は使われない。形状は周期で折り返す (中心が端の
+// 円は隣の周期にも出る)。2D 格子専用で、先頭/末尾の半無限層には置けない。
+struct RcwaShape {
+    int    layer = 2;          // 層番号 (rcwaLayerList の 1 始まりの添字、2..N−1)
+    bool   ellipse = false;    // false = 円 (半径 rx_nm、ry_nm は使わない)
+    double cx_nm = 0.0;        // 中心 [nm] (周期内の座標。範囲外は周期で折り返す)
+    double cy_nm = 0.0;
+    double rx_nm = 100.0;      // 半径 [nm] (円の半径 / 楕円の x 半径)
+    double ry_nm = 100.0;      // 楕円の y 半径 [nm]
+};
+
 // レンズ面テーブルの 1 行 (レンズエディタタブ / 光解析タブが共有する)。
 // 数値も文字列で持つ — 本家の Zemax 風テーブルと同じく "Infinity" や "-" を
 // そのまま表現し、利用者が打った通りに往復させるため。
@@ -138,6 +154,12 @@ struct OpticalOpts {
     // θ = 90°) で意味が違う。既定 0 / 0 = 法線入射 (行を書かない)。
     double rcwaTheta_deg = 0.0;
     double rcwaPhi_deg = 0.0;
+    // 層の断面の円・楕円 (rcwashape 行)。既定は空 = 出力しない。形状が
+    // あれば 2D 格子で書き出す (rcwaNeeds2D)。
+    QVector<RcwaShape> rcwaShapes;
+    // 形状の層の格子の 1 軸あたりのセル数 (rcwaraster 行、4..1024)。
+    // 既定 64 はカーネルの既定と同じで、行を書かない。
+    int rcwaRaster = 64;
 
     // 順次光学系の面テーブル (レンズエディタタブ)。**空 = 既定の設計例**
     // (defaultLensSurfaces())。利用者が編集したときだけ中身が入り、
@@ -231,6 +253,38 @@ bool isValidRcwaConfig(const QVector<RcwaLayer> &layers,
                        const QVector<RcwaPole> &poles);
 // 2D 格子として書き出すか (rcwa2d が立っているか、fill_y < 1 の層がある)。
 bool rcwaNeeds2D(bool rcwa2d, const QVector<RcwaLayer> &layers);
+// 上に加えて、円・楕円の形状 (rcwashape) があれば 2D。書き出しはこちらで判定する。
+bool rcwaNeeds2D(const OpticalOpts &o);
+// 円・楕円の妥当性。層番号 2..nLayers−1 (半無限層は不可)、有限値、
+// 0 < rx ≤ Λx、0 < ry ≤ Λy (円は rx を両方に使う)。カーネル
+// (OpenRCWA/sol/input_data.c) と同じ条件。
+bool isValidRcwaShape(const RcwaShape &shape, int nLayers,
+                      double periodX_nm, double periodY_nm);
+// rcwaraster の範囲 (4..1024)。
+bool isValidRcwaRaster(int raster);
+// フォトニック結晶の格子 (光タブ PhC 節の格子タイプ・a・r/a) を RCWA の
+// 長方形セルと円に直したもの。RCWA は長方形の周期しか持たないので、三角・
+// ハニカムは Λy = √3·a の長方形セル (原始セル 2 つ分) で表す。
+struct RcwaLatticeCell {
+    double periodX_nm = 0.0;
+    double periodY_nm = 0.0;
+    QVector<RcwaShape> shapes;      // 指定した層の円 (半径 r = (r/a)·a)
+};
+// lattice: 0 = 三角 (Λx = a, Λy = √3·a、角と中心に円 = 最近接 a で 6 配位)
+//          1 = 正方 (Λx = Λy = a、中心に円)
+//          2 = ハニカム (三角格子 a に 2 点の基底、最近接 a/√3 で 3 配位。
+//              Λx = a, Λy = √3·a に円 4 つ)
+// a > 0、0 < r/a ≤ 1 (カーネルの r ≤ 周期) を満たさなければ false。
+bool rcwaLatticeCell(int lattice, double a_nm, double rOverA, int layer,
+                     RcwaLatticeCell *out);
+// o の PhC 設定 (phcLattice / phcA_nm / phcRoverA) から作ったセルを RCWA に
+// 反映する: 周期 Λx / Λy と 2D フラグを設定し、layer (1 始まり) の形状を
+// 置き換える (他の層の形状と、層の誘電率は変えない)。
+// 戻り値 0 = 反映した、1 = 格子の値が不正、2 = 層が 2..N−1 でない (何も変えない)。
+int applyRcwaLattice(OpticalOpts &o, int layer);
+// RCWA 設定全体 (層スタック + 分散極 + 形状 + rcwaraster) が orcwa へ
+// 渡せる状態か。.ofd 書き出し・実行ゲート・エンジン選択はこれで判定する。
+bool isValidRcwaOptions(const OpticalOpts &o);
 // RCWA の入射角が orcwa へ渡せるか (有限値、−90 < θ < 90)。
 bool isValidRcwaIncidence(double theta_deg, double phi_deg);
 // rcwaincidence 行を書くか。角度が既定 (0, 0) 以外のとき、または FDTD の

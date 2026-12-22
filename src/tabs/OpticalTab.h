@@ -63,6 +63,9 @@ private:
     // 分散極テーブル ↔ モデル (rcwadispersion 行)。戻り値は警告文。
     QStringList applyRcwaPoles();
     void        refreshRcwaPoles();
+    // 円・楕円テーブル ↔ モデル (rcwashape / rcwaraster 行)。戻り値は警告文。
+    QStringList applyRcwaShapes();
+    void        refreshRcwaShapes();
     void        refreshOpticalSystem();  // 面データ表 (レンズエディタと共有)
     void        updateGeoMethodView();   // 解法 → 波動ソルバー設定の有効・無効
     // Raycast 節の設定で非順次レイトレースを実行し、結果を要約する
@@ -94,6 +97,9 @@ private:
     QPushButton  *m_rcwaAdd, *m_rcwaDel;
     QTableWidget *m_rcwaPoles;      // 分散極: 層 / 材質 / ε∞ / ae / be / ce
     QPushButton  *m_rcwaPoleAdd, *m_rcwaPoleDel;
+    QTableWidget *m_rcwaShapes;     // 円・楕円: 層 / cx / cy / rx / ry (空欄 = 円) [nm]
+    QPushButton  *m_rcwaShapeAdd, *m_rcwaShapeDel;
+    QSpinBox     *m_rcwaRaster;     // 形状の層の格子 (rcwaraster)
     QLabel       *m_rcwaWarn;
     // BPM
     QComboBox *m_bpmAlgo, *m_bpmInput;
@@ -136,6 +142,10 @@ private:
     QComboBox *m_phcLattice;
     QLineEdit *m_phcA, *m_phcRa;
     QCheckBox *m_phcBand, *m_phcDefect;
+    // PhC の格子 → RCWA の円・楕円表 (ボタン操作でのみ反映、自動同期はしない)
+    QSpinBox    *m_phcRcwaLayer = nullptr;
+    QPushButton *m_phcToRcwa    = nullptr;
+    QLabel      *m_phcRcwaStatus = nullptr;
     // 近傍界→遠方界変換 (ofd_post 連携は未実装 — 設定の保存のみ)
     QComboBox *m_nfffSurface;
     QLineEdit *m_nfffDistance;

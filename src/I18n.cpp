@@ -359,6 +359,47 @@ void I18n::loadTables() {
         "(カーネルは 2 層以上を要求します)。",
         "No layers defined, so no RCWA settings are written to the .ofd file "
         "(the kernel requires at least two layers).");
+    add("opt_rcwa_shapes", "円・楕円の層 (柱・穴)", "Circles / ellipses (pillars, holes)");
+    add("opt_rcwa_shape_layer", "層", "Layer");
+    add("opt_rcwa_shape_cx", "中心 x [nm]", "Center x [nm]");
+    add("opt_rcwa_shape_cy", "中心 y [nm]", "Center y [nm]");
+    add("opt_rcwa_shape_rx", "半径 r / rx [nm]", "Radius r / rx [nm]");
+    add("opt_rcwa_shape_ry", "ry [nm] (空欄 = 円)", "ry [nm] (blank = circle)");
+    add("opt_rcwa_shape_add", "形状を追加", "Add shape");
+    add("opt_rcwa_shape_del", "選択形状を削除", "Remove selected shape");
+    add("opt_rcwa_raster", "形状の格子 (1 軸のセル数)", "Shape raster (cells per axis)");
+    add("opt_rcwa_shapes_hint",
+        "形状を持つ層は、形状の内側が ε1・外側が ε2 になります (その層の f / fy は"
+        "使いません)。柱は ε1 = 柱、ε2 = 周囲、穴は ε1 = 穴、ε2 = 母材。同じ層の"
+        "形状は和集合で、周期で折り返します (中心が端の円は隣の周期にも出ます)。"
+        "六方格子は Λy = √3·Λx の長方形セルの中心と角に円を置きます。"
+        "ry を空欄にすると円、書くと楕円です。半径は 0 < r ≤ 周期。"
+        "先頭・末尾の半無限層には置けません。形状があると 2D 格子で書き出します。"
+        "境界のセルは形状が占める面積の割合で ε1 と ε2 を混ぜます。"
+        "格子を細かくすると精度が上がり、計算量はセル数の 2 乗で増えます (既定 64)。",
+        "A layer with shapes is ε1 inside the shapes and ε2 outside (its f / fy "
+        "are not used). For pillars set ε1 = pillar, ε2 = surrounding; for holes "
+        "ε1 = hole, ε2 = host. Shapes on the same layer are united and wrap "
+        "around the period (a circle centred on an edge also appears in the "
+        "neighbouring period). A hexagonal lattice is a rectangular cell with "
+        "Λy = √3·Λx and circles at the centre and the corner. Leave ry blank "
+        "for a circle, fill it in for an ellipse. Radii must satisfy "
+        "0 < r ≤ period. Shapes cannot go on the first or last (semi-infinite) "
+        "layer. Shapes make the stack a 2-D grating. Boundary cells mix ε1 and "
+        "ε2 by the area the shape covers. A finer raster is more accurate; the "
+        "cost grows with the square of the cell count (default 64).");
+    add("opt_rcwa_warn_shape",
+        "形状 %1: 層 2..%2 (先頭/末尾の半無限層以外), 0 < rx ≤ Λx, "
+        "0 < ry ≤ Λy を満たしていません。",
+        "Shape %1: needs layer 2..%2 (not the semi-infinite first/last "
+        "layer), 0 < rx ≤ Λx, 0 < ry ≤ Λy.");
+    add("opt_rcwa_warn_raster",
+        "形状の格子は 4..1024 にしてください。",
+        "The shape raster must be within 4..1024.");
+    add("opt_rcwa_warn_2d_shape",
+        "円・楕円があるため 2D 格子として書き出します (Ny / Λy を使います)。",
+        "Circles / ellipses are present, so the stack is written as a 2-D "
+        "grating (Ny / Λy are used).");
     add("opt_bpm_section", "BPMパラメータ", "BPM parameters");
     add("opt_bpm_algo", "アルゴリズム", "Algorithm");
     add("opt_bpm_dz", "Δz ステップ [nm]", "Δz step [nm]");
@@ -576,10 +617,13 @@ void I18n::loadTables() {
     add("run_rcwa_stack_err",
         "RCWA / FMM の層スタックが空または不正なため実行できません。\n"
         "光タブの「層構成 (入射側 → 透過側)」で 2 層以上の有効な層を"
-        "定義してください (orcwa カーネルへの入力が生成できません)。",
+        "定義してください。分散極・円/楕円の行、形状の格子に赤い行があれば"
+        "それも直してください (orcwa カーネルへの入力が生成できません)。",
         "Cannot run: the RCWA / FMM layer stack is empty or invalid.\n"
         "Define at least two valid layers under \"Layer stack\" on the "
-        "Optical tab (no orcwa kernel input can be generated).");
+        "Optical tab, and fix any red rows in the dispersion poles, the "
+        "circles / ellipses or the shape raster (no orcwa kernel input can "
+        "be generated).");
     add("run_rcwa_inc_err",
         "RCWA / FMM の入射角 θ が範囲外のため実行できません。\n"
         "光ソルバータブの RCWA ページで −90° < θ < 90° を指定してください "
