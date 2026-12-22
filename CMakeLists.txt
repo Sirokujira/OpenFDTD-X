@@ -940,6 +940,20 @@ if(BUILD_TESTS)
     )
     add_test(NAME roomac.fitzroy COMMAND ofdx_test_fitzroy)
 
+    # 形状タブの部品ごとの材料割当と小部品の除外 (タブを実際に動かす)
+    qt_add_executable(ofdx_test_part_assignment tests/test_part_assignment.cpp)
+    target_include_directories(ofdx_test_part_assignment PRIVATE src)
+    target_link_libraries(ofdx_test_part_assignment PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_part_assignment PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME geometry.part_assignment COMMAND ofdx_test_part_assignment)
+    if(UNIX)      # 画面の無い環境でも動くように (Windows は既定のまま)
+        set_tests_properties(geometry.part_assignment PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
     # STEP / IGES の変換を通しで見る: 体積が閉形式で分かる CAD を作り、
     # ツールで変換し、GUI と同じ MeshImporter / MeshDiagnostics で読んで比べる
     if(BUILD_STEP2MESH)

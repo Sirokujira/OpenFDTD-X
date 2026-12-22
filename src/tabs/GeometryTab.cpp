@@ -21,6 +21,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHash>
+#include <QInputDialog>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -38,9 +39,11 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
 
 using namespace ofd;
@@ -190,6 +193,53 @@ const Tr kTr[] = {
     { "geoc_asm_assign", "材質一括割当", "Assign materials in bulk" },
     { "geoc_asm_autoignore", "小部品を自動無視 (<λ/20)",
       "Auto-ignore small parts (<λ/20)" },
+    { "geoc_asm_need_parts", "部品が 2 つ以上あるモデルを取り込むと使えます。",
+      "Available once a model with two or more parts is imported." },
+    { "geoc_asm_assign_tip",
+      "ツリーで選んだ部品に材料を割り当てます。フォルダーを選ぶと中の部品すべて、"
+      "何も選ばなければ全部品が対象です。",
+      "Assigns a material to the parts selected in the tree. A folder stands "
+      "for every part in it; with nothing selected all parts are used." },
+    { "geoc_asm_ignore_tip",
+      "外接直方体の対角線が、解析周波数の上限での波長の 1/20 より小さい部品を"
+      "ボクセル化から外します。",
+      "Leaves out of voxelization the parts whose bounding-box diagonal is "
+      "below 1/20 of the wavelength at the highest analysis frequency." },
+    { "geoc_asm_assign_q", "%1 個の部品に割り当てる材料:",
+      "Material for the %1 selected parts:" },
+    { "geoc_asm_excluded", "ボクセル化しない", "Do not voxelize" },
+    { "geoc_asm_mat_undef", "材料 #%1 (未定義)", "material #%1 (undefined)" },
+    { "geoc_asm_mat_fmt", "材料 #%1", "material #%1" },
+    { "geoc_asm_assigned",
+      "▸ %1 個の部品を「%2」にしました。割当方法は「名前で」です。",
+      "▸ %1 parts set to “%2”. The mapping method is “by name”." },
+    { "geoc_asm_nofreq",
+      "▸ 解析周波数が無いので波長を決められません。全般タブで設定してください。",
+      "▸ There is no analysis frequency, so the wavelength is unknown. Set it "
+      "in the General tab." },
+    { "geoc_asm_ign_none",
+      "▸ λ/20 = %1 mm (%2 GHz、λ = %3 mm) より小さい部品はありません。",
+      "▸ No part is smaller than λ/20 = %1 mm (%2 GHz, λ = %3 mm)." },
+    { "geoc_asm_ign_all",
+      "▸ すべての部品が λ/20 = %1 mm (%2 GHz、λ = %3 mm) より小さいので、"
+      "何も外しませんでした。単位と解析周波数を確かめてください。",
+      "▸ Every part is smaller than λ/20 = %1 mm (%2 GHz, λ = %3 mm), so "
+      "nothing was left out. Check the unit and the analysis frequency." },
+    { "geoc_asm_ign_done",
+      "▸ λ/20 = %1 mm (%2 GHz、λ = %3 mm) より小さい %4 個をボクセル化から"
+      "外しました: %5。λ は背景媒質での値です。狭い隙間や共振をつくる部品は"
+      "小さくても効くので、必要なら「材質一括割当」で戻してください。",
+      "▸ %4 parts smaller than λ/20 = %1 mm (%2 GHz, λ = %3 mm) were left out "
+      "of voxelization: %5. λ is taken in the background medium. Small parts "
+      "that form narrow gaps or resonate still matter; use “Assign materials "
+      "in bulk” to bring them back." },
+    { "geoc_vox_skipped", "ボクセル化しなかった部品: %1",
+      "Parts left out: %1" },
+    { "geoc_vox_all_skipped",
+      "すべての部品が「ボクセル化しない」になっています。部品表で材料番号を"
+      "指定してください。",
+      "Every part is set to “do not voxelize”. Give the parts a material "
+      "number in the parts table." },
 
     // ── 配置・変換 / Placement ──────────────────────────────────────────────
     { "geoc_place_section", "配置・変換 / Placement", "Placement" },
@@ -684,10 +734,10 @@ const Tr kTr[] = {
       "used for the whole mesh." },
     { "geoc_map_have",
       "▸ %1 個の部品に分かれています。方式を「名前で」にすると、この表の"
-      "材料番号で部品ごとにボクセル化します (方式が「単一材料」なら"
+      "材料番号で部品ごとにボクセル化します。0 の部品は入れません (方式が「単一材料」なら"
       "ボクセル化行の材質番号が全体に使われます)。",
       "▸ Split into %1 parts. With the method set to “by name” each part is "
-      "voxelized with the material number in this table; with “single "
+      "voxelized with the material number in this table (0 leaves it out); with “single "
       "material” the number in the voxelize row is used for everything." },
     { "geoc_map_bycolor_why",
       "色で分ける方式は、取込側が面の色を保持していないため選べません "
@@ -1500,8 +1550,8 @@ QWidget *GeometryTab::buildTessellationSection()
             m_tessDev->setValue(kDev[id]);
             m_tessAngle->setValue(kAng[id]);
         } else {
-            const double f = std::max(m_p->general().f1max, m_p->general().f2max);
-            if (f > 0.0) m_tessDev->setValue(299792458.0 / f / 100.0 * 1e3);
+            const double lambda = shortestWavelength();
+            if (lambda > 0.0) m_tessDev->setValue(lambda / 100.0 * 1e3);
         }
     });
     connect(m_tessCurvature, &QCheckBox::toggled, m_tessAngle, &QWidget::setEnabled);
@@ -1522,6 +1572,7 @@ QWidget *GeometryTab::buildAssemblySection()
     m_asmTree->setHeaderHidden(true);
     m_asmTree->setRootIsDecorated(true);
     m_asmTree->setIndentation(16);
+    m_asmTree->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_asmTree->setMaximumHeight(200);
     m_asmTree->setMinimumHeight(140);
     s->vbox()->addWidget(m_asmTree);
@@ -1530,17 +1581,21 @@ QWidget *GeometryTab::buildAssemblySection()
     m_asmNone = makeHint(I18n::tr("geoc_asm_none"), s);
     s->vbox()->addWidget(m_asmNone);
     s->vbox()->addWidget(makeHint(I18n::tr("geoc_asm_note"), s));
-    refreshAssemblyTree();
 
     auto *br = new QHBoxLayout();
-    auto *assignBtn = new QPushButton(I18n::tr("geoc_asm_assign"), s);
-    auto *ignoreBtn = new QPushButton(I18n::tr("geoc_asm_autoignore"), s);
-    tabhelp::markNotImplemented(assignBtn, I18n::tr(tabhelp::notimpl::kData));
-    tabhelp::markNotImplemented(ignoreBtn, I18n::tr(tabhelp::notimpl::kEngine));
-    br->addWidget(assignBtn);
-    br->addWidget(ignoreBtn);
+    m_asmAssign = new QPushButton(I18n::tr("geoc_asm_assign"), s);
+    m_asmIgnore = new QPushButton(I18n::tr("geoc_asm_autoignore"), s);
+    connect(m_asmAssign, &QPushButton::clicked, this,
+            &GeometryTab::chooseMaterialForSelection);
+    connect(m_asmIgnore, &QPushButton::clicked, this, [this] { ignoreSmallParts(); });
+    br->addWidget(m_asmAssign);
+    br->addWidget(m_asmIgnore);
     br->addStretch(1);
     s->vbox()->addLayout(br);
+    m_asmResult = makeHint(QString(), s);
+    m_asmResult->setVisible(false);
+    s->vbox()->addWidget(m_asmResult);
+    refreshAssemblyTree();
     return s;
 }
 
@@ -1703,10 +1758,22 @@ QWidget *GeometryTab::buildMaterialMapSection()
             btns[3]->setToolTip(I18n::tr("geoc_map_manual_why"));
         }
     }
+    connect(m_mapMethod, &QButtonGroup::idToggled, this,
+            [this](int, bool on) { if (on) refreshPartLabels(); });
+    connect(m_p, &Project::changed, this, &GeometryTab::refreshPartLabels);
     // 既定材料を変えたら表の初期値も追従させる (未取込なら何も起きない)
     if (m_mapDefault)
         connect(m_mapDefault, QOverload<int>::of(&QComboBox::currentIndexChanged),
-                this, [this](int) { rebuildPartTable(); });
+                this, [this](int) {
+            // 前の既定値のままの行だけを変える (割り当て済み・除外は残す)
+            const int now = defaultPartMaterial();
+            for (int g = 0; g < m_mapTable->rowCount(); ++g)
+                if (partMaterial(g) == m_mapDefPrev)
+                    m_mapTable->item(g, 2)->setText(QString::number(now));
+            m_mapDefPrev = now;
+        });
+    connect(m_mapTable, &QTableWidget::itemChanged, this,
+            [this](QTableWidgetItem *it) { if (it->column() == 2) refreshPartLabels(); });
     return s;
 }
 
@@ -2342,6 +2409,7 @@ bool GeometryTab::loadMeshFile(const QString &file, const QString &source)
     // 配置・変換のたびに数え直さない)。
     m_diag = analyzeMesh(m_rawMesh);
     rebuildPartTable();
+    m_asmResult->setVisible(false);      // 前のモデルについての結果
     m_voxBtn->setEnabled(true);
     if (m_cadFile) m_cadFile->setText(source);
 
@@ -2380,10 +2448,8 @@ void GeometryTab::rebuildPartTable()
         m_mapNote->setText(I18n::tr("geoc_map_none"));
         return;
     }
-    // 既定材料コンボの選択 → 材料番号 (表示順は 2 / 1 / 3)
-    const int defMat = (m_mapDefault && m_mapDefault->currentIndex() == 1) ? 1
-                     : (m_mapDefault && m_mapDefault->currentIndex() == 2) ? 3
-                     : 2;
+    const QSignalBlocker block(m_mapTable);
+    const int defMat = m_mapDefPrev = defaultPartMaterial();
     QVector<int> tris(m_lastMesh.groupNames.size(), 0);
     for (int t = 0; t < m_lastMesh.numTriangles; ++t) {
         const int g = m_lastMesh.triGroup[t];
@@ -2404,6 +2470,154 @@ void GeometryTab::rebuildPartTable()
     }
     m_mapNote->setText(I18n::tr("geoc_map_have")
                            .arg(m_lastMesh.groupNames.size()));
+}
+
+// 既定材料コンボの選択 → 材料番号 (表示順は 2 / 1 / 3)
+int GeometryTab::defaultPartMaterial() const
+{
+    const int i = m_mapDefault ? m_mapDefault->currentIndex() : 0;
+    return i == 1 ? 1 : i == 2 ? 3 : 2;
+}
+
+int GeometryTab::partMaterial(int part) const
+{
+    const QTableWidgetItem *it = m_mapTable ? m_mapTable->item(part, 2) : nullptr;
+    bool ok = false;
+    const int m = it ? it->text().trimmed().toInt(&ok) : 0;
+    return ok && m > 0 ? m : 0;
+}
+
+void GeometryTab::assignParts(const QVector<int> &parts, int material)
+{
+    if (!m_mapTable) return;
+    {
+        const QSignalBlocker block(m_mapTable);
+        for (int g : parts)
+            if (QTableWidgetItem *it = m_mapTable->item(g, 2))
+                it->setText(QString::number(qMax(0, material)));
+    }
+    // 「単一材料」のままだと割当も除外も効かない
+    if (m_mapMethod && m_mapMethod->button(1)) m_mapMethod->button(1)->setChecked(true);
+    refreshPartLabels();
+}
+
+// ツリーの選択 → 部品番号。枝は中の部品すべて、選択なしは全部品
+void GeometryTab::chooseMaterialForSelection()
+{
+    if (!m_lastMesh.hasGroups()) return;
+    QVector<bool> on(m_lastMesh.groupNames.size(), false);
+    std::function<void(const QTreeWidgetItem *)> mark = [&](const QTreeWidgetItem *it) {
+        const QVariant g = it->data(0, Qt::UserRole);
+        if (g.isValid() && g.toInt() < on.size()) on[g.toInt()] = true;
+        for (int k = 0; k < it->childCount(); ++k) mark(it->child(k));
+    };
+    for (const QTreeWidgetItem *it : m_asmTree->selectedItems()) mark(it);
+    QVector<int> parts;
+    for (int g = 0; g < on.size(); ++g) if (on[g]) parts << g;
+    if (parts.isEmpty())                       // 寸法の行だけを選んだときも含む
+        for (int g = 0; g < on.size(); ++g) parts << g;
+
+    const Domain d = m_p->activeDomain();
+    const bool em = d == Domain::EM || d == Domain::Optical;
+    QStringList items{ QStringLiteral("0 — ") + I18n::tr("geoc_asm_excluded"),
+                       I18n::tr(em ? "geoc_map_m1" : "geoc_map_ac1") };
+    const auto &mats = m_p->materials();
+    for (int i = 0; i < mats.size(); ++i) {
+        QString name = mats[i].name;
+        if (name.isEmpty())
+            name = em ? QStringLiteral("εr=%1").arg(mats[i].epsr)
+                      : QStringLiteral("ρ=%1, c=%2").arg(mats[i].rho).arg(mats[i].soundSpeed);
+        items << QStringLiteral("%1 — %2").arg(i + 2).arg(name);
+    }
+    bool ok = false;
+    const QString pick = QInputDialog::getItem(
+        this, I18n::tr("geoc_asm_assign"),
+        I18n::tr("geoc_asm_assign_q").arg(parts.size()), items,
+        qMin(2, int(items.size()) - 1), false, &ok);
+    const int mat = items.indexOf(pick);       // 並びがそのまま材料番号
+    if (!ok || mat < 0) return;
+    assignParts(parts, mat);
+    m_asmResult->setText(I18n::tr("geoc_asm_assigned")
+                             .arg(QString::number(parts.size()), pick));
+    m_asmResult->setVisible(true);
+}
+
+double GeometryTab::shortestWavelength(double *freqHz) const
+{
+    const Domain d = m_p->activeDomain();
+    const GeneralOpts &g = m_p->general();
+    double f = std::max(g.hasF1 ? g.f1max : 0.0, g.hasF2 ? g.f2max : 0.0);
+    double c = 299792458.0;
+    if (d == Domain::Acoustic) {
+        c = 343.0;                             // 空気 20 ℃
+    } else if (d == Domain::Underwater) {
+        c = 1500.0;                            // 海水の代表値
+        f = m_p->underwater().sonarFreq_kHz * 1e3;
+    }
+    if (freqHz) *freqHz = f;
+    return f > 0.0 ? c / f : 0.0;
+}
+
+int GeometryTab::ignoreSmallParts()
+{
+    if (!m_lastMesh.hasGroups() || !m_mapTable) return -1;
+    m_asmResult->setVisible(true);
+    double f = 0.0;
+    const double lambda = shortestWavelength(&f);
+    if (!(lambda > 0.0)) {
+        m_asmResult->setText(I18n::tr("geoc_asm_nofreq"));
+        return -1;
+    }
+    const QVector<double> size = groupDiagonals(m_lastMesh);   // 配置・変換後 [m]
+    QVector<int> small;
+    QStringList names;
+    for (int g = 0; g < size.size(); ++g)
+        if (size[g] < lambda / 20.0) {
+            small << g;
+            names << m_lastMesh.groupNames[g];
+        }
+    auto text = [&](const char *key) {
+        return I18n::tr(QLatin1String(key))
+            .arg(QString::number(lambda / 20.0 * 1e3, 'g', 4),
+                 QString::number(f * 1e-9, 'g', 4),
+                 QString::number(lambda * 1e3, 'g', 4));
+    };
+    if (small.isEmpty() || small.size() == size.size()) {
+        m_asmResult->setText(text(small.isEmpty() ? "geoc_asm_ign_none"
+                                                  : "geoc_asm_ign_all"));
+        return 0;
+    }
+    assignParts(small, 0);
+    const int shown = 8;
+    QString list = names.mid(0, shown).join(QStringLiteral(", "));
+    if (names.size() > shown) list += QStringLiteral(" …");
+    m_asmResult->setText(text("geoc_asm_ign_done")
+                             .arg(QString::number(small.size()), list));
+    return small.size();
+}
+
+// ツリーの部品の行に、いまの割当を出す
+void GeometryTab::refreshPartLabels()
+{
+    if (!m_asmTree || !m_lastMesh.hasGroups()) return;
+    // 「単一材料」では表の値を使わないので、割当を出さない
+    const bool byName = m_mapMethod && m_mapMethod->checkedId() == 1;
+    const int known = m_p->materials().size() + 1;      // 1 = PEC、2 以降 = 材料表
+    for (QTreeWidgetItemIterator i(m_asmTree); *i; ++i) {
+        const QVariant v = (*i)->data(0, Qt::UserRole);
+        if (!v.isValid()) continue;
+        const QString tris = (*i)->data(1, Qt::UserRole).toString();
+        if (!byName) {
+            (*i)->setText(1, tris);
+            (*i)->setForeground(1, QColor(kAcc));
+            continue;
+        }
+        const int m = partMaterial(v.toInt());
+        const QString what = m == 0 ? I18n::tr("geoc_asm_excluded")
+            : I18n::tr(m > known ? "geoc_asm_mat_undef" : "geoc_asm_mat_fmt").arg(m);
+        (*i)->setText(1, tris + QStringLiteral(" · ") + what);
+        (*i)->setForeground(1, QColor(m == 0 ? kMuted : kAcc));
+    }
 }
 
 ImportedMesh GeometryTab::applyPlacement(const ImportedMesh &src) const
@@ -2812,13 +3026,17 @@ void GeometryTab::voxelizeImported()
     if (perPart) {
         qint64 cells = 0;
         int bricks = 0;
-        QStringList per;
+        QStringList per, skipped;
         VoxelResult last;
+        QVector<Geometry> add;           // 全部品が成功してから足す
+        qint64 boundary = 0;
+        double stairVol = 0.0, pvfVol = 0.0, meshVol = 0.0;
         for (int gi = 0; gi < m_lastMesh.groupNames.size(); ++gi) {
-            const QTableWidgetItem *mi = m_mapTable->item(gi, 2);
-            bool okM = false;
-            const int mat = mi ? mi->text().trimmed().toInt(&okM) : 0;
-            if (!okM || mat < 1) continue;      // 材料番号が読めない行は飛ばす
+            const int mat = partMaterial(gi);
+            if (mat == 0) {
+                skipped << m_lastMesh.groupNames[gi];
+                continue;
+            }
             const ImportedMesh part = subMeshOfGroup(m_lastMesh, gi);
             if (part.numTriangles == 0) continue;
             const VoxelResult r = Voxelizer::voxelize(
@@ -2831,8 +3049,12 @@ void GeometryTab::voxelizeImported()
             }
             for (Geometry g : r.bricks) {
                 g.name = part.name + " (voxel)";
-                m_p->geometries().push_back(g);
+                add.push_back(g);
             }
+            boundary += r.boundaryCells;
+            stairVol += r.stairVolume;
+            pvfVol   += r.pvfVolume;
+            meshVol  += meshVolume(part);
             cells += r.occupied;
             bricks += r.bricks.size();
             per << QStringLiteral("%1→#%2 (%L3)")
@@ -2840,24 +3062,28 @@ void GeometryTab::voxelizeImported()
             last = r;
         }
         if (per.isEmpty()) {
-            m_importInfo->setText(I18n::tr("geoc_map_none"));
+            m_importInfo->setText(I18n::tr("geoc_vox_all_skipped"));
             return;
         }
+        m_p->geometries() += add;
         refresh();
         m_p->touch();
         m_importInfo->setText(I18n::tr("geoc_vox_bygroup")
                                   .arg(m_lastMesh.name,
                                        per.join(QStringLiteral(", ")))
-                                  .arg(cells).arg(bricks));
+                                  .arg(cells).arg(bricks)
+                              + (skipped.isEmpty() ? QString()
+                                 : QLatin1Char('\n') + I18n::tr("geoc_vox_skipped")
+                                       .arg(skipped.join(QStringLiteral(", ")))));
         m_voxOccupied = cells;
         m_voxTotal    = qint64(last.nx) * last.ny * last.nz;
         m_hasVox      = true;
         m_voxHasPvf   = opt.pvf;
-        m_voxBoundary = last.boundaryCells;
+        m_voxBoundary = boundary;
         m_voxPvfN     = opt.pvfSamples;
-        m_voxStairVol = last.stairVolume;
-        m_voxPvfVol   = last.pvfVolume;
-        m_voxMeshVol  = meshVolume(m_lastMesh);
+        m_voxStairVol = stairVol;
+        m_voxPvfVol   = pvfVol;
+        m_voxMeshVol  = meshVol;
         refreshVoxelStats();
         return;
     }
@@ -2962,6 +3188,11 @@ void GeometryTab::refreshImportBadges()
 void GeometryTab::refreshAssemblyTree()
 {
     if (!m_asmTree) return;
+    const bool parts = m_hasMesh && m_lastMesh.hasGroups();
+    m_asmAssign->setEnabled(parts);
+    m_asmIgnore->setEnabled(parts);
+    m_asmAssign->setToolTip(I18n::tr(parts ? "geoc_asm_assign_tip" : "geoc_asm_need_parts"));
+    m_asmIgnore->setToolTip(I18n::tr(parts ? "geoc_asm_ignore_tip" : "geoc_asm_need_parts"));
     m_asmTree->clear();
     if (!m_hasMesh) {
         m_asmTree->setVisible(false);
@@ -3011,15 +3242,17 @@ void GeometryTab::refreshAssemblyTree()
                 if (!b) b = new QTreeWidgetItem(parent, { "📁 " + path[d] });
                 parent = b;
             }
-            auto *it = new QTreeWidgetItem(parent, { "🔩 " + path.last(),
-                I18n::tr("geoc_prev_tri_fmt").arg(groupNum(tris[g])) });
-            it->setForeground(1, QColor(kAcc));
+            auto *it = new QTreeWidgetItem(parent, { "🔩 " + path.last() });
+            it->setData(0, Qt::UserRole, g);
+            it->setData(1, Qt::UserRole,
+                        I18n::tr("geoc_prev_tri_fmt").arg(groupNum(tris[g])));
         }
     }
 
     auto *note = new QTreeWidgetItem(root, { "📐 " + I18n::tr("geoc_asm_placed") });
     note->setForeground(0, QColor(kMuted));
 
+    refreshPartLabels();
     m_asmTree->expandAll();
     m_asmTree->resizeColumnToContents(0);
 }

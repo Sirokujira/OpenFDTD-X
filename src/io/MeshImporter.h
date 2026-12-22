@@ -50,6 +50,11 @@ struct ImportedMesh {
 // 範囲外や部品分けの無いメッシュには空メッシュ (numTriangles = 0) を返す。
 ImportedMesh subMeshOfGroup(const ImportedMesh &mesh, int group);
 
+// 部品ごとの大きさ = 外接直方体の対角線 [mesh と同じ単位]。向きに依らず、
+// 部品の中のどの 2 点の距離よりも小さくならない (「小さい部品」の判定用)。
+// 三角形の無い部品は 0、部品分けの無いメッシュでは空。
+QVector<double> groupDiagonals(const ImportedMesh &mesh);
+
 class MeshImporter {
 public:
     // 拡張子で形式を選ぶ (拡張子が無い/未知なら中身から STL を推定する)。

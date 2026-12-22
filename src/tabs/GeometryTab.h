@@ -55,6 +55,12 @@ public:
     // 3D モデルを取り込む (ダイアログを開かないのでヘッドレス検証からも呼べる)。
     // CAD は外部ツールで変換するので非同期 — 終わると cadImportFinished を出す
     void importModel(const QString &path);
+    // 部品 (取込メッシュのグループ番号) へ材料番号をまとめて割り当てる。
+    // 0 = ボクセル化しない。方式は「名前で」に切り替わる
+    void assignParts(const QVector<int> &parts, int material);
+    // 最短波長の 1/20 より小さい部品をボクセル化から外す。外した数を返す
+    // (判定できないときは -1)
+    int  ignoreSmallParts();
 
 signals:
     void cadImportFinished(bool ok);
@@ -75,6 +81,12 @@ private:
     bool     loadMeshFile(const QString &file, const QString &source);
     void     startCadImport(const QString &path);
     QString  cadSummary(const CadReport &rep) const;
+    int      partMaterial(int part) const;      // 0 = ボクセル化しない
+    int      defaultPartMaterial() const;
+    void     refreshPartLabels();
+    void     chooseMaterialForSelection();
+    // 解析周波数の上限での波長 [m] (背景媒質中)。周波数が無ければ 0
+    double   shortestWavelength(double *freqHz = nullptr) const;
     void applyTable();
     void updateDomainVisibility();   // ドメイン別の出し分け (表示のみ)
 
@@ -158,6 +170,10 @@ private:
     QCheckBox      *m_tessCurvature = nullptr;
     // アセンブリツリー (取込済み STL の実測値。未取込なら空 + 導線)
     QTreeWidget    *m_asmTree = nullptr;
+    QPushButton    *m_asmAssign = nullptr;
+    QPushButton    *m_asmIgnore = nullptr;
+    QLabel         *m_asmResult = nullptr;
+    int             m_mapDefPrev = 2;     // 表へ入れてある既定の材料番号
     QLabel         *m_asmNone = nullptr;
     // 配置・変換
     QButtonGroup   *m_placeUnit = nullptr;

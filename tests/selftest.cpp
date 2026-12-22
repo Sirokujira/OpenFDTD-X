@@ -15208,6 +15208,20 @@ static void testMeshImporterFormats()
         check(subMeshOfGroup(m, -1).numTriangles == 0
               && subMeshOfGroup(m, 2).numTriangles == 0,
               "meshimp: an out-of-range group is empty");
+        // 部品の大きさ = 外接直方体の対角線
+        const QVector<double> diag = groupDiagonals(m);
+        check(diag.size() == 2 && std::fabs(diag[0] - std::sqrt(2.0)) < 1e-6
+              && std::fabs(diag[1] - std::sqrt(2.0)) < 1e-6,
+              "meshimp: a unit square's diagonal is sqrt(2)");
+        check(groupDiagonals(base).isEmpty(), "meshimp: no parts, no sizes");
+        // 修復は部品分けを残す。間の三角形が消えても対応がずれない
+        ImportedMesh bad = m, fixed;
+        for (int k = 0; k < 9; ++k) bad.vertices[9 + k] = bad.vertices[9 + k % 3];
+        RepairReport rep;
+        check(repairMesh(bad, RepairOptions(), fixed, rep) && rep.removedTriangles == 1
+              && fixed.groupNames == m.groupNames
+              && fixed.triGroup == QVector<int>({ 0, 1, 1 }),
+              "meshfix: parts survive a repair that drops a triangle");
     }
     // usemtl でも分かれる / 同じ名前が離れて出てきたら 1 つにまとめる
     {
