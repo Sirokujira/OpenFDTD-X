@@ -66,7 +66,9 @@ private:
     void exportCsv();
     void exportGds();
     void verifyOrStop();
+    void startCell();              // m_cells[m_at] を解く
     void onVerified(bool ok);
+    void showLensResult();
     void setStatus(QLabel *l, const QString &text, bool bad);
     static QString errorText(MetaDesignError e);
 
@@ -93,7 +95,11 @@ private:
 
     Runner  *m_runner = nullptr;
     Project *m_work = nullptr;     // 検証用の複製
-    MetaSteeringCell m_cell;
+    // 解く 1 周期 (偏向は 1 個、レンズは角度の違う数個) と、終わった分の結果
+    QVector<MetaSteeringCell> m_cells;
+    QVector<double> m_cellT;       // レンズ: 設計した次数への透過 (TE と TM の平均)
+    int      m_at = 0;
+    bool     m_busy = false;       // 検証中 (次の計算を始めるまでの間も含む)
     bool     m_stopped = false;
     bool     m_discard = false;    // 条件が変わったので検証の結果を捨てる
 };

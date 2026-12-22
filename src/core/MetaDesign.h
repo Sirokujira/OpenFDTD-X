@@ -141,6 +141,20 @@ constexpr int kMetaMaxCellMatrix = 2000;
 int rcwaMatrixSize(const OpticalOpts &o);
 int applyRcwaMetaSupercell(OpticalOpts &o, int layer, const QVector<double> &sizes_nm);
 
+// レンズの厳密な検証 (grating averaging)。半径 r の付近は角度 atan(r/f) の偏向と
+// みなせるので、いくつかの角度の偏向の 1 周期を orcwa で解き、設計した方向への
+// 透過を開口の面積で平均する。隣の構造との結合が入る。直線偏光では方位によって
+// 偏向の面に対し TE にも TM にもなるので、両者の平均を使う (垂直入射・4 回対称の
+// 構造が前提)。
+//   返り値: 縁より急な角度から順に最大 3 個。空 = 縁の角度でも 1 周期が
+//   maxCells 個を超える。2 個目以降は maxExtra 個以下のものだけ。
+QVector<MetaSteeringCell> metaLensCells(const MetaDesignSpec &s, const MetaPhaseLibrary &lib,
+                                        int maxCells, int maxExtra);
+// samples = (sinθ, 透過率)。θ → 0 では axis (局所周期近似の見積り。寸法が場所で
+// 変わらない極限なので厳密) につなぐ。試料より急な角度は端の値で代用する。
+double metaLensEfficiency(const MetaDesignSpec &s, double axis, QVector<QPointF> samples);
+double metaLensEdgeSin(const MetaDesignSpec &s);      // 縁の sinθ (出射側の媒質中)
+
 // 配置を GDS の多角形にする (図形 = ε1 の領域。円は面積の等しい正 32 角形)。
 GdsLibrary metaDesignToGds(const MetaDesign &d, int metaShape, double crossW_nm);
 

@@ -6513,6 +6513,31 @@ static void testMetaDesign()
         check(designMetasurface(ol1, full).error == MetaDesignError::Undersampled,
               "meta-design: too steep an incidence for the period is refused");
 
+        // レンズの厳密検証: 縁より急な角度から選び、面積で平均する
+        MetaDesignSpec lz = s;                   // λ/(np) = 1.5
+        lz.kind = MetaPhaseKind::Lens;
+        lz.aperture_um = 20.0;
+        lz.focal_um = 30.0;                      // 縁の sinθ = 0.316 → N = 4.74
+        const auto lc = metaLensCells(lz, full, 30, 8);
+        check(lc.size() == 3 && lc[0].sizes_nm.size() == 4 && lc[1].sizes_nm.size() == 6
+                  && lc[2].sizes_nm.size() == 8
+                  && std::sin(lc[0].angle_deg * pi / 180.0) > metaLensEdgeSin(lz)
+                  && std::sin(lc[1].angle_deg * pi / 180.0) < metaLensEdgeSin(lz),
+              "meta-design: the lens check brackets the edge angle");
+        check(metaLensCells(lz, full, 30, 6).size() == 2 && metaLensCells(lz, full, 3, 3).isEmpty(),
+              "meta-design: lens cells that are too heavy are left out");
+        lz.incident = 0.1;
+        check(metaLensCells(lz, full, 30, 8).isEmpty(),
+              "meta-design: the lens check needs normal incidence");
+        lz.incident = 0.0;
+        // T = 1 − sinθ の平均: 1 − (2/a²) ∫ r²/√(r²+f²) dr
+        const double la = 10.0, lf = 30.0, lh = std::hypot(la, lf);
+        const double exact = 1.0 - (la * lh - lf * lf * std::log((la + lh) / lf)) / (la * la);
+        check(std::fabs(metaLensEfficiency(lz, 0.7, { { 0.4, 0.7 } }) - 0.7) < 1e-12
+                  && std::fabs(metaLensEfficiency(lz, 1.0, { { 0.4, 0.6 }, { 0.2, 0.8 } })
+                               - exact) < 1e-4,
+              "meta-design: the lens efficiency is the area average");
+
         OpticalOpts heavy;
         heavy.rcwaNx = 159;
         heavy.rcwaNy = 3;

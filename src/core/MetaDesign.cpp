@@ -582,6 +582,55 @@ MetaSteeringCell designSteeringCell(const MetaDesignSpec &s, const MetaPhaseLibr
     return c;
 }
 
+double metaLensEdgeSin(const MetaDesignSpec &s)
+{
+    const double a = 0.5 * s.aperture_um;
+    return a / std::hypot(a, s.focal_um);
+}
+
+QVector<MetaSteeringCell> metaLensCells(const MetaDesignSpec &s, const MetaPhaseLibrary &lib,
+                                        int maxCells, int maxExtra)
+{
+    QVector<MetaSteeringCell> out;
+    if (s.kind != MetaPhaseKind::Lens || !specOk(s) || !(s.aperture_um > 0.0)
+        || s.incident != 0.0) return out;
+    const double ratio = s.lambda_nm / (s.exitIndex * s.period_nm);   // = N sinθ
+    // 縁より急 (N が小さい) な側から。3 未満は向きを選べない
+    int first = std::max(3, int(std::floor(std::min(ratio / metaLensEdgeSin(s), 1e6) + 1e-9)));
+    while (ratio / first >= 1.0) ++first;
+    MetaDesignSpec q = s;
+    q.kind = MetaPhaseKind::Steering;
+    for (const int n : { first, int(std::ceil(1.4 * first)), 2 * first }) {
+        if (n > (out.isEmpty() ? maxCells : maxExtra)) break;
+        q.angle_deg = std::asin(ratio / n) / kDeg;
+        const MetaSteeringCell c = designSteeringCell(q, lib);
+        if (c.error != MetaDesignError::None) break;
+        out.push_back(c);
+    }
+    return out;
+}
+
+double metaLensEfficiency(const MetaDesignSpec &s, double axis, QVector<QPointF> v)
+{
+    v.push_back({ 0.0, axis });
+    std::sort(v.begin(), v.end(), [](const QPointF &a, const QPointF &b) { return a.x() < b.x(); });
+    auto at = [&](double x) {
+        for (int i = 1; i < v.size(); ++i)
+            if (x <= v[i].x())
+                return v[i - 1].y() + (v[i].y() - v[i - 1].y()) * (x - v[i - 1].x())
+                                          / (v[i].x() - v[i - 1].x());
+        return v.last().y();
+    };
+    // 面積の等しい円環ごとの平均
+    const int n = 2000;
+    double sum = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const double r = 0.5 * s.aperture_um * std::sqrt((i + 0.5) / n);
+        sum += at(r / std::hypot(r, s.focal_um));
+    }
+    return sum / n;
+}
+
 int rcwaMatrixSize(const OpticalOpts &o)
 {
     return 2 * (2 * o.rcwaNx + 1) * (2 * o.rcwaNy + 1);
