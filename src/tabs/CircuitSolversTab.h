@@ -15,7 +15,10 @@
 //     load 行があれば、その値でフォームを初期化する)。
 #pragma once
 #include <QFont>
+#include <QMap>
 #include <QScrollArea>
+
+#include <vector>
 
 #include "../em/LumpedRlc.h"
 #include "../io/PcbBoard.h"
@@ -78,6 +81,9 @@ private:
     bool readBoard(const QStringList &paths);   // ファイル → 画面 (記録はしない)
     void storeTerminals();                  // 端子の表 → Project
     void saveResultFile(const QString &file, const QString &filter);
+    void fillLoadValues(const em::RlcModel &m);
+    void fitExtracted();                    // 選んだポートの Zin → R・L・C の欄
+    void placeFdtdLoads();                  // 欄の値 → Project の load 行
     void runBoardExtraction();              // 基板の導体網を直接解く
     // 入力を作業フォルダへ書いてカーネルを起動する (kind: 0 = PEEC, 他 = FEM)
     void startExtraction(int kind, const QString &text, const QString &base,
@@ -143,6 +149,11 @@ private:
     QPushButton    *m_stopExtract = nullptr;
     QCheckBox      *m_peecSpice = nullptr;   // SPICE 等価回路も書く
     QWidget        *m_zinExtra = nullptr;    // 結果のグラフと保存ボタン
+    // FDTD の負荷として置く (抽出結果を直列 RLC に当てはめた値)
+    QMap<QString, std::vector<em::ZSample>> m_zin;   // ポート → Zin(f)
+    QComboBox      *m_loadPort = nullptr, *m_loadDir = nullptr;
+    QLineEdit      *m_loadRlc[3] = {}, *m_loadPos[3] = {};
+    QLabel         *m_loadFit = nullptr, *m_loadStatus = nullptr;
     MiniPlot       *m_rPlot = nullptr, *m_lPlot = nullptr;
     QPushButton    *m_saveSnp = nullptr, *m_saveCir = nullptr;
     QString         m_snpFile;               // 結果の Touchstone (絶対パス)

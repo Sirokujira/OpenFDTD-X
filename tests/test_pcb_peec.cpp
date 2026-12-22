@@ -10,7 +10,9 @@
 #include "io/PcbPeec.h"
 
 #include "I18n.h"
+#include "core/LoadPlacement.h"
 #include "core/Project.h"
+#include "em/LumpedRlc.h"
 #include "tabs/CircuitSolversTab.h"
 
 #include <QApplication>
@@ -28,6 +30,7 @@
 
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <map>
 
@@ -394,6 +397,161 @@ static void testProject()
     check(OfdxIO::serialize(a) == fresh, "project: clear() resets everything written");
 }
 
+// 直列 RLC の当てはめ
+static void testFit()
+{
+    using namespace ofd::em;
+    auto sample = [](RlcModel m, double f0, double f1, int n) {
+        std::vector<ZSample> z;
+        for (int i = 0; i < n; ++i) {
+            const double f = f0 * std::pow(f1 / f0, n > 1 ? double(i) / (n - 1) : 0);
+            const RlcImpedance q = rlcImpedance(m, f);
+            z.push_back({ f, q.resistance_ohm, q.reactance_ohm });
+        }
+        return z;
+    };
+    const RlcFit rl = fitSeriesRlc(sample({ 0.04, 28e-9, 0 }, 1e6, 1e9, 13));
+    near(rl.model.r_ohm, 0.04, 1e-9, "fit: R");
+    near(rl.model.l_H, 28e-9, 1e-9, "fit: L");
+    check(rl.valid && rl.model.c_F == 0 && rl.maxRelError < 1e-9, "fit: RL needs no C");
+    // L が周波数で少し変わるだけなら、実在しない C を足さない
+    std::vector<ZSample> drift = sample({ 0.04, 28e-9, 0 }, 1e8, 1e9, 13);
+    for (size_t i = 0; i < drift.size(); ++i) drift[i].x_ohm *= 1 + (i % 4 == 0 ? -0.01 : 0.01);
+    const RlcFit dr = fitSeriesRlc(drift);
+    check(dr.model.c_F == 0 && dr.maxRelError > 0.005 && dr.maxRelError < 0.03,
+          "fit: small drift stays RL");
+    const RlcFit rc = fitSeriesRlc(sample({ 3, 0, 2e-12 }, 1e8, 3e9, 9));
+    near(rc.model.c_F, 2e-12, 1e-9, "fit: C");
+    check(rc.model.l_H == 0, "fit: RC needs no L");
+    const RlcFit all = fitSeriesRlc(sample({ 5, 30e-9, 3e-12 }, 1e8, 3e9, 15));
+    near(all.model.r_ohm, 5, 1e-9, "fit: RLC R");
+    near(all.model.l_H, 30e-9, 1e-9, "fit: RLC L");
+    near(all.model.c_F, 3e-12, 1e-9, "fit: RLC C");
+    near(fitSeriesRlc(sample({ 1, 5e-9, 0 }, 1e8, 1e8, 1)).model.l_H, 5e-9, 1e-9, "fit: one point");
+    // 並列共振は直列では表せない。誤差がそれを言うこと
+    check(fitSeriesRlc(sample({ 1e3, 10e-9, 1e-12, RlcTopology::Parallel }, 1e8, 1e10, 30))
+              .maxRelError > 0.5, "fit: parallel resonance is reported");
+    check(!fitSeriesRlc({}).valid && !fitSeriesRlc({ { 0, 1, 1 } }).valid, "fit: nothing to fit");
+}
+
+static void makeLoop(Project &p)
+{
+    // 一辺 10 mm のループ (xz 面)
+    for (int a = 0; a < 3; ++a) {
+        p.mesh(a).nodes = { -0.010, 0.010 };
+        p.mesh(a).divs = { 20 };
+    }
+    const double g[4][6] = { { -5, -5, 0, 0, -5, 5 }, { 5, 5, 0, 0, -5, 5 },
+                             { -5, 5, 0, 0, -5, -5 }, { -5, 5, 0, 0, 5, 5 } };
+    for (const auto &r : g) {
+        Geometry u;
+        u.materialId = 1;
+        for (int i = 0; i < 6; ++i) u.g[i] = r[i] * 1e-3;
+        p.geometries().push_back(u);
+    }
+    Feed f;
+    f.x = -5e-3;
+    f.z = 0.5e-3;
+    p.feeds().push_back(f);
+}
+
+// 格子への置き方
+static void testPlacement()
+{
+    Project p;
+    p.mesh(0).nodes = { 0, 1e-3, 3e-3 };    // x は 0.25 mm x 4、0.5 mm x 4
+    p.mesh(0).divs = { 4, 4 };
+    p.mesh(1).nodes = { 0, 4e-3 };
+    p.mesh(1).divs = { 4 };
+    p.mesh(2).nodes = { 0, 4e-3 };
+    p.mesh(2).divs = { 4 };
+    const SeriesLoadPlacement s = placeSeriesLoads(p, 'x', 0.8e-3, 1.1e-3, 2.4e-3, 5, 30e-9, 3e-12);
+    check(s.loads.size() == 3, "place: three cells " + s.reason);
+    if (s.loads.size() == 3) {
+        const double x[3] = { 0.875e-3, 1.25e-3, 1.75e-3 }, v[3] = { 5, 30e-9, 3e-12 };
+        for (int i = 0; i < 3; ++i) {
+            near(s.loads[i].x, x[i], 1e-12, "place: along");
+            near(s.loads[i].y, 1e-3, 1e-12, "place: node y");
+            near(s.loads[i].z, 2e-3, 1e-12, "place: node z");
+            check(s.loads[i].kind == QChar("RLC"[i]) && s.loads[i].value == v[i]
+                      && s.loads[i].dir == QChar('X'), "place: kind and value");
+        }
+    }
+    auto why = [&](QChar d, double x, double y, double z, double r, double l, double c) {
+        const SeriesLoadPlacement q = placeSeriesLoads(p, d, x, y, z, r, l, c);
+        return q.loads.isEmpty() ? q.reason : QStringLiteral("placed");
+    };
+    check(why('X', 5e-3, 1e-3, 1e-3, 1, 0, 0).contains("領域の外"), "place: outside");
+    check(why('X', 1e-3, 0.1e-3, 1e-3, 1, 0, 0).contains("境界"), "place: boundary");
+    check(why('X', 2.9e-3, 1e-3, 1e-3, 1, 30e-9, 0).contains("はみ出"), "place: too long");
+    check(why('X', 2.9e-3, 1e-3, 1e-3, 1, 0, 0) == "placed", "place: last cell");
+    check(why('X', 1e-3, 1e-3, 1e-3, 0, 0, 0).contains("0 です"), "place: nothing");
+    check(why('X', 1e-3, 1e-3, 1e-3, -1, 0, 0).contains("R"), "place: negative");
+    p.loads() = s.loads;
+    check(why('X', 0.6e-3, 1e-3, 2e-3, 1, 30e-9, 0).contains("既に"), "place: overlaps a load");
+    check(why('Z', 0.75e-3, 1e-3, 2.4e-3, 1, 0, 0) == "placed", "place: other direction");
+    check(why('X', 0.6e-3, 2e-3, 2e-3, 1, 30e-9, 0) == "placed", "place: other line");
+    Feed f;
+    f.dir = 'X';
+    f.x = 2.6e-3; f.y = 2e-3; f.z = 2e-3;
+    p.feeds().push_back(f);
+    check(why('X', 2.3e-3, 2e-3, 2e-3, 1, 30e-9, 0).contains("給電"), "place: overlaps a feed");
+    // 1 mm の立方体セル: dt²/C0 = μ0·d/3 = 0.419 nH、その 1.5 倍が下限
+    Project q;
+    makeLoop(q);
+    check(placeSeriesLoads(q, 'Z', 5e-3, 0, 0, 0, 0.62e-9, 0).reason.contains("発散"), "place: small L");
+    check(placeSeriesLoads(q, 'Z', 5e-3, 0, 0, 0, 0.64e-9, 0).loads.size() == 1, "place: L limit");
+    q.general().dt = 0.5 * q.courantDt();   // 1/(4(1−1/4)) = 1/3 倍、dt² も 1/4
+    check(placeSeriesLoads(q, 'Z', 5e-3, 0, 0, 0, 0.036e-9, 0).loads.size() == 1, "place: smaller dt");
+    check(placeSeriesLoads(q, 'Z', 5e-3, 0, 0, 0, 0.034e-9, 0).loads.isEmpty(), "place: dt limit");
+}
+
+// 実カーネル (OpenFDTD): 置いた負荷のぶんだけ、ループの入力インピーダンスが増える
+static void testFdtd()
+{
+    const QString bin = qEnvironmentVariable("OFDX_OFD_BIN");
+    if (bin.isEmpty()) {
+        printf("SKIP: FDTD runs (set OFDX_OFD_BIN)\n");
+        return;
+    }
+    const double f0 = 2e8;
+    auto zin = [&](double r, double l, double c) {
+        Project p;
+        makeLoop(p);
+        p.feeds()[0].z0 = 50;
+        if (r + l + c > 0) p.loads() = placeSeriesLoads(p, 'Z', 5e-3, 0, 0, r, l, c).loads;
+        p.extraLines() = QStringList{ "rfeed = 50" };
+        p.general().f1min = f0; p.general().f1max = 2 * f0; p.general().f1div = 1;
+        p.general().hasF1 = true; p.general().hasF2 = false;
+        p.general().maxiter = 6000; p.general().converg = 1e-6;
+        QTemporaryDir dir;
+        QString err;
+        p.save(dir.filePath("a.ofd"), &err);
+        QProcess k;
+        k.setWorkingDirectory(dir.path());
+        k.start(bin, { "-n", "2", "a.ofd" });
+        k.waitForFinished(60000);
+        QFile log(dir.filePath("ofd.log"));
+        std::complex<double> z(0, 0);
+        if (log.open(QIODevice::ReadOnly))
+            for (const QString &line : QString::fromUtf8(log.readAll()).split('\n')) {
+                const QStringList t = line.simplified().split(' ');
+                if (t.size() > 3 && std::fabs(t[0].toDouble() - f0) < 1) {
+                    z = { t[1].toDouble(), t[2].toDouble() };
+                    break;
+                }
+            }
+        return z;
+    };
+    const auto z0 = zin(0, 0, 0), z1 = zin(5, 30e-9, 0) - z0, z2 = zin(0, 0, 30e-12) - z0;
+    const double w = 2 * kPi * f0;
+    printf("  loop + RL: %.3f %+.3fj, + C: %.3f %+.3fj\n", z1.real(), z1.imag(), z2.real(), z2.imag());
+    near(z1.real(), 5, 0.05, "fdtd: R");
+    near(z1.imag(), w * 30e-9, 0.03, "fdtd: L");
+    // C を小さくすると、ループの浮遊容量 (約 0.16 pF) のぶんずれる
+    near(z2.imag(), -1 / (w * 30e-12), 0.02, "fdtd: C");
+}
+
 // 画面: 基板を読み、表の端子から入力ができ、結果の表まで届くか
 static void testTab()
 {
@@ -524,9 +682,30 @@ static void testTab()
         if (!b->isHidden()) shown << b->text();
     check(shown.contains(I18n::tr("cir_ex_snp")) && shown.contains(I18n::tr("cir_ex_cir")),
           "tab: save buttons");
+    // 抽出結果を FDTD の負荷へ
+    p.loads().clear();
+    QPushButton *place = nullptr;
+    for (QPushButton *b : tab.findChildren<QPushButton *>())
+        if (b->text() == I18n::tr("cir_ld_place")) place = b;
+    check(place != nullptr, "tab: place button");
+    if (!place) return;
+    for (int a = 0; a < 3; ++a) {
+        p.mesh(a).nodes = { -0.05, 0.05 };
+        p.mesh(a).divs = { 20 };
+    }
+    place->click();
+    check(p.loads().size() == 2 && p.loads()[0].kind == 'R' && p.loads()[1].kind == 'L',
+          "tab: extracted R and L become loads");
+    if (p.loads().size() == 2) {
+        near(p.loads()[0].value, got.toDouble(), 1e-3, "tab: load R");
+        near(p.loads()[1].value, 28.04e-9, 1e-3, "tab: load L");
+    }
+    place->click();
+    check(p.loads().size() == 2, "tab: the same cells are not used twice");
     if (qEnvironmentVariableIsSet("OFDX_SHOT")) {
-        tab.resize(1000, 1100);
+        tab.resize(1000, 1400);
         tab.show();
+        tab.ensureWidgetVisible(place, 50, 400);
         tab.grab().save(qEnvironmentVariable("OFDX_SHOT"));
     }
 }
@@ -539,6 +718,9 @@ int main(int argc, char **argv)
     testRefusals();
     testKernel();
     testProject();
+    testFit();
+    testPlacement();
+    testFdtd();
     testTab();
     printf("pcb_peec: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

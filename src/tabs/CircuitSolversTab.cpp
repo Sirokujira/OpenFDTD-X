@@ -1,6 +1,7 @@
 // CircuitSolversTab.cpp
 #include "CircuitSolversTab.h"
 #include "TabHelpers.h"
+#include "../core/LoadPlacement.h"
 #include "../core/Project.h"
 #include "../widgets/MiniPlot.h"
 #include "../widgets/SectionBox.h"
@@ -366,15 +367,36 @@ const bool s_i18n = [] {
               "抽出Sパラメータを FDTD ポートの周波数依存負荷として使用 (連携は未実装)",
               "Use the extracted S-parameters as a frequency-dependent load on the "
               "FDTD ports (hand-off not implemented)");
-    I18n::reg("cir_handoff_rom",
-              "PEEC等価回路を FDTD 集中定数素子へ縮約 (ROM) (連携は未実装)",
-              "Reduce the PEEC equivalent circuit to FDTD lumped elements (ROM) "
-              "(hand-off not implemented)");
     I18n::reg("cir_handoff_hint",
-              "▸ 基板近傍=PEEC/FEM、筐体放射=FDTD の分担でマルチスケール解析 "
-              "(連携は未実装)。",
-              "▸ Multi-scale analysis: PEEC/FEM near the board, FDTD for enclosure "
-              "radiation (hand-off not implemented).");
+              "▸ 抽出したインピーダンスを直列の R・L・C に当てはめ、FDTD の負荷 (load) として"
+              "置きます。負荷は 1 つ 1 セルで、置いた場所の導体を置き換えます。導体の線の途中を"
+              "指定してください。素子は + 向きに並ぶ連続したセルに置かれます。ポートどうしの結合は"
+              "渡しません。抽出した導体を FDTD の形状にも残すと、二重に数えます。",
+              "▸ Fits the extracted impedance with a series R, L, C and places them as FDTD "
+              "loads. Each load takes one cell and replaces the conductor there, so point at the "
+              "middle of a wire; the elements go into consecutive cells in the + direction. "
+              "Coupling between ports is not transferred. Do not keep the extracted conductor in "
+              "the FDTD geometry as well, or it is counted twice.");
+    I18n::reg("cir_ld_port", "抽出したポート", "Extracted port");
+    I18n::reg("cir_ld_values", "直列の値 (空 = 無し)", "Series values (empty = none)");
+    I18n::reg("cir_ld_at", "置く場所 [mm]", "Position [mm]");
+    I18n::reg("cir_ld_place", "FDTD の負荷として追加", "Add as FDTD loads");
+    I18n::reg("cir_ld_nofit", "抽出を実行すると、結果から値を入れます。",
+              "Run an extraction to fill in the values.");
+    I18n::reg("cir_ld_fit", "%1 点に当てはめました。|Z| に対する誤差は最大 %2 %",
+              "Fitted to %1 points; largest error relative to |Z|: %2 %");
+    I18n::reg("cir_ld_poor",
+              "⚠ 直列の R・L・C では表しきれません。共振を含まない範囲や、FDTD で使う帯域に"
+              "絞って抽出し直してください。",
+              "⚠ A series R, L, C does not describe this well. Extract again over the band used "
+              "in FDTD, away from resonances.");
+    I18n::reg("cir_ld_model", "結果ページの集中定数モデルの値です。",
+              "Values of the lumped model on the results page.");
+    I18n::reg("cir_ld_parallel",
+              "並列モデルは渡せません (同じセルに重ねた負荷は合成されないため)。",
+              "A parallel model cannot be passed on (loads in one cell do not combine).");
+    I18n::reg("cir_ld_badnum", "数値を読めません: %1", "Not a number: %1");
+    I18n::reg("cir_ld_done", "負荷を %1 個追加しました: %2", "Added %1 load(s): %2");
 
     // SPICE
     I18n::reg("cir_spice", "SPICE 共シミュレーション", "SPICE co-simulation");
@@ -1207,9 +1229,42 @@ QWidget *CircuitSolversTab::buildExtractPage()
 
     // FDTD連成 / Hand-off to FDTD
     auto *sHand = new SectionBox(I18n::tr("cir_handoff"), page);
-    sHand->vbox()->addWidget(check(I18n::tr("cir_handoff_sp"), true, sHand));
-    sHand->vbox()->addWidget(check(I18n::tr("cir_handoff_rom"), false, sHand));
+    auto *hf = new QFormLayout();
+    m_loadPort = new QComboBox(sHand);
+    m_loadPort->setEnabled(false);
+    connect(m_loadPort, &QComboBox::activated, this, &CircuitSolversTab::fitExtracted);
+    hf->addRow(I18n::tr("cir_ld_port"), m_loadPort);
+    auto *vals = new QHBoxLayout();
+    const char *units[3] = { "R [Ω]", "L [nH]", "C [pF]" };
+    for (int i = 0; i < 3; ++i) {
+        vals->addWidget(new QLabel(units[i], sHand));
+        vals->addWidget(m_loadRlc[i] = numEdit("", 80, sHand));
+    }
+    vals->addStretch(1);
+    hf->addRow(I18n::tr("cir_ld_values"), vals);
+    auto *pos = new QHBoxLayout();
+    m_loadDir = new QComboBox(sHand);
+    m_loadDir->addItems({ "X", "Y", "Z" });
+    m_loadDir->setCurrentIndex(2);
+    pos->addWidget(m_loadDir);
+    for (int i = 0; i < 3; ++i) {
+        pos->addWidget(new QLabel(QString(QChar('x' + i)), sHand));
+        pos->addWidget(m_loadPos[i] = numEdit("0", 80, sHand));
+    }
+    auto *place = new QPushButton(I18n::tr("cir_ld_place"), sHand);
+    connect(place, &QPushButton::clicked, this, &CircuitSolversTab::placeFdtdLoads);
+    pos->addWidget(place);
+    pos->addStretch(1);
+    hf->addRow(I18n::tr("cir_ld_at"), pos);
+    sHand->vbox()->addLayout(hf);
+    m_loadFit = hintLabel(I18n::tr("cir_ld_nofit"), sHand);
+    sHand->vbox()->addWidget(m_loadFit);
+    m_loadStatus = new QLabel(sHand);
+    m_loadStatus->setWordWrap(true);
+    m_loadStatus->setVisible(false);
+    sHand->vbox()->addWidget(m_loadStatus);
     sHand->vbox()->addWidget(hintLabel(I18n::tr("cir_handoff_hint"), sHand));
+    sHand->vbox()->addWidget(check(I18n::tr("cir_handoff_sp"), false, sHand));
     v->addWidget(sHand);
 
     v->addStretch(1);
@@ -1892,7 +1947,7 @@ QWidget *CircuitSolversTab::buildResultsPage()
     connect(m_rlcTopology, &QComboBox::currentIndexChanged,
             this, &CircuitSolversTab::updateResults);
 
-    // .s1p と SPICE は集中定数モデルから出せる。残り 2 つは未配線
+    // .s1p・SPICE・FDTD の負荷は集中定数モデルから出せる。.h5 は未配線
     auto *btnRow = new QHBoxLayout();
     auto *expSnp   = new QPushButton(I18n::tr("cir_exp_snp"), s);
     auto *expSpice = new QPushButton(I18n::tr("cir_exp_spice"), s);
@@ -1905,10 +1960,19 @@ QWidget *CircuitSolversTab::buildResultsPage()
             &CircuitSolversTab::exportSpiceSubckt);
     connect(expSnp, &QPushButton::clicked, this,
             &CircuitSolversTab::exportTouchstone1p);
-    // .h5 と FDTD 連携は依然として未配線 — 集中定数モデルからは出せない
-    for (QPushButton *b : { expH5, expFdtd }) {
-        tabhelp::markNotImplemented(b, I18n::tr(tabhelp::notimpl::kEngine));
-    }
+    // .h5 は未配線 — 集中定数モデルからは出せない
+    tabhelp::markNotImplemented(expH5, I18n::tr(tabhelp::notimpl::kEngine));
+    connect(expFdtd, &QPushButton::clicked, this, [this] {
+        const em::RlcModel m = rlcModelFromUi();
+        if (m.topology != em::RlcTopology::Series) {
+            m_rlcSource->setText(I18n::tr("cir_ld_parallel"));
+            return;
+        }
+        fillLoadValues(m);
+        m_loadFit->setText(I18n::tr("cir_ld_model"));
+        m_tabs->setCurrentIndex(1);        // 置く場所は抽出ページで決める
+        ensureWidgetVisible(m_loadStatus);
+    });
     for (QPushButton *b : { expSnp, expSpice, expH5, expFdtd })
         btnRow->addWidget(b);
     btnRow->addStretch(1);
@@ -2205,11 +2269,75 @@ void CircuitSolversTab::showZinCsv(const QString &path)
     m_snpFile = m_runDir + QStringLiteral("/peec.s%1p").arg(curves.size());
     m_saveSnp->setVisible(QFileInfo::exists(m_snpFile));
     m_saveCir->setVisible(QFileInfo::exists(m_runDir + QStringLiteral("/peec.cir")));
+    m_zin.clear();
+    m_loadPort->clear();
+    for (auto it = curves.cbegin(); it != curves.cend(); ++it) {
+        for (const auto &q : it.value()) m_zin[it.key()].push_back({ q[0], q[1], q[2] });
+        m_loadPort->addItem(it.key());
+    }
+    m_loadPort->setEnabled(m_loadPort->count() > 0);
+    fitExtracted();
     m_zinExtra->setVisible(rows > 0);
     m_zinTable->setVisible(rows > 0);
     m_extractStatus->setText(rows > 0
         ? I18n::tr("cir_ex_done").arg(rows).arg(QDir::toNativeSeparators(m_runDir))
         : I18n::tr("cir_ex_nocsv"));
+}
+
+void CircuitSolversTab::fillLoadValues(const em::RlcModel &m)
+{
+    const double v[3] = { m.r_ohm, m.l_H * 1e9, m.c_F * 1e12 };
+    for (int i = 0; i < 3; ++i)
+        m_loadRlc[i]->setText(v[i] > 0 ? QString::number(v[i], 'g', 6) : QString());
+    m_loadStatus->setVisible(false);
+}
+
+void CircuitSolversTab::fitExtracted()
+{
+    const std::vector<em::ZSample> z = m_zin.value(m_loadPort->currentText());
+    const em::RlcFit f = em::fitSeriesRlc(z);
+    if (!f.valid) {
+        m_loadFit->setText(I18n::tr("cir_ld_nofit"));
+        return;
+    }
+    fillLoadValues(f.model);
+    QString t = I18n::tr("cir_ld_fit").arg(z.size())
+                    .arg(f.maxRelError < 1e-3 ? QStringLiteral("< 0.1")
+                                              : QString::number(100 * f.maxRelError, 'g', 2));
+    if (f.maxRelError > 0.1) t += QLatin1Char('\n') + I18n::tr("cir_ld_poor");
+    m_loadFit->setText(t);
+}
+
+void CircuitSolversTab::placeFdtdLoads()
+{
+    m_loadStatus->setVisible(true);
+    double v[6] = {};
+    for (int i = 0; i < 6; ++i) {
+        const QString t = (i < 3 ? m_loadRlc[i] : m_loadPos[i - 3])->text().trimmed();
+        bool ok = i < 3 && t.isEmpty();
+        if (!ok) v[i] = t.toDouble(&ok);
+        if (!ok) {
+            m_loadStatus->setText(I18n::tr("cir_ld_badnum").arg(t));
+            return;
+        }
+    }
+    const SeriesLoadPlacement s = placeSeriesLoads(
+        *m_p, m_loadDir->currentText().at(0), v[3] * 1e-3, v[4] * 1e-3, v[5] * 1e-3,
+        v[0], v[1] * 1e-9, v[2] * 1e-12);
+    if (s.loads.isEmpty()) {
+        m_loadStatus->setText(QStringLiteral("⚠ ") + s.reason);
+        return;
+    }
+    QStringList at;
+    for (const Load &l : s.loads) {
+        m_p->loads().push_back(l);
+        at << QStringLiteral("%1 (%2, %3, %4) mm").arg(l.kind).arg(l.x * 1e3, 0, 'g', 6)
+                  .arg(l.y * 1e3, 0, 'g', 6).arg(l.z * 1e3, 0, 'g', 6);
+    }
+    m_p->touch();
+    refresh();                             // 結果ページの集中定数モデルを取り直す
+    m_loadStatus->setText(I18n::tr("cir_ld_done").arg(s.loads.size())
+                              .arg(at.join(QStringLiteral(", "))));
 }
 
 // カーネルが書いた結果を、利用者の選んだ場所へ写す

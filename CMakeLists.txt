@@ -54,6 +54,8 @@ endif()
 
 set(CORE_SOURCES
     src/core/Project.cpp
+    src/core/LoadPlacement.cpp
+    src/core/LoadPlacement.h
     src/core/Project.h
     src/core/Domain.h
     # コンポーネントライブラリの部品表とドメイン許可表 (ヘッダのみ)。
