@@ -56,7 +56,9 @@ bool isConductor(const Project &p, int materialId)
     if (materialId == 1) return true;   // PEC
     const int idx = materialId - 2;     // material テーブルは id 2 から
     if (idx < 0 || idx >= p.materials().size()) return false;
-    return p.materials()[idx].esgm > 0.0;
+    // 損失のある誘電体 (tanδ を σ にした基板など、高々 0.1 S/m 台) は導体では
+    // ない。σ > 0 だけで分けると、基板そのものが導体の棒になってしまう。
+    return p.materials()[idx].esgm >= 1.0;
 }
 
 // 導体の導電率 [S/m]。PEC は有限値を持たないので、.ofe の conductorsigma
@@ -174,7 +176,7 @@ CircuitInput CircuitIO::peecText(const Project &p)
     if (bars.isEmpty()) {
         r.reason = QStringLiteral(
             "導体形状がありません。ジオメトリタブで直方体を置き、材料を "
-            "PEC か導電率 σ>0 のものにしてください。");
+            "PEC か導電率 1 S/m 以上のものにしてください。");
         return r;
     }
     if (ports.isEmpty()) {
@@ -250,7 +252,7 @@ CircuitInput CircuitIO::femText(const Project &p)
     if (conductors.isEmpty()) {
         r.reason = QStringLiteral(
             "導体形状がありません。ジオメトリタブで直方体を置き、材料を "
-            "PEC か導電率 σ>0 のものにしてください。");
+            "PEC か導電率 1 S/m 以上のものにしてください。");
         return r;
     }
 

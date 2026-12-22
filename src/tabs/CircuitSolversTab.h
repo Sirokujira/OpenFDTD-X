@@ -18,6 +18,7 @@
 #include <QScrollArea>
 
 #include "../em/LumpedRlc.h"
+#include "../io/PcbBoard.h"
 #include "../io/SpiceNetlist.h"
 
 class QCheckBox;
@@ -27,6 +28,7 @@ class QProcess;
 class QPushButton;
 class QLabel;
 class QLineEdit;
+class QListWidget;
 class QStackedWidget;
 class QTableWidget;
 class QTableWidgetItem;
@@ -41,6 +43,9 @@ class CircuitSolversTab : public QScrollArea {
     Q_OBJECT
 public:
     explicit CircuitSolversTab(Project *project, QWidget *parent = nullptr);
+
+    // 基板を読んでネットの一覧を出す (.kicad_pcb 1 つ、または Gerber 一式)
+    bool loadBoard(const QStringList &paths);
 
 private slots:
     void solverChanged(int index);      // ソルバ切替 → 説明文・抽出ページ・推定時間
@@ -70,6 +75,7 @@ private:
     // SPICE ネットリストの取込 (パスが変わったら読み直す)
     void browseNetlist();
     void loadNetlist(const QString &path);
+    void addBoardGeometry();    // 選んだネット → Project::geometries()
     void addNetlistLoads();     // 表の選択行 → Project::loads()
     QWidget *buildFemqPage();
     QWidget *buildFemwPage();
@@ -81,6 +87,19 @@ private:
     QComboBox      *m_solver;           // PEEC / FEM 準静的 / FEM 波動
     QLabel         *m_solverDesc;
     QTabWidget     *m_tabs;
+
+    // 基板の取込
+    PcbBoard     m_board;
+    QStringList  m_boardPaths;
+    QLineEdit   *m_boardFile = nullptr, *m_boardStep = nullptr;
+    QWidget     *m_boardStack = nullptr;          // Gerber の層構成の入力
+    QLineEdit   *m_boardThick = nullptr, *m_boardCopper = nullptr;
+    QLineEdit   *m_boardEpsr = nullptr, *m_boardTand = nullptr;
+    QLabel      *m_boardStatus = nullptr, *m_boardResult = nullptr;
+    QListWidget *m_boardNets = nullptr;
+    QCheckBox   *m_boardDiel = nullptr, *m_boardVias = nullptr;
+    QCheckBox   *m_boardFlat = nullptr;
+    QPushButton *m_boardAdd = nullptr;
 
     QStackedWidget *m_extractStack;     // ソルバ別の抽出設定
     // PEEC ページの入力 → Project::circuit() (CircuitIO が読む値そのもの)

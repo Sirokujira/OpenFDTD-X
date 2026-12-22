@@ -43,11 +43,14 @@ struct GdsDecompose {
 
 // 多角形 1 個を軸平行矩形へ分解する。
 // 頂点が 3 個未満、または面積が 0 のときは valid = false。
-GdsDecompose decomposePolygon(const GdsPolygon &p);
+// maxStep_m > 0 なら、斜辺を含む多角形のスラブをこの幅以下に刻む
+// (0 = 頂点の y だけで切る。45° の帯は 3 段の粗い階段になる)。
+GdsDecompose decomposePolygon(const GdsPolygon &p, double maxStep_m = 0.0);
 
 // レイヤー 1 枚の押し出し条件
 struct GdsLayerExtrude {
     int    layer = 0;        // GDS レイヤー番号
+    int    datatype = -1;    // データタイプ (−1 = 問わない)
     double z0_m = 0.0;       // 下端 [m]
     double z1_m = 0.0;       // 上端 [m]
     int    materialId = 2;   // 材料番号 (0 = 空気, 1 = PEC, 2 以降がユーザー定義)
@@ -61,13 +64,16 @@ struct GdsToGeometryResult {
     int  skippedPolygons = 0;  // 面積 0 などで捨てた多角形
     int  nonManhattan = 0;     // 斜辺を含んでいた多角形の数 (階段近似)
     double totalArea_m2 = 0.0; // 生成した直方体の底面積の合計
+    QString error;             // 階層を展開できなかった理由
 };
 
-// トップセル (空なら最初の構造) の中で、指定されたレイヤーの多角形を
-// 直方体へ変換する。z1 <= z0 のレイヤーは厚みが無いので無視する。
+// トップセル (空なら GdsIO::flatten が選ぶ最上位セル) の参照を展開し、指定
+// されたレイヤーの多角形を直方体へ変換する。z1 <= z0 のレイヤーは厚みが
+// 無いので無視する。展開できないときは error に理由。
 GdsToGeometryResult gdsToGeometry(const GdsLibrary &lib,
                                   const QString &topCell,
-                                  const QVector<GdsLayerExtrude> &layers);
+                                  const QVector<GdsLayerExtrude> &layers,
+                                  double maxStep_m = 0.0);
 
 } // namespace ofd
 

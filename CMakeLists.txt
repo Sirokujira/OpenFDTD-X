@@ -275,6 +275,13 @@ set(CORE_SOURCES
     src/io/CircuitIO.h
     # SPICE ネットリスト (.cir/.sp) の読み取り → 集中定数素子 (R/L/C)。
     # 取り込んだ素子は .ofd の load 行としてカーネルまで届く
+    src/io/GerberIO.cpp
+    src/io/KicadPcb.cpp
+    src/io/PcbBoard.cpp
+    src/io/PcbBoard.h
+    src/io/PhotonicNetlistIO.cpp
+    src/io/PhotonicNetlistIO.h
+    src/io/StrokePath.h
     src/io/SpiceNetlist.cpp
     src/io/SpiceNetlist.h
     src/io/BathymetryIO.cpp
@@ -954,6 +961,22 @@ if(BUILD_TESTS)
     add_test(NAME report.tab_report COMMAND ofdx_test_tab_report)
     if(UNIX)
         set_tests_properties(report.tab_report PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # 回路・光回路のファイル (GDS 階層 / KiCad / Gerber / ネットリスト) の取込
+    qt_add_executable(ofdx_test_circuit_files tests/test_circuit_files.cpp)
+    target_include_directories(ofdx_test_circuit_files PRIVATE src)
+    target_link_libraries(ofdx_test_circuit_files PRIVATE ofdx_gui)
+    target_compile_definitions(ofdx_test_circuit_files PRIVATE
+        OFDX_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    set_target_properties(ofdx_test_circuit_files PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME import.circuit_files COMMAND ofdx_test_circuit_files)
+    if(UNIX)
+        set_tests_properties(import.circuit_files PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 

@@ -29,6 +29,9 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QListWidget>
+#include <QFileInfo>
+#include <QMap>
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -88,14 +91,71 @@ const bool s_i18n = [] {
     // モデル/ポート
     I18n::reg("cir_structure", "解析対象", "Structure");
     I18n::reg("cir_import", "取込", "Import");
-    I18n::reg("cir_import_board", "PCB (ODB++/Gerber)", "PCB (ODB++/Gerber)");
+    I18n::reg("cir_import_board", "基板 (KiCad / Gerber)", "Board (KiCad / Gerber)");
     I18n::reg("cir_import_cad", "3D CAD (STEP)", "3D CAD (STEP)");
     I18n::reg("cir_import_geom", "本体ジオメトリ共有", "Share the main geometry");
-    I18n::reg("cir_file", "ファイル", "File");
     I18n::reg("cir_browse", "📁 参照…", "📁 Browse…");
-    I18n::reg("cir_cond_only", "導体層のみ抽出 (誘電体は層定義から)",
-              "Extract conductor layers only (dielectrics from the stackup)");
-    I18n::reg("cir_via_auto", "ビア/パッドを自動認識", "Auto-detect vias / pads");
+    I18n::reg("cir_import_cad_at",
+              "STEP などの CAD は「ジオメトリ」タブの「CAD / メッシュ取込」から"
+              "読み込めます。PEEC / FEM へ渡せるのは直方体だけです。",
+              "STEP and other CAD files are loaded from the CAD / mesh import on the "
+              "Geometry tab. Only boxes can be passed to PEEC / FEM.");
+    I18n::reg("cir_import_geom_at",
+              "「ジオメトリ」タブの形状がそのまま解析対象になります。ここで行う"
+              "ことはありません。",
+              "The shapes on the Geometry tab are analysed as they are; there is "
+              "nothing to do here.");
+    I18n::reg("cir_board_ph",
+              ".kicad_pcb を 1 つ、または Gerber とドリルをまとめて選ぶ",
+              "One .kicad_pcb, or the Gerber and drill files together");
+    I18n::reg("cir_board_filter",
+              "基板 (*.kicad_pcb *.gbr *.ger *.gtl *.gbl *.g? *.gp? *.gko *.gm1 "
+              "*.gml *.drl *.xln *.exc *.txt);;すべて (*)",
+              "Board (*.kicad_pcb *.gbr *.ger *.gtl *.gbl *.g? *.gp? *.gko *.gm1 "
+              "*.gml *.drl *.xln *.exc *.txt);;All (*)");
+    I18n::reg("cir_board_thick", "基板の厚さ [mm]", "Board thickness [mm]");
+    I18n::reg("cir_board_copper", "銅の厚さ [µm]", "Copper thickness [um]");
+    I18n::reg("cir_board_epsr", "比誘電率", "Permittivity");
+    I18n::reg("cir_board_tand", "tanδ", "tan(delta)");
+    I18n::reg("cir_board_ok",
+              "%1: 導体 %2 層、厚さ %3 mm、導体の図形 %4 個、ビア・スルーホール %5 個。",
+              "%1: %2 copper layers, %3 mm thick, %4 copper shapes, %5 vias / holes.");
+    I18n::reg("cir_board_size", " 外形 %1 × %2 mm。", " Outline %1 x %2 mm.");
+    I18n::reg("cir_board_fail", "%1 を読めませんでした: %2", "Could not read %1: %2");
+    I18n::reg("cir_board_mix",
+              ".kicad_pcb は 1 つだけ選んでください",
+              "Select a single .kicad_pcb");
+    I18n::reg("cir_board_nonet", "(ネット名なし)", "(no net name)");
+    I18n::reg("cir_board_diel", "誘電体 (基板) も作る", "Create the dielectric too");
+    I18n::reg("cir_board_vias", "ビアをつなぐ", "Connect the vias");
+    I18n::reg("cir_board_flat", "導体を厚さ 0 の面にする", "Copper as zero-thickness sheets");
+    I18n::reg("cir_board_flat_tip",
+              "銅の厚さまでメッシュを刻まずに済みます",
+              "Saves the mesh from resolving the copper thickness");
+    I18n::reg("cir_board_step", "斜めの刻み [mm]", "Step for slants [mm]");
+    I18n::reg("cir_board_add", "選んだネットを形状に追加", "Add the checked nets as shapes");
+    I18n::reg("cir_board_added",
+              "形状を追加しました: 導体 %1 個、ビア %2 個、誘電体 %3 個。斜め・曲線の"
+              "図形 %4 個は %5 mm の階段にしています。",
+              "Shapes added: %1 copper, %2 via and %3 dielectric boxes. %4 slanted or "
+              "curved shapes are stairs of %5 mm.");
+    I18n::reg("cir_board_loss",
+              " 基板の損失は %1 GHz で tanδ に合う導電率にしました (ほかの周波数では"
+              "ずれます)。",
+              " Board loss is a conductivity matching tan(delta) at %1 GHz (it is off "
+              "at other frequencies).");
+    I18n::reg("cir_board_none", "形状を作れませんでした: %1", "No shapes were made: %1");
+    I18n::reg("cir_board_nocheck", "ネットを 1 つ以上選んでください",
+              "Check at least one net");
+    I18n::reg("cir_board_note",
+              "導体は PEC、ビアは中まで詰まった角柱として置きます。部品・レジスト・"
+              "シルクは読みません。ODB++ には対応していません。追加した形状は FDTD "
+              "向けです — PEEC / FEM は直方体を 1 個ずつ別の導体として扱うので、"
+              "分割された配線は 1 本につながりません。",
+              "Copper becomes PEC and vias become solid square posts. Components, "
+              "solder mask and silkscreen are not read. ODB++ is not supported. The "
+              "shapes are meant for FDTD: PEEC / FEM treat every box as a separate "
+              "conductor, so a divided trace is not joined into one.");
     I18n::reg("cir_ports", "ポート定義", "Ports");
     I18n::reg("cir_col_name", "名前", "Name");
     I18n::reg("cir_col_kind", "種類", "Type");
@@ -493,32 +553,104 @@ QWidget *CircuitSolversTab::buildModelPage()
     auto *v = new QVBoxLayout(page);
     v->setSpacing(8);
 
-    // 解析対象 / Structure
+    // 解析対象 / Structure — 基板ファイル (KiCad / Gerber + ドリル) → 形状
     auto *sStr = new SectionBox(I18n::tr("cir_structure"), page);
     auto *imp = new QComboBox(sStr);
     imp->addItem(I18n::tr("cir_import_board"));
     imp->addItem(I18n::tr("cir_import_cad"));
     imp->addItem(I18n::tr("cir_import_geom"));
     sStr->form()->addRow(I18n::tr("cir_import"), imp);
+    auto *elsewhere = hintLabel(QString(), sStr);
+    elsewhere->setVisible(false);
+    sStr->vbox()->addWidget(elsewhere);
 
+    auto *board = new QWidget(sStr);
+    auto *bv = new QVBoxLayout(board);
+    bv->setContentsMargins(0, 0, 0, 0);
     auto *fileRow = new QHBoxLayout();
-    auto *fileEdit = numEdit("power_board_v3.odb", 0, sStr);
-    fileRow->addWidget(fileEdit, 1);
-    // 「📁 参照…」のみ実配線 (選択パスを欄へ反映する。取込処理自体は未実装)
-    auto *browseBtn = new QPushButton(I18n::tr("cir_browse"), sStr);
-    connect(browseBtn, &QPushButton::clicked, this, [this, fileEdit] {
-        const QString path = QFileDialog::getOpenFileName(
-            this, I18n::tr("cir_file"), fileEdit->text());
-        if (!path.isEmpty()) fileEdit->setText(path);
+    m_boardFile = new QLineEdit(board);
+    m_boardFile->setReadOnly(true);
+    m_boardFile->setPlaceholderText(I18n::tr("cir_board_ph"));
+    fileRow->addWidget(m_boardFile, 1);
+    auto *browseBtn = new QPushButton(I18n::tr("cir_browse"), board);
+    connect(browseBtn, &QPushButton::clicked, this, [this] {
+        const QStringList paths = QFileDialog::getOpenFileNames(
+            this, I18n::tr("cir_import_board"), QString(),
+            I18n::tr("cir_board_filter"));
+        if (!paths.isEmpty()) loadBoard(paths);
     });
     fileRow->addWidget(browseBtn);
-    sStr->form()->addRow(I18n::tr("cir_file"), fileRow);
+    bv->addLayout(fileRow);
+
+    // Gerber は厚さと誘電率を持たないので、ここで与える
+    auto value = [board](const char *text) {
+        auto *e = new QLineEdit(QString::fromLatin1(text), board);
+        e->setMaximumWidth(64);
+        return e;
+    };
+    m_boardStack = new QWidget(board);
+    auto *stackRow = new QHBoxLayout(m_boardStack);
+    stackRow->setContentsMargins(0, 0, 0, 0);
+    m_boardThick = value("1.6");
+    m_boardCopper = value("35");
+    m_boardEpsr = value("4.5");
+    m_boardTand = value("0.02");
+    const QPair<const char *, QLineEdit *> stack[] = {
+        { "cir_board_thick", m_boardThick }, { "cir_board_copper", m_boardCopper },
+        { "cir_board_epsr", m_boardEpsr },   { "cir_board_tand", m_boardTand } };
+    for (const auto &f : stack) {
+        stackRow->addWidget(new QLabel(I18n::tr(f.first), m_boardStack));
+        stackRow->addWidget(f.second);
+        connect(f.second, &QLineEdit::editingFinished, this, [this] {
+            if (!m_boardPaths.isEmpty()) loadBoard(m_boardPaths);
+        });
+    }
+    stackRow->addStretch(1);
+    m_boardStack->setVisible(false);
+    bv->addWidget(m_boardStack);
+
+    m_boardStatus = hintLabel(QString(), board);
+    m_boardStatus->setVisible(false);
+    bv->addWidget(m_boardStatus);
+    m_boardNets = new QListWidget(board);
+    m_boardNets->setMaximumHeight(130);
+    m_boardNets->setVisible(false);
+    bv->addWidget(m_boardNets);
 
     auto *optRow = new QHBoxLayout();
-    optRow->addWidget(check(I18n::tr("cir_cond_only"), true, sStr));
-    optRow->addWidget(check(I18n::tr("cir_via_auto"), true, sStr));
+    m_boardDiel = check(I18n::tr("cir_board_diel"), true, board);
+    m_boardVias = check(I18n::tr("cir_board_vias"), true, board);
+    m_boardFlat = check(I18n::tr("cir_board_flat"), false, board);
+    m_boardFlat->setToolTip(I18n::tr("cir_board_flat_tip"));
+    m_boardStep = value("0.1");
+    optRow->addWidget(m_boardDiel);
+    optRow->addWidget(m_boardVias);
+    optRow->addWidget(m_boardFlat);
+    optRow->addWidget(new QLabel(I18n::tr("cir_board_step"), board));
+    optRow->addWidget(m_boardStep);
     optRow->addStretch(1);
-    sStr->form()->addRow(optRow);
+    bv->addLayout(optRow);
+
+    auto *addRow = new QHBoxLayout();
+    m_boardAdd = new QPushButton(I18n::tr("cir_board_add"), board);
+    m_boardAdd->setEnabled(false);
+    connect(m_boardAdd, &QPushButton::clicked, this,
+            &CircuitSolversTab::addBoardGeometry);
+    addRow->addWidget(m_boardAdd);
+    addRow->addStretch(1);
+    bv->addLayout(addRow);
+    m_boardResult = hintLabel(QString(), board);
+    m_boardResult->setVisible(false);
+    bv->addWidget(m_boardResult);
+    bv->addWidget(hintLabel(I18n::tr("cir_board_note"), board));
+    sStr->vbox()->addWidget(board);
+    connect(imp, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [board, elsewhere](int k) {
+        board->setVisible(k == 0);
+        elsewhere->setVisible(k != 0);
+        elsewhere->setText(I18n::tr(k == 1 ? "cir_import_cad_at"
+                                           : "cir_import_geom_at"));
+    });
     v->addWidget(sStr);
 
     // ポート定義 / Ports — Project::circuitPorts() のビュー。
@@ -1022,6 +1154,111 @@ QWidget *CircuitSolversTab::buildSpicePage()
 
     v->addStretch(1);
     return page;
+}
+
+// ── 基板 (KiCad / Gerber) の取込 ─────────────────────────────────────────────
+bool CircuitSolversTab::loadBoard(const QStringList &paths)
+{
+    m_boardPaths = paths;
+    m_board = PcbBoard();
+    m_boardNets->clear();
+    m_boardNets->setVisible(false);
+    m_boardAdd->setEnabled(false);
+    m_boardResult->setVisible(false);
+    m_boardStatus->setVisible(true);
+    const QString name = paths.size() == 1
+        ? QFileInfo(paths.first()).fileName()
+        : QStringLiteral("%1 (+%2)").arg(QFileInfo(paths.value(0)).fileName())
+              .arg(paths.size() - 1);
+    m_boardFile->setText(name);
+    m_boardFile->setToolTip(paths.join(QLatin1Char('\n')));
+
+    int kicad = 0;
+    for (const QString &p : paths)
+        kicad += p.endsWith(QLatin1String(".kicad_pcb"), Qt::CaseInsensitive);
+    m_boardStack->setVisible(!kicad);
+    QString err;
+    bool ok = false;
+    if (kicad && paths.size() > 1) {
+        err = I18n::tr("cir_board_mix");
+    } else if (kicad) {
+        ok = KicadPcb::load(paths.first(), m_board, &err);
+    } else {
+        ok = GerberIO::loadSet(paths, m_boardThick->text().toDouble() * 1e-3,
+                               m_boardCopper->text().toDouble() * 1e-6,
+                               qMax(1.0, m_boardEpsr->text().toDouble()),
+                               qMax(0.0, m_boardTand->text().toDouble()), m_board, &err);
+    }
+    if (!ok) {
+        m_board = PcbBoard();
+        m_boardStatus->setText(I18n::tr("cir_board_fail").arg(name, err));
+        return false;
+    }
+    QString msg = I18n::tr("cir_board_ok").arg(name).arg(m_board.copper.size())
+                      .arg(m_board.totalThickness() * 1e3, 0, 'g', 4)
+                      .arg(m_board.shapes.size()).arg(m_board.vias.size());
+    if (!m_board.outline.isEmpty()) {
+        double x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+        for (const QPointF &q : m_board.outline.first()) {
+            x0 = qMin(x0, q.x()); x1 = qMax(x1, q.x());
+            y0 = qMin(y0, q.y()); y1 = qMax(y1, q.y());
+        }
+        msg += I18n::tr("cir_board_size").arg((x1 - x0) * 1e3, 0, 'f', 2)
+                   .arg((y1 - y0) * 1e3, 0, 'f', 2);
+    }
+    for (const QString &w : m_board.warnings) msg += QStringLiteral("\n⚠ ") + w;
+    m_boardStatus->setText(msg);
+
+    QMap<QString, int> nets;
+    for (const PcbShape &s : m_board.shapes) ++nets[s.net];
+    for (const PcbVia &q : m_board.vias) nets[q.net] += 0;
+    for (auto it = nets.cbegin(); it != nets.cend(); ++it) {
+        auto *item = new QListWidgetItem(
+            QStringLiteral("%1  (%2)")
+                .arg(it.key().isEmpty() ? I18n::tr("cir_board_nonet") : it.key())
+                .arg(it.value()), m_boardNets);
+        item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable
+                       | Qt::ItemIsUserCheckable);
+        item->setCheckState(Qt::Checked);
+        item->setData(Qt::UserRole, it.key());
+    }
+    m_boardNets->setVisible(nets.size() > 0);
+    m_boardAdd->setEnabled(nets.size() > 0);
+    return true;
+}
+
+void CircuitSolversTab::addBoardGeometry()
+{
+    m_boardResult->setVisible(true);
+    PcbConvertOptions o;
+    for (int i = 0; i < m_boardNets->count(); ++i)
+        if (m_boardNets->item(i)->checkState() == Qt::Checked)
+            o.nets << m_boardNets->item(i)->data(Qt::UserRole).toString();
+    if (o.nets.isEmpty()) {
+        m_boardResult->setText(I18n::tr("cir_board_nocheck"));
+        return;
+    }
+    o.step_m = qMax(1e-3, m_boardStep->text().toDouble()) * 1e-3;
+    o.flatCopper = m_boardFlat->isChecked();
+    o.dielectric = m_boardDiel->isChecked();
+    o.vias = m_boardVias->isChecked();
+    o.freq_Hz = 0.5 * (m_p->general().f1min + m_p->general().f1max);
+    o.firstMaterialId = 2 + m_p->materials().size();
+    const PcbGeometry g = pcbToGeometry(m_board, o);
+    if (!g.error.isEmpty()) {
+        m_boardResult->setText(I18n::tr("cir_board_none").arg(g.error));
+        return;
+    }
+    for (const Material &m : g.materials) m_p->materials().push_back(m);
+    for (const Geometry &u : g.units) m_p->geometries().push_back(u);
+    if (!g.materials.isEmpty()) emit m_p->materialsEdited();
+    m_p->touch();
+    QString msg = I18n::tr("cir_board_added").arg(g.copperBoxes).arg(g.viaBoxes)
+                      .arg(g.dielectricBoxes).arg(g.slanted).arg(o.step_m * 1e3);
+    bool lossy = false;
+    for (const Material &m : g.materials) lossy = lossy || m.esgm > 0;
+    if (lossy) msg += I18n::tr("cir_board_loss").arg(o.freq_Hz * 1e-9);
+    m_boardResult->setText(msg);
 }
 
 // ── SPICE ネットリストの取込 ────────────────────────────────────────────────

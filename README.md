@@ -155,6 +155,20 @@ macOS で Homebrew の HDF5 が見つからない場合は
 さえあれば cmake オプションの追加は不要 (見つからないときだけ同じ
 `-DHDF5_ROOT` を足す)。
 
+#### 電子回路・光回路のファイルを取り込む
+
+追加のビルド設定は要らない。
+
+| ファイル | 読み込む場所 | 取り込まれるもの |
+|---|---|---|
+| KiCad 基板 `.kicad_pcb` / Gerber + ドリル | 回路系電磁解析 → モデル/ポート | 選んだネットの導体・ビア・誘電体 (直方体) |
+| SPICE ネットリスト `.cir` `.sp` `.net` | 回路系電磁解析 → SPICE連成 | R / L / C (集中定数の負荷) |
+| GDSII `.gds` | レイアウト GDS (光ドメイン) | 選んだレイヤー (直方体) |
+| gdsfactory `.yml` `.json` / SiEPIC `.spi` | フォトニック回路 (光ドメイン) | 素子どうしの接続 (表のみ) |
+
+ODB++ と OASIS は読めない。ODB++ は Gerber、OASIS は KLayout などで GDSII に
+書き出してから読み込む。
+
 #### CAD (STEP / IGES) を取り込む場合 (BUILD_STEP2MESH)
 
 STL / OBJ / PLY はそのまま取り込める。STEP / IGES / BREP には変換ツールが要る:
