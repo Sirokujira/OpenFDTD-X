@@ -278,7 +278,9 @@ set(CORE_SOURCES
     src/io/GerberIO.cpp
     src/io/KicadPcb.cpp
     src/io/PcbBoard.cpp
+    src/io/PcbPeec.cpp
     src/io/PcbBoard.h
+    src/io/PcbPeec.h
     src/io/PhotonicNetlistIO.cpp
     src/io/PhotonicNetlistIO.h
     src/io/StrokePath.h
@@ -977,6 +979,20 @@ if(BUILD_TESTS)
     add_test(NAME import.circuit_files COMMAND ofdx_test_circuit_files)
     if(UNIX)
         set_tests_properties(import.circuit_files PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # 基板 → PEEC の導体網 (接続・直流抵抗。OFDX_PEEC_BIN があれば実カーネルも)
+    qt_add_executable(ofdx_test_pcb_peec tests/test_pcb_peec.cpp)
+    target_include_directories(ofdx_test_pcb_peec PRIVATE src)
+    target_link_libraries(ofdx_test_pcb_peec PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_pcb_peec PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME import.pcb_peec COMMAND ofdx_test_pcb_peec)
+    if(UNIX)
+        set_tests_properties(import.pcb_peec PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 

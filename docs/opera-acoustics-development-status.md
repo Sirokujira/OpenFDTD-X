@@ -138,7 +138,7 @@ G = 10log10(∫p²dt/∫p₁₀²dt) を実装。分母は「同じ音源を自�
   `ofdx_selftest` = 24 files loaded, 12,259 checks, 0 failures
   (`USE_HDF5=OFF` では下記の部品分け +3 と部品の色 +1 の前で 12,151。2026-12-14〜12-22 にここへ書いた 11,794 / 12,146 は
   OFF の値を ON と誤記したもの) /
-  `ctest` = 27 テスト 0 failures (checks 合計 2,309)**。
+  `ctest` = 28 テスト 0 failures (checks 合計 2,400)**。
   内訳の変化は負債 #5 (C API api_version 2) の `test_c_api` +242 (281 checks)、
   負債 #6 (WAV ストリーミング読み) の `test_wav` +14 (66 checks)、
   `ofdx-schema` への追加 +5 (13 checks — 版の更新で未知キーを失わないこと /
@@ -153,11 +153,12 @@ G = 10log10(∫p²dt/∫p₁₀²dt) を実装。分母は「同じ音源を自�
   円・楕円の層 (#128 / #129) +337、薄膜のニードル法 (`thinfilm-needle`) +15、
   CAD 取込の引数・報告・探索 (`cad-converter`) +5。`-DBUILD_STEP2MESH=ON` では
   ctest に変換の通し検証 `cad.step2mesh` と、色のある STEP をタブへ取り込む
-  `geometry.part_colors` が加わって 29 テストになる。
+  `geometry.part_colors` が加わって 30 テストになる。
   部品の大きさと修復後の部品分け (`mesh-import`) +3、形状タブの部品ごとの
   材料割当・小部品の除外 `geometry.part_assignment` +18 (ctest)、
   EMC・屋外騒音・遮音設計の計算書 `report.tab_report` +22 (ctest)、
-  回路・光回路ファイルの取込 `import.circuit_files` +144 (ctest)。
+  回路・光回路ファイルの取込 `import.circuit_files` +144 (ctest)、
+  基板から PEEC の直接抽出 `import.pcb_peec` +91 (ctest。`OFDX_PEEC_BIN` で実カーネルも使うと 108)。
   ctest は RirAnalyzer の無音の ITDG の修正 (`test_reverberation` +84、
   `test_inr` +1 — validation §2) で 2,040 → 2,125。
 - 音響コア: `ctest` の `acoustics.*` **22 テスト / 合計 2,114 checks,

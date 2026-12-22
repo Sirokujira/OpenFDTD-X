@@ -19,6 +19,7 @@
 
 #include "../em/LumpedRlc.h"
 #include "../io/PcbBoard.h"
+#include "../io/PcbPeec.h"
 #include "../io/SpiceNetlist.h"
 
 class QCheckBox;
@@ -46,6 +47,11 @@ public:
 
     // 基板を読んでネットの一覧を出す (.kicad_pcb 1 つ、または Gerber 一式)
     bool loadBoard(const QStringList &paths);
+    // 基板から PEEC で直接抽出するときの端子の行を足す (パッド名は "U1.3")
+    void addBoardTerminal(PcbTerminalPair::Kind kind = PcbTerminalPair::Port,
+                          const QString &padA = QString(),
+                          const QString &padB = QString(), double ohm = 50);
+    PcbPeecInput boardPeecInput() const;    // 表と抽出設定 → .peec
 
 private slots:
     void solverChanged(int index);      // ソルバ切替 → 説明文・抽出ページ・推定時間
@@ -63,6 +69,10 @@ private:
     // 入力生成 → 起動 → zin.csv の読み取り → 結果表示 まで。
     em::RlcModel rlcModelFromUi() const;   // UI の 3 欄 → 集中定数モデル
     void runExtraction();
+    void runBoardExtraction();              // 基板の導体網を直接解く
+    // 入力を作業フォルダへ書いてカーネルを起動する (kind: 0 = PEEC, 他 = FEM)
+    void startExtraction(int kind, const QString &text, const QString &base,
+                         int conductors, int ports, const QStringList &warnings);
     void onExtractionFinished(int exitCode);
     void showZinCsv(const QString &path);
     void showFemLog(const QString &path);
@@ -100,6 +110,9 @@ private:
     QCheckBox   *m_boardDiel = nullptr, *m_boardVias = nullptr;
     QCheckBox   *m_boardFlat = nullptr;
     QPushButton *m_boardAdd = nullptr;
+    QWidget      *m_boardPeec = nullptr;           // 直接抽出 (パッドのある基板だけ)
+    QTableWidget *m_boardPairs = nullptr;
+    QLabel       *m_boardPeecStatus = nullptr;
 
     QStackedWidget *m_extractStack;     // ソルバ別の抽出設定
     // PEEC ページの入力 → Project::circuit() (CircuitIO が読む値そのもの)
@@ -117,6 +130,9 @@ private:
     QLineEdit *m_femwFmax = nullptr;
     QLabel         *m_estimate;         // 推定計算時間
     QPushButton    *m_runExtract = nullptr;
+    QPushButton    *m_stopExtract = nullptr;
+    int             m_runKind = 0;      // 実行中のカーネル (0 = PEEC)
+    bool            m_stopped = false;  // 利用者が中止した
     QLabel         *m_extractStatus = nullptr;
     QPlainTextEdit *m_extractLog = nullptr;
     QTableWidget   *m_zinTable = nullptr;    // zin.csv (周波数 × Rin/Xin)

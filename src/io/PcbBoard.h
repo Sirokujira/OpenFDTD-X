@@ -1,5 +1,6 @@
 // PcbBoard.h — プリント基板 (KiCad .kicad_pcb / Gerber + ドリル) の中身と、
 // FDTD / PEEC の形状 (直方体) への変換。
+// PEEC で解くときは形状を経由せず io/PcbPeec が導体の網を直接作る。
 //
 // 座標は m・y は上向き (どちらの書式もここへ合わせる)。z = 0 は最下層の
 // 導体の下面。基板の平面形状は斜め・円を含むので、形状へは GDS と同じ
@@ -34,10 +35,28 @@ struct PcbShape {                // 導体の平面形状 1 個
     int        layer = 0;        // copper の添字
     QString    net;              // 空 = 不明
     GdsPolygon poly;
+    // 何の形か。Area = ゾーンの塗りなどの面
+    enum Kind { Area, Track, Pad, Via } kind = Area;
+};
+
+struct PcbTrack {                // 配線の中心線 (弧は 10° 以下の折れ線)
+    int              layer = 0;
+    QString          net;
+    double           width_m = 0;
+    QVector<QPointF> pts;
+};
+
+struct PcbPad {                  // 部品のパッド (KiCad のみ)
+    QString             name;    // "U1.3" (重なれば "U1.3#2")
+    QString             net;
+    QPointF             at;
+    QVector<int>        layers;  // copper の添字
+    QVector<GdsPolygon> polys;
 };
 
 struct PcbVia {                  // ビア・スルーホールの筒 (中まで導体とみなす)
     double  x_m = 0, y_m = 0, drill_m = 0;
+    double  size_m = 0;          // ランドの直径 (0 = 不明・パッドの穴)
     int     top = 0, bottom = 0; // copper の添字
     QString net;
 };
@@ -47,6 +66,8 @@ struct PcbBoard {
     QVector<PcbDielectric>      dielectric;     // copper.size() − 1 個
     QVector<PcbShape>           shapes;
     QVector<PcbVia>             vias;
+    QVector<PcbTrack>           tracks;         // 形は shapes にもある
+    QVector<PcbPad>             pads;
     QVector<QVector<QPointF>>   outline;        // 外形 (先頭) と切り抜き
     bool                        stackupFromFile = false;
     QStringList                 warnings;       // 読めなかったもの (利用者向け)

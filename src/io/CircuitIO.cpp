@@ -150,7 +150,7 @@ CircuitInput CircuitIO::peecText(const Project &p)
             .arg(skippedShape);
     if (skippedMaterial > 0)
         r.warnings << QStringLiteral(
-            "導体でない形状 %1 個を除外しました (材料が PEC でも σ>0 でもない)")
+            "導体でない形状 %1 個を除外しました (材料が PEC でも 1 S/m 以上でもない)")
             .arg(skippedMaterial);
 
     // ── ポート ──

@@ -92,7 +92,9 @@ bool parseTree(const QByteArray &t, Node &root, QString *err)
 }
 
 // 3 点を通る弧を折れ線に (弦の誤差 ≤ 0.5 µm)
-QVector<QPointF> arcPoints(const QPointF &a, const QPointF &m, const QPointF &b)
+// coarse は中心線用 (10° 刻み)
+QVector<QPointF> arcPoints(const QPointF &a, const QPointF &m, const QPointF &b,
+                           bool coarse = false)
 {
     const double ax = a.x() - m.x(), ay = a.y() - m.y();
     const double bx = b.x() - m.x(), by = b.y() - m.y();
@@ -107,7 +109,8 @@ QVector<QPointF> arcPoints(const QPointF &a, const QPointF &m, const QPointF &b)
     const bool ccw = d < 0;
     if (ccw) while (t1 <= t0) t1 += 2 * kPi;
     else     while (t1 >= t0) t1 -= 2 * kPi;
-    const double stepMax = 2 * std::acos(qMax(0.0, 1 - 5e-7 / qMax(r, 1e-6)));
+    const double stepMax = coarse ? kPi / 18
+        : 2 * std::acos(qMax(0.0, 1 - 5e-7 / qMax(r, 1e-6)));
     const int n = qBound(2, int(std::ceil(std::fabs(t1 - t0) / stepMax)), 720);
     QVector<QPointF> out{ a };
     for (int i = 1; i < n; ++i) {
@@ -184,6 +187,7 @@ struct Reader {
     QHash<QString, QString> netName;                 // 番号 → 名前
     QVector<QVector<QPointF>> edge;
     QMap<QString, int> skipped;
+    QMap<QString, int> padNames = {};
     int unfilled = 0, approxPads = 0;
 
     QString net(const Node &n) const
@@ -212,13 +216,15 @@ struct Reader {
         }
         return out;
     }
-    void add(int layer, const QString &netn, const QVector<QPointF> &pts)
+    void add(int layer, const QString &netn, const QVector<QPointF> &pts,
+             PcbShape::Kind kind = PcbShape::Area)
     {
         if (pts.size() < 3) return;
         PcbShape s;
         s.layer = layer;
         s.net = netn;
         s.poly = poly(pts);
+        s.kind = kind;
         b.shapes << s;
     }
     void addTrack(int layer, const QString &netn, const QVector<QPointF> &pts, double w)
@@ -229,8 +235,9 @@ struct Reader {
                               || std::fabs(pts[0].y() - pts[1].y()) < 1e-10);
         const auto o = strokePath(pts, 0.5 * w,
                                   axis ? StrokeCap::Square : StrokeCap::Round);
-        if (o.isEmpty() && !pts.isEmpty()) add(layer, netn, circlePoints(pts[0], w / 2));
-        else add(layer, netn, o);
+        if (o.isEmpty() && !pts.isEmpty()) add(layer, netn, circlePoints(pts[0], w / 2),
+                                                PcbShape::Track);
+        else add(layer, netn, o, PcbShape::Track);
     }
 
     // 図形 (gr_* / fp_*) の中心線または輪郭
@@ -290,7 +297,7 @@ struct Reader {
         }
     }
 
-    void readPad(const Node &n, const Place &fp)
+    void readPad(const Node &n, const Place &fp, const QString &ref)
     {
         const QString type = n.str(2), shape = n.str(3);
         const Node *at = n.child("at"), *size = n.child("size");
@@ -381,12 +388,24 @@ struct Reader {
                 }
         }
         const bool npth = type == QLatin1String("np_thru_hole");
-        if (!npth)
-            for (int k : copperOf(n))
-                for (QVector<QPointF> o : outs) {
-                    for (QPointF &p : o) p = pl.map(p);
-                    add(k, netn, o);
-                }
+        if (!npth) {
+            PcbPad pad;
+            pad.name = ref + QLatin1Char('.') + n.str(1);
+            const int same = ++padNames[pad.name];
+            if (same > 1) pad.name += QStringLiteral("#%1").arg(same);
+            pad.net = netn;
+            pad.at = pl.map(off);
+            // 穴のあるパッドは穴の位置を代表点にする (筒とそこでつながる)
+            if (type == QLatin1String("thru_hole")) pad.at = pl.at;
+            pad.layers = copperOf(n);
+            for (QVector<QPointF> o : outs) {
+                for (QPointF &p : o) p = pl.map(p);
+                pad.polys << poly(o);
+                for (int k : pad.layers) add(k, netn, o, PcbShape::Pad);
+            }
+            if (!pad.layers.isEmpty() && !n.str(1).isEmpty()) b.pads << pad;
+            else if (!pad.layers.isEmpty()) --padNames[ref + QLatin1Char('.')];
+        }
         if (type == QLatin1String("thru_hole") && dr && b.copper.size() > 1) {
             const bool oval = dr->str(1) == QLatin1String("oval");
             PcbVia v;
@@ -517,6 +536,13 @@ struct Reader {
                     n.child("mid") ? arcPoints(s->pt(), n.child("mid")->pt(), e->pt())
                                    : QVector<QPointF>{ s->pt(), e->pt() };
                 addTrack(on.first(), net(n), pts, n.child("width")->num(1) * 1e-3);
+                PcbTrack t;
+                t.layer = on.first();
+                t.net = net(n);
+                t.width_m = n.child("width")->num(1) * 1e-3;
+                t.pts = n.child("mid") ? arcPoints(s->pt(), n.child("mid")->pt(),
+                                                   e->pt(), true) : pts;
+                b.tracks << t;
             } else if (k == QLatin1String("via")) {
                 const QVector<int> on = copperOf(n);
                 if (!n.child("at") || on.isEmpty()) continue;
@@ -530,13 +556,22 @@ struct Reader {
                 v.net = net(n);
                 const double sz = n.child("size") ? n.child("size")->num(1) * 1e-3 : 0;
                 if (!(v.drill_m > 0)) v.drill_m = sz / 2;
+                v.size_m = sz;
                 b.vias << v;
                 for (int l = v.top; l <= v.bottom; ++l)
-                    if (sz > 0) add(l, v.net, circlePoints(c, sz / 2));
+                    if (sz > 0) add(l, v.net, circlePoints(c, sz / 2), PcbShape::Via);
             } else if (k == QLatin1String("footprint") || k == QLatin1String("module")) {
                 const Place pl = Place::from(n.child("at"));
+                // 部品番号: 版 7 までは fp_text reference、8 からは property
+                QString ref;
+                for (const Node &c : n.kids)
+                    if ((c.name() == QLatin1String("fp_text")
+                         && c.str(1) == QLatin1String("reference"))
+                        || (c.name() == QLatin1String("property")
+                            && c.str(1) == QLatin1String("Reference")))
+                        ref = c.str(2);
                 for (const Node &c : n.kids) {
-                    if (c.name() == QLatin1String("pad")) readPad(c, pl);
+                    if (c.name() == QLatin1String("pad")) readPad(c, pl, ref);
                     else if (c.name() == QLatin1String("zone")) readZone(c);
                     else if (c.name().startsWith(QLatin1String("fp_"))
                              || c.name() == QLatin1String("property"))
