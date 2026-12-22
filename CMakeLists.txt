@@ -30,6 +30,9 @@ find_package(Qt6 COMPONENTS Network QUIET)
 option(USE_HDF5   "Enable HDF5 time-series export"            OFF)
 option(USE_LIBIGL "Use libigl for STL import + voxelization"  OFF)
 option(BUILD_TESTS "Build the .ofd round-trip self test"      ON)
+# STEP / IGES の変換ツール ofdx_step2mesh (OpenCASCADE 7.6 以上が要る)。GUI は
+# これをリンクせず QProcess で起動するだけなので、OFF でも GUI は完全に動く
+option(BUILD_STEP2MESH "Build the STEP/IGES to mesh converter (needs OpenCASCADE)" OFF)
 option(BUILD_OPENUWA "Build the OpenUWA standalone underwater app" ON)
 
 if(USE_HDF5)
@@ -310,6 +313,9 @@ set(CORE_SOURCES
     # 旧名 StlImporter (型別名として残してある)
     src/io/MeshImporter.cpp
     src/io/MeshImporter.h
+    # STEP / IGES の変換ツール (外部プロセス) の引数・報告・探索
+    src/io/CadConverter.cpp
+    src/io/CadConverter.h
     # 取込メッシュの位相・幾何検査 (重複頂点 / 縮退三角形 / 境界・非多様体辺 /
     # 法線の向き) — Qt Widgets 非依存。GeometryTab「ジオメトリ検査」の検出側の
     # 実体で、selftest から既知メッシュの厳密な期待値と突き合わせる
@@ -663,6 +669,31 @@ else()
 endif()
 
 # ── 本体 GUI ────────────────────────────────────────────────────────────────
+# ── STEP / IGES 変換ツール (任意) ───────────────────────────────────────────
+if(BUILD_STEP2MESH)
+    # OCCT の版ファイルは完全一致しか認めないので、下限はここで確かめる
+    find_package(OpenCASCADE REQUIRED)
+    if("${OpenCASCADE_MAJOR_VERSION}.${OpenCASCADE_MINOR_VERSION}" VERSION_LESS 7.6)
+        message(FATAL_ERROR "BUILD_STEP2MESH needs OpenCASCADE 7.6 or later")
+    endif()
+    # OCCT 7.8 で交換用ツールキットの名前が変わった (TKSTEP → TKDESTEP)
+    if(TARGET TKDESTEP)
+        set(OFDX_OCCT_LIBS TKDESTEP TKDEIGES)
+    else()
+        set(OFDX_OCCT_LIBS TKXDESTEP TKXDEIGES TKSTEP TKIGES)
+    endif()
+    list(APPEND OFDX_OCCT_LIBS TKXSBase TKXCAF TKLCAF TKCDF TKMesh TKBO TKPrim
+        TKTopAlgo TKGeomAlgo TKBRep TKG3d TKMath TKernel)
+    function(ofdx_link_occt target)
+        target_include_directories(${target} SYSTEM PRIVATE ${OpenCASCADE_INCLUDE_DIR})
+        target_link_libraries(${target} PRIVATE ${OFDX_OCCT_LIBS})
+        # Qt 非依存なので moc を通さない
+        set_target_properties(${target} PROPERTIES AUTOMOC OFF)
+    endfunction()
+    add_executable(ofdx_step2mesh tools/step2mesh/step2mesh.cpp)
+    ofdx_link_occt(ofdx_step2mesh)
+endif()
+
 qt_add_executable(openfdtd_x src/main.cpp)
 target_link_libraries(openfdtd_x PRIVATE ofdx_gui)
 
@@ -908,6 +939,23 @@ if(BUILD_TESTS)
         MACOSX_BUNDLE    OFF
     )
     add_test(NAME roomac.fitzroy COMMAND ofdx_test_fitzroy)
+
+    # STEP / IGES の変換を通しで見る: 体積が閉形式で分かる CAD を作り、
+    # ツールで変換し、GUI と同じ MeshImporter / MeshDiagnostics で読んで比べる
+    if(BUILD_STEP2MESH)
+        add_executable(ofdx_make_cad_samples tests/make_cad_samples.cpp)
+        ofdx_link_occt(ofdx_make_cad_samples)
+        qt_add_executable(ofdx_test_step2mesh tests/test_step2mesh.cpp)
+        target_include_directories(ofdx_test_step2mesh PRIVATE src)
+        target_link_libraries(ofdx_test_step2mesh PRIVATE ofdx_gui)
+        set_target_properties(ofdx_test_step2mesh PROPERTIES
+            WIN32_EXECUTABLE OFF
+            MACOSX_BUNDLE    OFF
+        )
+        add_test(NAME cad.step2mesh COMMAND ofdx_test_step2mesh
+            $<TARGET_FILE:ofdx_step2mesh> $<TARGET_FILE:ofdx_make_cad_samples>
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cad)
+    endif()
 
     # Runner の MPI 統合テスト (実カーネルを mpiexec 経由で起動する)。
     # selftest は Runner の純関数だけを見るので、実際に mpiexec を起動して

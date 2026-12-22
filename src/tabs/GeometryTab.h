@@ -24,6 +24,8 @@
 #include "../io/MeshDiagnostics.h"
 #include "../io/MeshRepair.h"
 #include "../io/MeshImporter.h"
+#include "../io/CadConverter.h"
+#include <QList>
 
 class QButtonGroup;
 class QCheckBox;
@@ -31,6 +33,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
+class QProcess;
 class QPushButton;
 class QSlider;
 class QSpinBox;
@@ -49,6 +52,13 @@ class GeometryTab : public QScrollArea {
 public:
     explicit GeometryTab(Project *project, QWidget *parent = nullptr);
 
+    // 3D モデルを取り込む (ダイアログを開かないのでヘッドレス検証からも呼べる)。
+    // CAD は外部ツールで変換するので非同期 — 終わると cadImportFinished を出す
+    void importModel(const QString &path);
+
+signals:
+    void cadImportFinished(bool ok);
+
 private slots:
     void runHealing();          // 取込メッシュを修復して検査し直す
     void applyAutoAxis();       // 主軸を検出して回転欄へ入れる
@@ -62,6 +72,9 @@ protected:
     void showEvent(QShowEvent *e) override;
 
 private:
+    bool     loadMeshFile(const QString &file, const QString &source);
+    void     startCadImport(const QString &path);
+    QString  cadSummary(const CadReport &rep) const;
     void applyTable();
     void updateDomainVisibility();   // ドメイン別の出し分け (表示のみ)
 
@@ -133,6 +146,10 @@ private:
 
     // 3Dモデル取込 (CAD)
     QLineEdit      *m_cadFile = nullptr;
+    // STEP / IGES の変換 (外部ツール) — 実行中は取込ボタンを止める
+    QList<QPushButton *> m_importButtons;
+    QPushButton    *m_cadCancel = nullptr;
+    QProcess       *m_cadProc = nullptr;
     // STEP テセレーション (OCCT)
     QDoubleSpinBox *m_tessDev = nullptr;
     QDoubleSpinBox *m_tessAngle = nullptr;

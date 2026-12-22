@@ -2,6 +2,7 @@
 #include "GeometryTab.h"
 #include "../core/Project.h"
 #include "../io/MeshImporter.h"
+#include "../io/CadConverter.h"
 #include "../core/MeshRefine.h"
 #include "../io/Voxelizer.h"
 #include "../io/MeshProjection.h"
@@ -19,12 +20,14 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
 #include <QMessageBox>
+#include <QProcess>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QDialog>
@@ -33,10 +36,12 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QTableWidget>
+#include <QTemporaryDir>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 using namespace ofd;
 
@@ -56,14 +61,59 @@ const Tr kTr[] = {
     { "geoc_fmt_cad", "CAD (B-rep):", "CAD (B-rep):" },
     { "geoc_fmt_mesh", "メッシュ:", "Mesh:" },
     { "geoc_fmt_eda", "2D/EDA:", "2D/EDA:" },
-    { "geoc_cad_hint",
-      "▸ STEP/IGES など B-rep CAD の実取込は未実装 — 現在取込できるのは "
-      "STL / OBJ / PLY です (STEP/IGES 等の B-rep CAD は OCCT 連携が要るため未対応)。",
-      "▸ Importing STEP/IGES and other B-rep CAD is not implemented yet — "
-      "STL, OBJ and PLY can be imported (B-rep CAD such as STEP/IGES needs "
-      "support is planned)." },
-    { "geoc_file_ph", "例: antenna.stl (STL / OBJ / PLY を取込可)",
-      "e.g. antenna.stl (STL / OBJ / PLY)" },
+    { "geoc_cad_hint_ok",
+      "▸ STEP / IGES / BREP は変換ツール ofdx_step2mesh で三角形にしてから"
+      "取り込みます。部品名とアセンブリの経路を残し、長さはファイルの単位から"
+      "m へ換算します。Parasolid / SAT / 3MF は未対応です。",
+      "▸ STEP / IGES / BREP files are turned into triangles by the "
+      "ofdx_step2mesh converter first. Part names and the assembly path are "
+      "kept, and lengths are converted from the file's unit to metres. "
+      "Parasolid, SAT and 3MF are not supported." },
+    { "geoc_cad_hint_none",
+      "▸ STEP / IGES / BREP の取込には変換ツール ofdx_step2mesh が要りますが、"
+      "見つかりません。cmake に -DBUILD_STEP2MESH=ON を付けてビルドするか "
+      "(OpenCASCADE が必要)、環境変数 OFDX_STEP2MESH に実行ファイルのパスを"
+      "設定してください。STL / OBJ / PLY はそのまま取り込めます。",
+      "▸ Importing STEP / IGES / BREP needs the ofdx_step2mesh converter, "
+      "which was not found. Build with -DBUILD_STEP2MESH=ON (OpenCASCADE "
+      "required) or point the OFDX_STEP2MESH environment variable at the "
+      "executable. STL / OBJ / PLY can be imported as they are." },
+    { "geoc_cad_running", "%1 を変換中…", "Converting %1…" },
+    { "geoc_cad_cancel", "中止", "Cancel" },
+    { "geoc_cad_cancelled", "変換を中止しました (取込済みのモデルは変えていません)。",
+      "Conversion cancelled (the imported model was left unchanged)." },
+    { "geoc_cad_failed", "変換できませんでした: %1", "Conversion failed: %1" },
+    { "geoc_cad_crashed", "変換ツールが異常終了しました。%1",
+      "The converter crashed. %1" },
+    { "geoc_cad_badreport", "変換ツールの応答を読めません (版が合っていない可能性があります)。",
+      "The converter's reply could not be read (its version may not match)." },
+    { "geoc_cad_info",
+      "CAD: ソリッド %1、面だけの部品 %2、ファイルの単位 %3 → m に換算済み",
+      "CAD: %1 solids, %2 surface-only parts, file unit %3, converted to m" },
+    { "geoc_cad_unit_none", "なし (mm とみなす)", "none (taken as mm)" },
+    { "geoc_cad_unit_unknown", "不明", "unknown" },
+    { "geoc_cad_vol",
+      "体積: CAD %1 cm³、三角形化後 %2 cm³ (差 %3 %)",
+      "Volume: CAD %1 cm³, after tessellation %2 cm³ (difference %3 %)" },
+    { "geoc_cad_open",
+      "閉じていない部品があります。内外を決められないため、ボクセル化の結果は正しくない可能性があります。",
+      "Some parts are not closed. Inside and outside are undefined there, so "
+      "the voxelized result may be wrong." },
+    { "geoc_cad_failedfaces",
+      "%1 枚の面を三角形にできませんでした。そこは穴になっています。",
+      "%1 faces could not be tessellated and are holes in the mesh." },
+    { "geoc_prev_parts_fmt", "%1 部品 · 表面積 %2 m²", "%1 parts · area %2 m²" },
+    { "geoc_tess_when",
+      "▸ STEP / IGES / BREP を取り込むときに使います。変えたあとは取り込み直して"
+      "ください。「波長適応」は最高周波数の波長の 1/100 を線形偏差にします。"
+      "「曲率適応細分」を外すと角度偏差を使わず、線形偏差だけで分割します。",
+      "▸ Used when a STEP / IGES / BREP file is imported; import again after "
+      "changing them. \"λ-adaptive\" sets the linear deflection to 1/100 of the "
+      "wavelength at the highest frequency. With curvature-adaptive "
+      "refinement off, the angular deflection is ignored and only the linear "
+      "deflection is used." },
+    { "geoc_file_ph", "例: antenna.step (STEP / IGES / STL / OBJ / PLY)",
+      "e.g. antenna.step (STEP / IGES / STL / OBJ / PLY)" },
 
     // ── マウス操作 / Mouse shortcuts ────────────────────────────────────────
     // 実装済みの操作のみ掲載する (Viewport3D::mouse*Event / wheelEvent 準拠)。
@@ -110,8 +160,7 @@ const Tr kTr[] = {
     { "geoc_tess_curv", "曲率適応細分", "Curvature-adaptive refinement" },
 
     // ── アセンブリツリー / Assembly tree ────────────────────────────────────
-    // STEP の部品階層は取込未実装 (外部 CAD カーネルが必要)。取込済みの
-    // STL があればその実測値を単一部品として表示する。
+    // 取込済みモデルの実測値と部品の階層
     { "geoc_asm_section", "アセンブリツリー / Assembly tree", "Assembly tree" },
     { "geoc_asm_hint",
       "取込済みメッシュの構成を表示します (実測値)。",
@@ -123,11 +172,11 @@ const Tr kTr[] = {
       "\"Import 3D CAD model\" or \"Import preview\" above) and the measured "
       "values will appear here." },
     { "geoc_asm_note",
-      "▸ STEP/IGES の部品階層 (アセンブリ) の取込は外部 CAD カーネルを要する"
-      "ため未実装です。STL / OBJ / PLY は単一メッシュなので 1 部品として表示されます。",
-      "▸ Importing the STEP/IGES part hierarchy needs an external CAD kernel "
-      "and is not implemented. STL / OBJ / PLY are single meshes, so they show "
-      "part." },
+      "▸ STEP / IGES は部品名とアセンブリの階層を表示します。OBJ は g / o / usemtl を"
+      "部品とみなし、STL / PLY は単一メッシュなので 1 部品として表示します。",
+      "▸ STEP / IGES files show their part names and assembly hierarchy. OBJ "
+      "groups (g / o / usemtl) count as parts; STL / PLY are single meshes, "
+      "so they show as one part." },
     { "geoc_asm_root_fmt", "1 mesh · %1 三角形 · 単位=m",
       "1 mesh · %1 triangles · unit=m" },
     { "geoc_asm_tri", "三角形数", "Triangles" },
@@ -621,17 +670,15 @@ const Tr kTr[] = {
     { "geoc_xf_rot_unsupported",
       "⚠ この形状は %1 軸回転に未対応 (三角柱/角錐台/円錐台は自軸のみ)",
       "⚠ This shape cannot rotate about %1 (prisms/frusta: own axis only)" },
-    { "geoc_uw_tess", "テセレーション設定 (偏差・角度・品質・並列 / 曲率適応)",
-      "the tessellation settings (deviation, angle, quality, parallel / curvature adaptation)" },
-    { "geoc_map_col_part", "部品 (OBJ の g / o / usemtl)",
-      "Part (OBJ g / o / usemtl)" },
+    { "geoc_map_col_part", "部品 (STEP の部品 / OBJ の g・o・usemtl)",
+      "Part (STEP part / OBJ g, o, usemtl)" },
     { "geoc_map_col_tris", "三角形", "Triangles" },
     { "geoc_map_col_mat",  "材料番号", "Material #" },
     { "geoc_map_none",
-      "▸ 部品分けのあるメッシュ (OBJ の g / o / usemtl) を取り込むと、"
+      "▸ 部品が 2 つ以上あるモデル (STEP / IGES、OBJ の g / o / usemtl) を取り込むと、"
       "部品ごとに材料番号を割り当てられます。STL / PLY と、部品が 1 つしかない "
       "OBJ は分けられないので、下のボクセル化行の材質番号が全体に使われます。",
-      "▸ Import a mesh with parts (OBJ g / o / usemtl) and you can give each "
+      "▸ Import a model with parts (STEP / IGES, or OBJ g / o / usemtl) and you can give each "
       "part its own material number. STL / PLY and single-part OBJ files "
       "cannot be split, so the material number in the voxelize row below is "
       "used for the whole mesh." },
@@ -1027,11 +1074,20 @@ GeometryTab::GeometryTab(Project *project, QWidget *parent)
     auto *si = new SectionBox(I18n::tr("geoc_import_section"), body);
     addCadImportRows(si);
     auto *importBtn = new QPushButton(I18n::tr("ge_import_btn"), si);
+    m_importButtons << importBtn;
     si->vbox()->addWidget(importBtn);
 
     m_importInfo = new QLabel(I18n::tr("ge_import_hint"), si);
+    m_cadCancel = new QPushButton(I18n::tr("geoc_cad_cancel"), si);
+    m_cadCancel->setVisible(false);
+    connect(m_cadCancel, &QPushButton::clicked, this, [this] {
+        if (!m_cadProc) return;
+        m_cadProc->setProperty("cancelled", true);
+        m_cadProc->kill();
+    });
     m_importInfo->setWordWrap(true);
     si->vbox()->addWidget(m_importInfo);
+    si->vbox()->addWidget(m_cadCancel);
     v->addWidget(si);
 
     // ── CAD パイプライン (モック tabs.jsx の import / voxel / refine 節) ────
@@ -1342,6 +1398,15 @@ QWidget *GeometryTab::buildMouseSection()
     return s;
 }
 
+// 取り込めるものだけを並べる (CAD は変換ツール経由)
+static QString modelFilter()
+{
+    QStringList globs;
+    for (const QString &e : MeshImporter::supportedExtensions() + CadConverter::extensions())
+        globs << QStringLiteral("*.") + e;
+    return QStringLiteral("CAD/mesh (%1);;All files (*)").arg(globs.join(QLatin1Char(' ')));
+}
+
 // ── 3Dモデル取込: ファイル行 + 対応形式バッジ + 解説 ────────────────────────
 void GeometryTab::addCadImportRows(SectionBox *s)
 {
@@ -1362,11 +1427,13 @@ void GeometryTab::addCadImportRows(SectionBox *s)
     auto *ch = new QHBoxLayout(cadRow);
     ch->setContentsMargins(0, 0, 0, 0);
     ch->setSpacing(6);
-    // 対応済み (アクセント色) は STL だけ — B-rep CAD 系は全て未対応 (muted)
+    // STEP / IGES / BREP は変換ツールが見つかるときだけ対応済み (アクセント色)
+    const bool haveTool = !CadConverter::toolPath().isEmpty();
+    const auto cadCol = haveTool ? kAcc : kMuted;
     ch->addWidget(makeHint(I18n::tr("geoc_fmt_cad"), cadRow));
-    ch->addWidget(makeBadge("STEP (.stp/.step)", kMuted, cadRow));
-    ch->addWidget(makeBadge("IGES (.igs)", kMuted, cadRow));
-    ch->addWidget(makeBadge("BREP", kMuted, cadRow));
+    ch->addWidget(makeBadge("STEP (.stp/.step)", cadCol, cadRow));
+    ch->addWidget(makeBadge("IGES (.igs)", cadCol, cadRow));
+    ch->addWidget(makeBadge("BREP", cadCol, cadRow));
     ch->addWidget(makeBadge("Parasolid (.x_t)", kMuted, cadRow));
     ch->addWidget(makeBadge("SAT (ACIS)", kMuted, cadRow));
     ch->addStretch(1);
@@ -1388,15 +1455,13 @@ void GeometryTab::addCadImportRows(SectionBox *s)
     meshRow->addStretch(1);
     s->vbox()->addLayout(meshRow);
 
-    s->vbox()->addWidget(makeHint(I18n::tr("geoc_cad_hint"), s));
+    s->vbox()->addWidget(makeHint(I18n::tr(haveTool ? "geoc_cad_hint_ok"
+                                                  : "geoc_cad_hint_none"), s));
 
-    // 参照… は取込ファイル名のみ差し替える (STEP/IGES パースは OCCT 連携で拡張)
+    // 参照… は取込ファイル名のみ差し替える
     connect(browse, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getOpenFileName(
-            this, I18n::tr("geoc_import_section"), {},
-            "CAD/mesh (*.step *.stp *.igs *.iges *.brep *.x_t *.sat *.stl "
-            "*.obj *.ply *.3mf);;"
-            + MeshImporter::fileDialogFilter());
+            this, I18n::tr("geoc_import_section"), {}, modelFilter());
         if (!path.isEmpty()) m_cadFile->setText(path);
     });
 }
@@ -1428,13 +1493,24 @@ QWidget *GeometryTab::buildTessellationSection()
     cr->addWidget(m_tessCurvature);
     cr->addStretch(1);
     s->vbox()->addLayout(cr);
-    s->vbox()->addWidget(tabhelp::unwiredNote(s, I18n::tr("geoc_uw_tess")));   // テセレーション自体が未実装
+    // 品質プリセットは 2 つの偏差へ値を入れるだけ (実際に使う値は常に欄に出る)
+    connect(m_tessQuality, &QButtonGroup::idClicked, this, [this](int id) {
+        static const double kDev[3] = { 0.1, 0.01, 0.002 }, kAng[3] = { 30.0, 15.0, 8.0 };
+        if (id < 3) {
+            m_tessDev->setValue(kDev[id]);
+            m_tessAngle->setValue(kAng[id]);
+        } else {
+            const double f = std::max(m_p->general().f1max, m_p->general().f2max);
+            if (f > 0.0) m_tessDev->setValue(299792458.0 / f / 100.0 * 1e3);
+        }
+    });
+    connect(m_tessCurvature, &QCheckBox::toggled, m_tessAngle, &QWidget::setEnabled);
+    s->vbox()->addWidget(makeHint(I18n::tr("geoc_tess_when"), s));
     return s;
 }
 
 // ── アセンブリツリー / Assembly tree ───────────────────────────────────────
-// STEP の部品階層取込は外部 CAD カーネルを要するため未実装 (依存は増やさない)。
-// 代わりに **取込済み STL の実測値** を単一部品として出す。未取込のときは
+// 取込済みモデルの実測値と部品 (STEP の階層 / OBJ のグループ) を出す。未取込のときは
 // 空表示 + 「どこから取り込むか」の導線だけを出す (偽のツリーは出さない)。
 QWidget *GeometryTab::buildAssemblySection()
 {
@@ -1670,6 +1746,7 @@ QWidget *GeometryTab::buildPreviewSection()
     s->vbox()->addLayout(hr);
 
     // 取込実行 = 実際の STL 取込 (io/MeshImporter)
+    m_importButtons << runImport;
     connect(runImport, &QPushButton::clicked, this, &GeometryTab::importStl);
     // 寸法測定 = 取込メッシュの実測値ダイアログ
     connect(measureBtn, &QPushButton::clicked, this,
@@ -2149,15 +2226,111 @@ void GeometryTab::updateRefineBadge()
 
 void GeometryTab::importStl()
 {
+    if (m_cadProc) return;
     const QString path = QFileDialog::getOpenFileName(
-        this, I18n::tr("ge_import_btn"), {}, MeshImporter::fileDialogFilter());
-    if (path.isEmpty()) return;
+        this, I18n::tr("ge_import_btn"), m_cadFile ? m_cadFile->text() : QString(),
+        modelFilter());
+    if (!path.isEmpty()) importModel(path);
+}
 
+void GeometryTab::importModel(const QString &path)
+{
+    if (m_cadProc) return;
+    if (CadConverter::isCadFile(path)) startCadImport(path);
+    else loadMeshFile(path, path);
+}
+
+// ── STEP / IGES / BREP: 外部ツールで OBJ にしてから読む ─────────────────────
+void GeometryTab::startCadImport(const QString &path)
+{
+    const QString tool = CadConverter::toolPath();
+    if (tool.isEmpty()) {
+        m_importInfo->setText(I18n::tr("geoc_cad_hint_none"));
+        emit cadImportFinished(false);
+        return;
+    }
+    auto dir = std::make_shared<QTemporaryDir>();
+    const QString obj = dir->filePath(QStringLiteral("model.obj"));
+    CadConvertOptions opt;
+    opt.deflectionMm = m_tessDev->value();
+    // 180° = 角度による分割なし
+    opt.angleDeg = m_tessCurvature->isChecked() ? m_tessAngle->value() : 180.0;
+    opt.parallel = m_tessParallel->isChecked();
+
+    m_cadProc = new QProcess(this);
+    for (QPushButton *b : m_importButtons) b->setEnabled(false);
+    m_cadCancel->setVisible(true);
+    m_importInfo->setText(I18n::tr("geoc_cad_running").arg(QFileInfo(path).fileName()));
+
+    QProcess *proc = m_cadProc;
+    auto done = [this, proc, dir, obj, path](const QString &error) {
+        const QByteArray out = proc->readAllStandardOutput();
+        const bool cancelled = proc->property("cancelled").toBool();
+        m_cadProc = nullptr;
+        proc->deleteLater();
+        for (QPushButton *b : m_importButtons) b->setEnabled(true);
+        m_cadCancel->setVisible(false);
+        const CadReport rep = CadConverter::parseReport(out);
+        bool ok = false;
+        if (cancelled)              m_importInfo->setText(I18n::tr("geoc_cad_cancelled"));
+        else if (!error.isEmpty())  m_importInfo->setText(error);
+        else if (!rep.valid)        m_importInfo->setText(I18n::tr("geoc_cad_badreport"));
+        else {
+            // ツールの出力は必ず m。前のモデルの単位や倍率を持ち越さない
+            if (m_placeUnit && m_placeUnit->button(1)) m_placeUnit->button(1)->setChecked(true);
+            if (m_placeScale) m_placeScale->setValue(1.0);
+            ok = loadMeshFile(obj, path);
+            if (ok) m_importInfo->setText(m_importInfo->text() + QLatin1Char('\n')
+                                          + cadSummary(rep));
+        }
+        emit cadImportFinished(ok);
+    };
+    connect(proc, &QProcess::errorOccurred, this, [proc, done](QProcess::ProcessError e) {
+        // 起動できなかったときは finished が来ない
+        if (e == QProcess::FailedToStart)
+            done(I18n::tr("geoc_cad_failed").arg(proc->errorString()));
+    });
+    connect(proc, &QProcess::finished, this, [proc, done](int code, QProcess::ExitStatus st) {
+        const QString why = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+        if (st != QProcess::NormalExit) done(I18n::tr("geoc_cad_crashed").arg(why));
+        else if (code != 0) done(I18n::tr("geoc_cad_failed").arg(
+                 why.isEmpty() ? QStringLiteral("exit %1").arg(code) : why));
+        else done(QString());
+    });
+    proc->start(tool, CadConverter::arguments(path, obj, opt));
+}
+
+// 取り込んだ CAD の内訳。体積は三角形にする前後を並べ、偏差の粗さが見えるようにする
+QString GeometryTab::cadSummary(const CadReport &rep) const
+{
+    const QString unit = rep.unit == QLatin1String("none") ? I18n::tr("geoc_cad_unit_none")
+                       : rep.unit.isEmpty() ? I18n::tr("geoc_cad_unit_unknown") : rep.unit;
+    QStringList l{ I18n::tr("geoc_cad_info").arg(QString::number(rep.solids),
+                                                 QString::number(rep.surfaces), unit) };
+    if (rep.surfaces > 0) {
+        l << I18n::tr("geoc_cad_open");
+    } else if (rep.volumeM3 > 0.0) {
+        const double v = meshVolume(m_rawMesh);
+        l << I18n::tr("geoc_cad_vol").arg(
+            QString::number(rep.volumeM3 * 1e6, 'g', 6), QString::number(v * 1e6, 'g', 6),
+            QString::number((v / rep.volumeM3 - 1.0) * 100.0, 'f', 3));
+    }
+    if (rep.failedFaces > 0) l << I18n::tr("geoc_cad_failedfaces").arg(rep.failedFaces);
+    return l.join(QLatin1Char('\n'));
+}
+
+// file を読む。source は画面に出す元のファイル (CAD では file が一時 OBJ になる)
+bool GeometryTab::loadMeshFile(const QString &file, const QString &source)
+{
     ImportedMesh mesh;
     QString err;
-    if (!MeshImporter::load(path, mesh, &err)) {
+    if (!MeshImporter::load(file, mesh, &err)) {
         m_importInfo->setText("error: " + err);
-        return;
+        return false;
+    }
+    if (file != source) {
+        mesh.name = QFileInfo(source).completeBaseName();
+        mesh.sourcePath = source;
     }
 
     // 変換前の生メッシュを保持し、配置・変換 (placement) を適用したものを
@@ -2170,7 +2343,7 @@ void GeometryTab::importStl()
     m_diag = analyzeMesh(m_rawMesh);
     rebuildPartTable();
     m_voxBtn->setEnabled(true);
-    if (m_cadFile) m_cadFile->setText(path);
+    if (m_cadFile) m_cadFile->setText(source);
 
     const ImportedMesh &shown = m_lastMesh;   // 配置・変換適用後の実測値
     m_importInfo->setText(QStringLiteral(
@@ -2186,6 +2359,7 @@ void GeometryTab::importStl()
     refreshAssemblyTree();
     refreshHealing();
     applyAutoAxis();      // 主軸検出が ON なら新しいメッシュで求め直す
+    return true;
 }
 
 // ── 配置・変換 (placement) の適用 ──────────────────────────────────────────
@@ -2747,8 +2921,11 @@ void GeometryTab::refreshImportBadges()
 
     m_prevTri->setText(I18n::tr("geoc_prev_tri_fmt")
                            .arg(groupNum(m_lastMesh.numTriangles)));
-    m_prevSolid->setText(I18n::tr("geoc_prev_solid_fmt")
-                             .arg(QString::number(m_lastMesh.surfaceArea, 'g', 4)));
+    const QString area = QString::number(m_lastMesh.surfaceArea, 'g', 4);
+    m_prevSolid->setText(m_lastMesh.hasGroups()
+        ? I18n::tr("geoc_prev_parts_fmt")
+              .arg(QString::number(m_lastMesh.groupNames.size()), area)
+        : I18n::tr("geoc_prev_solid_fmt").arg(area));
     m_prevVol->setText(I18n::tr("geoc_prev_vol_fmt")
                            .arg(QString::number(volCm3, 'f', 2)));
     m_prevBbox->setText(I18n::tr("geoc_prev_bbox_fmt")
@@ -2779,8 +2956,8 @@ void GeometryTab::refreshImportBadges()
 }
 
 // ── アセンブリツリーを取込メッシュの実測値で作り直す ───────────────────────
-// STEP の部品階層は未実装なので「1 メッシュ = 1 部品」として、実際に測った
-// 値 (三角形数・溶接後頂点数・bbox・表面積・体積) だけを並べる。
+// 全体の実測値 (三角形数・溶接後頂点数・bbox・表面積・体積) を並べ、部品分けの
+// あるモデルでは部品も出す。STEP の部品名は "親/子" の経路なので枝に戻す。
 // 未取込のときはツリーを空にして導線ラベルだけを出す。
 void GeometryTab::refreshAssemblyTree()
 {
@@ -2819,6 +2996,26 @@ void GeometryTab::refreshAssemblyTree()
         QString::number(m.surfaceArea, 'g', 4) + QString::fromUtf8(" m²"));
     row(I18n::tr("geoc_asm_vol"),
         QString::number(meshVolume(m) * 1e6, 'f', 2) + QString::fromUtf8(" cm³"));
+
+    if (m.hasGroups()) {
+        QVector<int> tris(m.groupNames.size(), 0);
+        for (int g : m.triGroup) if (g >= 0 && g < tris.size()) ++tris[g];
+        QHash<QString, QTreeWidgetItem *> branch;
+        for (int g = 0; g < m.groupNames.size(); ++g) {
+            const QStringList path = m.groupNames[g].split(QLatin1Char('/'));
+            QTreeWidgetItem *parent = root;
+            QString key;
+            for (int d = 0; d + 1 < path.size(); ++d) {
+                key += path[d] + QLatin1Char('/');
+                QTreeWidgetItem *&b = branch[key];
+                if (!b) b = new QTreeWidgetItem(parent, { "📁 " + path[d] });
+                parent = b;
+            }
+            auto *it = new QTreeWidgetItem(parent, { "🔩 " + path.last(),
+                I18n::tr("geoc_prev_tri_fmt").arg(groupNum(tris[g])) });
+            it->setForeground(1, QColor(kAcc));
+        }
+    }
 
     auto *note = new QTreeWidgetItem(root, { "📐 " + I18n::tr("geoc_asm_placed") });
     note->setForeground(0, QColor(kMuted));

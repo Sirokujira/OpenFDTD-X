@@ -135,7 +135,9 @@ G = 10log10(∫p²dt/∫p₁₀²dt) を実装。分母は「同じ音源を自�
   実カーネル接続 `OFDX_OFD_BIN` / `OFDX_BELLHOP_BIN` で測定。カーネル無し・
   `USE_HDF5=OFF` の既定ビルドでは 11,258)。
   **現在値 (2026-12-22 実測、`USE_HDF5=ON` / カーネル無し):
-  `ofdx_selftest` = 24 files loaded, 12,146 checks, 0 failures /
+  `ofdx_selftest` = 24 files loaded, 12,255 checks, 0 failures
+  (`USE_HDF5=OFF` では 12,151。2026-12-14〜12-22 にここへ書いた 11,794 / 12,146 は
+  OFF の値を ON と誤記したもの) /
   `ctest` = 24 テスト 0 failures (checks 合計 2,125)**。
   内訳の変化は負債 #5 (C API api_version 2) の `test_c_api` +242 (281 checks)、
   負債 #6 (WAV ストリーミング読み) の `test_wav` +14 (66 checks)、
@@ -148,7 +150,9 @@ G = 10log10(∫p²dt/∫p₁₀²dt) を実装。分母は「同じ音源を自�
   分布の体積積分による吸収 = 1 − R − T) +31、レンズの波面収差マップ
   (`lens-wavefront`、デカルトの楕円面で無収差・Welford の 3 次展開と Seidel 和の
   一致・Zernike の厳密復元) +22、main の光 RCWA 入射角 (#127) +48、
-  円・楕円の層 (#128 / #129) +337、薄膜のニードル法 (`thinfilm-needle`) +15。
+  円・楕円の層 (#128 / #129) +337、薄膜のニードル法 (`thinfilm-needle`) +15、
+  CAD 取込の引数・報告・探索 (`cad-converter`) +5。`-DBUILD_STEP2MESH=ON` では
+  ctest に変換の通し検証 `cad.step2mesh` が加わって 25 テストになる。
   ctest は RirAnalyzer の無音の ITDG の修正 (`test_reverberation` +84、
   `test_inr` +1 — validation §2) で 2,040 → 2,125。
 - 音響コア: `ctest` の `acoustics.*` **22 テスト / 合計 2,114 checks,
@@ -1450,7 +1454,8 @@ RCWA ページは 13 個の入力のうち 9 個 (周期・次数・層分割・
 | OBJ | `v` / `f` のみ解釈。多角形は扇状に三角形化。`f a/b/c` `f a//c` の添字形式と**負添字** (末尾からの相対) に対応。mtl・法線・UV は読み飛ばす |
 | PLY | ascii / binary_little_endian / binary_big_endian。頂点は x,y,z を**名前で**拾い、他プロパティは型のサイズぶん読み飛ばす。面はリストプロパティを扇状に三角形化 |
 | 3MF | **未対応** — ZIP (deflate) の展開が要る |
-| STEP / IGES / BREP / Parasolid / SAT | **未対応** — CAD カーネルが要る |
+| STEP / IGES / BREP | 2026-12-22 に対応 — 外部ツール `ofdx_step2mesh` (OpenCASCADE) で変換してから読む (ADR-0011) |
+| Parasolid / SAT | **未対応** |
 
 ファイルダイアログのフィルタは `MeshImporter::fileDialogFilter()` が
 対応形式から組み立てる (**選べるのに読めない状態を作らない**)。バッジは

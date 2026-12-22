@@ -68,6 +68,7 @@ Windows 版は後始末までやる — `windeployqt` で Qt の DLL とプラ�
 | オプション | 既定 | 説明 |
 |---|---|---|
 | `-DUSE_HDF5=ON`   | OFF | HDF5 の読み書き。**計算結果の画面反映 (2D 断面 / H5 アニメ) に必要** — カーネルの `time_series_data.h5` を読む `io/H5Reader` と、時系列/プロジェクト出力の `io/H5Writer` が有効になる |
+| `-DBUILD_STEP2MESH=ON` | OFF | STEP / IGES / BREP の変換ツール `ofdx_step2mesh` をビルドする (OpenCASCADE 7.6 以上が必要)。形状タブがこれを起動して CAD を取り込む。GUI 本体は OpenCASCADE に依存しない |
 | `-DUSE_LIBIGL=ON` | OFF | より高精度な共形/winding-number ボクセル化 (`docs/libigl-integration.md`)。標準ビルドでも `io/Voxelizer` の階段近似ボクセル化は有効 |
 | `-DBUILD_TESTS=ON`| ON  | `.ofd` ラウンドトリップ + ボクセル化 自己テスト (`ofdx_selftest`) |
 | `-DBUILD_OPENUWA=ON`| ON | 水中音響の分離アプリ `openuwa`。OFF でターゲットごと外せる (本体 `openfdtd_x` には影響しない) |
@@ -153,6 +154,25 @@ macOS で Homebrew の HDF5 が見つからない場合は
 構成でも) は `find_package(HDF5 REQUIRED)` なので、`brew install hdf5`
 さえあれば cmake オプションの追加は不要 (見つからないときだけ同じ
 `-DHDF5_ROOT` を足す)。
+
+#### CAD (STEP / IGES) を取り込む場合 (BUILD_STEP2MESH)
+
+STL / OBJ / PLY はそのまま取り込める。STEP / IGES / BREP には変換ツールが要る:
+
+```bash
+# Linux: apt-get install libocct-data-exchange-dev libocct-ocaf-dev libtbb-dev
+# macOS: brew install opencascade
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_STEP2MESH=ON
+cmake --build build -j
+```
+
+`openfdtd_x` と同じ場所にできた `ofdx_step2mesh` は自動で見つかる。別の場所に
+置くときは環境変数 `OFDX_STEP2MESH` に実行ファイルのパスを設定する。長さは
+ファイルの単位 (mm / inch / m) から m へ換算され、部品名とアセンブリの階層が残る
+(部品ごとに材料番号を割り当ててボクセル化できる)。Parasolid / SAT / 3MF は未対応。
+**Windows でのビルドは未検証。** OpenCASCADE は LGPL-2.1 (例外条項つき) なので、
+ツールを配布するときは動的リンクのまま同梱すること。設計は
+[`docs/adr/0011-step-import.md`](docs/adr/0011-step-import.md)。
 
 #### カーネルが見つからないとき
 

@@ -77,6 +77,7 @@
 #include "optics/FilmNotation.h"
 #include "optics/ThinFilmStack.h"
 #include "optics/NeedleDesign.h"
+#include "io/CadConverter.h"
 #include "core/RirAutoAssign.h"
 #include "core/RoomAcoustics.h"
 #include "core/FdtdVerification.h"
@@ -6920,6 +6921,32 @@ static void testThinFilmField()
     check(!fieldProfileS(1.0, {}, 1.5, 0.0, 550.0, 0.0, 64, -1.0).valid,
           "field: negative front length rejected");
     check(!fieldProfileS(1.0, {}, 1.5, 0.0, 550.0, 90.0).valid, "field: grazing incidence rejected");
+}
+
+static void testCadConverter()
+{
+    g_file = "cad-converter";
+    check(ofd::CadConverter::isCadFile("a/Model.STEP") && ofd::CadConverter::isCadFile("x.igs")
+              && !ofd::CadConverter::isCadFile("x.stl") && !ofd::CadConverter::isCadFile("step"),
+          "cad: extension test");
+    ofd::CadConvertOptions o;
+    o.deflectionMm = 0.002; o.angleDeg = 8; o.parallel = false;
+    check(ofd::CadConverter::arguments("in.step", "o.obj", o)
+              == QStringList({ "--in", "in.step", "--out", "o.obj", "--deflection", "0.002",
+                               "--angle", "8", "--no-parallel" }), "cad: arguments");
+    const QByteArray good = "noise from a library\nofdx:format=1\r\nofdx:unit=INCH\n"
+        "ofdx:solids=2\nofdx:surfaces=1\nofdx:triangles=12\nofdx:failed_faces=0\nofdx:volume_m3=1.5e-06\n";
+    const ofd::CadReport r = ofd::CadConverter::parseReport(good);
+    check(r.valid && r.unit == "INCH" && r.solids == 2 && r.surfaces == 1 && r.triangles == 12
+              && r.failedFaces == 0 && r.volumeM3 == 1.5e-6, "cad: report parsed, noise ignored");
+    check(!ofd::CadConverter::parseReport("").valid
+              && !ofd::CadConverter::parseReport(QByteArray(good).replace("format=1", "format=2")).valid
+              && !ofd::CadConverter::parseReport(good.left(good.indexOf("ofdx:volume"))).valid,
+          "cad: empty, other version and truncated reports rejected");
+    const QByteArray old = qgetenv("OFDX_STEP2MESH");
+    qputenv("OFDX_STEP2MESH", "/no/such/tool");
+    check(ofd::CadConverter::toolPath().isEmpty(), "cad: a wrong OFDX_STEP2MESH does not fall back");
+    if (old.isEmpty()) qunsetenv("OFDX_STEP2MESH"); else qputenv("OFDX_STEP2MESH", old);
 }
 
 static void testNeedleDesign()
@@ -28891,6 +28918,7 @@ int main(int argc, char *argv[])
     testThinFilmStack();
     testThinFilmField();
     testNeedleDesign();
+    testCadConverter();
     testFilmNotation();
     testOpticalModeSettings();
     testBellhop();
