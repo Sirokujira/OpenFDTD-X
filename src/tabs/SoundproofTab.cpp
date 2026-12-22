@@ -4,6 +4,7 @@
 #include "../core/Project.h"
 #include "../widgets/MiniPlot.h"
 #include "../widgets/SectionBox.h"
+#include "../widgets/TabReport.h"
 #include "../I18n.h"
 #include "TabHelpers.h"
 
@@ -670,8 +671,14 @@ const bool s_i18n = [] {
     I18n::reg("sp_v_conf", "機密保持", "Confidential");
     // 出力
     I18n::reg("sp_export_section", "出力", "Export");
-    I18n::reg("sp_exp_report", "📄 遮音設計レポート (PDF)",
-              "📄 Soundproofing report (PDF)");
+    I18n::reg("sp_rep_title", "遮音設計の計算書",
+              "Soundproofing calculation sheet");
+    I18n::reg("sp_rep_tip",
+              "表示中のシナリオの入力・計算結果・図を PDF または HTML に書き出します",
+              "Writes the inputs, results and plots of the scenario on screen to "
+              "PDF or HTML");
+    I18n::reg("sp_exp_report", "📄 遮音設計の計算書",
+              "📄 Soundproofing calculation sheet");
     // シナリオによって出る量が違う (間仕切壁は R、機器囲いは IL) ので
     // 「R(f)」と言い切らない
     I18n::reg("sp_exp_csv", "📊 帯域スペクトル (CSV)", "📊 Band spectrum (CSV)");
@@ -1085,7 +1092,7 @@ SoundproofTab::SoundproofTab(Project *project, QWidget *parent)
     m_stack->addWidget(buildSpeechPage());      // 7 speech
     v->addWidget(m_stack);
 
-    // 出力 (全シナリオ共通)。**押せない理由は 3 つとも別**なので、まとめて
+    // 出力 (全シナリオ共通)。**押せない理由は 2 つとも別**なので、まとめて
     // 同じ理由にしない (「同梱データが無い」で括ると、実際には帯域スペクトル
     // という出せるものがあることが見えなくなる)
     auto *se = new SectionBox(I18n::tr("sp_export_section"), body);
@@ -1094,9 +1101,11 @@ SoundproofTab::SoundproofTab(Project *project, QWidget *parent)
     auto *csvBtn   = new QPushButton(I18n::tr("sp_exp_csv"), se);
     auto *auralBtn = new QPushButton(I18n::tr("sp_exp_aural"), se);
     auto *stdBtn   = new QPushButton(I18n::tr("sp_exp_std"), se);
-    // PDF の作図には Qt PrintSupport が要る (依存を増やさない方針) うえ、
-    // 設計レポートの様式そのものも決まっていない
-    tabhelp::markNotImplemented(repBtn, I18n::tr(tabhelp::notimpl::kReport));
+    repBtn->setToolTip(I18n::tr("sp_rep_tip"));
+    connect(repBtn, &QPushButton::clicked, this, [this] {
+        tabreport::exportTab(this, *m_p, I18n::tr("sp_rep_title"),
+                             QStringLiteral("soundproof"));
+    });
     // 試聴は音声出力を持たない方針 (QtMultimedia 不使用)
     tabhelp::markNotImplemented(auralBtn, I18n::tr(tabhelp::notimpl::kAudio));
     // ISO/ASTM の報告書式は有償規格の書式そのもので、参照できる公開仕様が無い

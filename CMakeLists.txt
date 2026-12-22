@@ -464,6 +464,9 @@ set(GUI_SOURCES
 
     src/widgets/SectionBox.cpp
     src/widgets/SectionBox.h
+    # 表示中のタブを計算書 (HTML / PDF) にする
+    src/widgets/TabReport.cpp
+    src/widgets/TabReport.h
     src/widgets/MiniPlot.cpp
     src/widgets/OfdPreviewDialog.cpp
     src/widgets/RefractiveIndexDialog.cpp
@@ -939,6 +942,20 @@ if(BUILD_TESTS)
         MACOSX_BUNDLE    OFF
     )
     add_test(NAME roomac.fitzroy COMMAND ofdx_test_fitzroy)
+
+    # EMC / 屋外騒音 / 遮音設計の計算書 (タブを実際に動かして書き出す)
+    qt_add_executable(ofdx_test_tab_report tests/test_tab_report.cpp)
+    target_include_directories(ofdx_test_tab_report PRIVATE src)
+    target_link_libraries(ofdx_test_tab_report PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_tab_report PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME report.tab_report COMMAND ofdx_test_tab_report)
+    if(UNIX)
+        set_tests_properties(report.tab_report PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
 
     # 形状タブの部品ごとの材料割当と小部品の除外 (タブを実際に動かす)
     qt_add_executable(ofdx_test_part_assignment tests/test_part_assignment.cpp)
