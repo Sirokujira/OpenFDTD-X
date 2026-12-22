@@ -701,6 +701,12 @@ PcbPeecInput ofd::pcbToPeec(const PcbBoard &b, const QVector<PcbTerminalPair> &p
     }
     t.flush();
     if (r.cells > o.maxCells) return tooMany(QString::number(r.cells));
+    if (o.spice && r.cells > o.maxSpiceCells) {
+        r.reason = QStringLiteral("SPICE 等価回路は分割 %1 個までです (今は %2)。導体分割幅を"
+                                  "大きくするか、SPICE の書き出しを外してください")
+                       .arg(o.maxSpiceCells).arg(r.cells);
+        return r;
+    }
 
     QString head;
     QTextStream h(&head);
@@ -708,6 +714,7 @@ PcbPeecInput ofd::pcbToPeec(const PcbBoard &b, const QVector<PcbTerminalPair> &p
     if (o.capacitance) h << "capacitance = 1\n";
     if (o.skinEffect) h << "skineffect = 1\n";
     if (o.retardation) h << "retardation = 1\n";
+    if (o.spice) h << "spice = 1\n";
     if (r.cells > 500) h << "acceleration = 1\n";      // 掃引で LU を使い回す
     QHash<int, int> id;
     for (const PcbTerminalPair &p : pairs)
@@ -727,7 +734,9 @@ PcbPeecInput ofd::pcbToPeec(const PcbBoard &b, const QVector<PcbTerminalPair> &p
             h << "resistor = " << n1 << ' ' << n2 << ' ' << num(qMax(1e-6, p.ohm)) << '\n';
     }
     h << "frequency = " << num(qMax(1e-30, o.fmin_Hz)) << ' '
-      << num(qMax(o.fmin_Hz, o.fmax_Hz)) << ' ' << qMax(0, o.fdiv) << "\nend\n";
+      << num(qMax(o.fmin_Hz, o.fmax_Hz)) << ' ' << qMax(0, o.fdiv)
+      << (o.logSweep && o.fdiv > 0 && o.fmin_Hz > 0 && o.fmax_Hz > o.fmin_Hz ? " log" : "")
+      << "\nend\n";
     h.flush();
     r.ports = ports;
     r.text = head;

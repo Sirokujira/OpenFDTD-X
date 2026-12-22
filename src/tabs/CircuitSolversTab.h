@@ -45,13 +45,19 @@ class CircuitSolversTab : public QScrollArea {
 public:
     explicit CircuitSolversTab(Project *project, QWidget *parent = nullptr);
 
-    // 基板を読んでネットの一覧を出す (.kicad_pcb 1 つ、または Gerber 一式)
+    // 基板を読んでネットの一覧を出す (.kicad_pcb 1 つ、または Gerber 一式)。
+    // 読めたらプロジェクトにも記録し、端子の表は空のポート 1 行から始める
     bool loadBoard(const QStringList &paths);
     // 基板から PEEC で直接抽出するときの端子の行を足す (パッド名は "U1.3")
     void addBoardTerminal(PcbTerminalPair::Kind kind = PcbTerminalPair::Port,
                           const QString &padA = QString(),
                           const QString &padB = QString(), double ohm = 50);
+    // プロジェクトに記録された基板と端子を画面へ戻す (タブを開いたときに呼ぶ)
+    void restoreBoard();
     PcbPeecInput boardPeecInput() const;    // 表と抽出設定 → .peec
+
+protected:
+    void showEvent(QShowEvent *e) override;
 
 private slots:
     void solverChanged(int index);      // ソルバ切替 → 説明文・抽出ページ・推定時間
@@ -69,6 +75,9 @@ private:
     // 入力生成 → 起動 → zin.csv の読み取り → 結果表示 まで。
     em::RlcModel rlcModelFromUi() const;   // UI の 3 欄 → 集中定数モデル
     void runExtraction();
+    bool readBoard(const QStringList &paths);   // ファイル → 画面 (記録はしない)
+    void storeTerminals();                  // 端子の表 → Project
+    void saveResultFile(const QString &file, const QString &filter);
     void runBoardExtraction();              // 基板の導体網を直接解く
     // 入力を作業フォルダへ書いてカーネルを起動する (kind: 0 = PEEC, 他 = FEM)
     void startExtraction(int kind, const QString &text, const QString &base,
@@ -101,6 +110,7 @@ private:
     // 基板の取込
     PcbBoard     m_board;
     QStringList  m_boardPaths;
+    bool         m_boardStale = false;            // プロジェクトが替わり、読み直しが要る
     QLineEdit   *m_boardFile = nullptr, *m_boardStep = nullptr;
     QWidget     *m_boardStack = nullptr;          // Gerber の層構成の入力
     QLineEdit   *m_boardThick = nullptr, *m_boardCopper = nullptr;
@@ -131,6 +141,11 @@ private:
     QLabel         *m_estimate;         // 推定計算時間
     QPushButton    *m_runExtract = nullptr;
     QPushButton    *m_stopExtract = nullptr;
+    QCheckBox      *m_peecSpice = nullptr;   // SPICE 等価回路も書く
+    QWidget        *m_zinExtra = nullptr;    // 結果のグラフと保存ボタン
+    MiniPlot       *m_rPlot = nullptr, *m_lPlot = nullptr;
+    QPushButton    *m_saveSnp = nullptr, *m_saveCir = nullptr;
+    QString         m_snpFile;               // 結果の Touchstone (絶対パス)
     int             m_runKind = 0;      // 実行中のカーネル (0 = PEEC)
     bool            m_stopped = false;  // 利用者が中止した
     QLabel         *m_extractStatus = nullptr;

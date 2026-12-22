@@ -26,7 +26,10 @@ struct PcbPeecOptions {
     bool   capacitance = false, skinEffect = true, retardation = false;
     double fmin_Hz = 1e6, fmax_Hz = 1e9;
     int    fdiv = 10;
+    bool   logSweep = false;
+    bool   spice = false;        // 等価回路 (peec.cir) も書かせる
     int    maxCells = 2500;      // これを超える分割は断る (密行列を解くため)
+    int    maxSpiceCells = 600;  // 相互結合の行数が分割の 2 乗で増えるため
 };
 
 struct PcbPeecInput {

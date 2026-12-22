@@ -854,6 +854,25 @@ struct CircuitPortRow {
     }
 };
 
+// 取り込んだ基板で、パッドの間に置くポート / 抵抗 (.ofdx "circuit.board")
+struct BoardTerminal {
+    int     kind = 0;      // 0 = ポート, 1 = 抵抗・短絡
+    QString a, b;          // パッド名 "U1.3"
+    double  ohm = 50.0;    // 基準抵抗 / 抵抗値
+
+    bool operator==(const BoardTerminal &o) const
+    { return kind == o.kind && a == o.a && b == o.b && ohm == o.ohm; }
+};
+
+// 回路系電磁解析で読み込んだ基板 (.ofdx "circuit.board" — 追加キー)。
+// ファイルの中身は持たず場所だけを覚える。files が空なら .ofdx へ書かない。
+struct CircuitBoard {
+    QStringList files;             // 絶対パス (.ofdx には、隣や下なら相対で書く)
+    QVector<BoardTerminal> terminals;
+    // Gerber は層構成を持たないので利用者が与える (KiCad では使わない)
+    double  thick_mm = 1.6, copper_um = 35.0, epsr = 4.5, tand = 0.02;
+};
+
 // ── 回路系抽出ソルバの設定 (.ofdx "circuit.solver" — 追加キー) ──────────────
 // CircuitSolversTab の抽出フォームの実体。既定値のままなら .ofdx へ書かない。
 struct CircuitOpts {
@@ -870,6 +889,7 @@ struct CircuitOpts {
     bool    peecRetardation = false;  // 遅延 (フルウェーブ)
     double  peecMesh_mm = 5.0;        // 導体分割幅 [mm]
     double  peecSigma_Spm = 5.8e7;    // 導体の導電率 [S/m] (既定: 銅)
+    bool    peecSpice = false;        // 等価回路を peec.cir にも書く
     // FEM 側の解析種別 (OpenFEM の analysis キー: "C L" / "R" / "F" 等)
     QString femAnalysis = "C L";
     double  femVoltage_V = 1.0;
@@ -1107,6 +1127,7 @@ public:
     QVector<RefineRegion> &refineRegions() { return m_refineRegions; }
     QVector<CircuitPortRow> &circuitPorts() { return m_circuitPorts; }
     CircuitOpts &circuit() { return m_circuit; }
+    CircuitBoard &circuitBoard() { return m_circuitBoard; }
     ScatteringOpts &scattering() { return m_scattering; }
     QVector<PhotonicNetRow> &photonicNetlist() { return m_photonicNet; }
     QVector<MonitorRow>     &monitors()       { return m_monitors; }
@@ -1132,6 +1153,7 @@ public:
     const QVector<RefineRegion> &refineRegions() const { return m_refineRegions; }
     const QVector<CircuitPortRow> &circuitPorts() const { return m_circuitPorts; }
     const CircuitOpts &circuit() const { return m_circuit; }
+    const CircuitBoard &circuitBoard() const { return m_circuitBoard; }
     const ScatteringOpts &scattering() const { return m_scattering; }
     const QVector<PhotonicNetRow> &photonicNetlist() const { return m_photonicNet; }
     const QVector<MonitorRow>     &monitors()       const { return m_monitors; }
@@ -1204,6 +1226,7 @@ private:
     // 既定行のままなら .ofdx へキーを書かない (旧ファイルとバイト一致)
     QVector<CircuitPortRow> m_circuitPorts = defaultCircuitPorts();
     CircuitOpts m_circuit;
+    CircuitBoard m_circuitBoard;
     ScatteringOpts m_scattering;
     QVector<PhotonicNetRow> m_photonicNet = defaultPhotonicNetlist();
     // モニター定義 / 解析グループも既定のままなら .ofdx へキーを書かない。

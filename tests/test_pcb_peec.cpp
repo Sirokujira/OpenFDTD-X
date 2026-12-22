@@ -5,6 +5,8 @@
 //  3. 実カーネル (OFDX_PEEC_BIN があるとき): 往復回路のインダクタンス
 //  KiCad 付属の基板 14 枚で KiCad の接続判定とも一致させてある (再配布できない
 //  ので、ここには含めない)。
+#include "io/CircuitIO.h"
+#include "io/OfdIO.h"
 #include "io/PcbPeec.h"
 
 #include "I18n.h"
@@ -12,6 +14,7 @@
 #include "tabs/CircuitSolversTab.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -358,6 +361,39 @@ static void testKernel()
     check(got > image * 0.99 && got < image * 1.25, "kernel: microstrip L between the limits");
 }
 
+// 新規・読み込みで前のプロジェクトの設定が残らないこと、既定なら書かないこと
+static void testProject()
+{
+    Project a;
+    const QByteArray fresh = OfdxIO::serialize(a);
+    check(!fresh.contains("\"board\"") && !fresh.contains("peec_spice"), "project: nothing by default");
+    // 画面は「対数掃引」。形状から作る入力もそのとおりに書く
+    {
+        Project g;
+        Geometry u;
+        u.materialId = 1;
+        u.shape = 1;
+        u.g[0] = 0; u.g[1] = 0.1; u.g[2] = 0; u.g[3] = 1e-3; u.g[4] = 0; u.g[5] = 1e-4;
+        g.geometries().push_back(u);
+        g.circuitPorts()[0].x2_m = 0.1;
+        g.circuit().peecSpice = true;
+        const QString t = CircuitIO::peecText(g).text;
+        check(t.contains("frequency = 1000000 1000000000 40 log\n") && t.contains("spice = 1\n"),
+              "shapes: log sweep and spice: " + CircuitIO::peecText(g).reason);
+        g.circuit().fdiv = 0;
+        check(!CircuitIO::peecText(g).text.contains("log"), "shapes: single frequency");
+    }
+    a.circuit().peecMesh_mm = 0.25;
+    a.circuit().peecSpice = true;
+    a.circuitBoard().files << "/x/a.kicad_pcb";
+    a.scattering().sweepEnabled = true;
+    a.monitors().clear();
+    a.analysisGroups().clear();
+    check(OfdxIO::serialize(a) != fresh, "project: changes are written");
+    a.clear();
+    check(OfdxIO::serialize(a) == fresh, "project: clear() resets everything written");
+}
+
 // 画面: 基板を読み、表の端子から入力ができ、結果の表まで届くか
 static void testTab()
 {
@@ -398,6 +434,67 @@ static void testTab()
     check(in.cells == 8 && in.text.contains("port = 1 2 75\n")
               && in.text.contains("frequency = 1000000 1000000 0"), "tab: settings are used");
 
+    // 保存して開き直すと、基板と端子が戻る。フォルダごと移しても開ける
+    p.circuit().solver = 1;
+    p.circuit().peecSpice = true;
+    QDir(dir.path()).mkpath("one");
+    QDir(dir.path()).mkpath("two");
+    const QString one = dir.filePath("one/b.kicad_pcb"), two = dir.filePath("two/b.kicad_pcb");
+    check(QFile::copy(path, one) && QFile::copy(path, two), "tab: copies");
+    check(tab.loadBoard({ one }) && p.circuitBoard().terminals.size() == 2,
+          "tab: the same board keeps its terminals");
+    QString err;
+    check(p.save(dir.filePath("one/p.ofd"), &err), "tab: save " + err);
+    for (const char *n : { "p.ofd", "p.ofdx" })
+        QFile::copy(dir.filePath("one/") + n, dir.filePath("two/") + n);
+    QFile::remove(one);
+    {
+        Project q;
+        CircuitSolversTab t2(&q);
+        t2.show();
+        check(q.load(dir.filePath("two/p.ofd"), &err), "tab: load " + err);
+        check(q.circuitBoard().files == QStringList{ two }, "tab: relative path");
+        check(t2.boardPeecInput().text.remove("spice = 1\n") == in.text, "tab: reopened board gives the same input");
+        check(q.circuit().peecSpice, "tab: spice option is saved");
+        check(q.circuit().solver == 1 && !q.isModified(), "tab: reopening changes nothing");
+        bool solver = false;
+        for (QComboBox *c : t2.findChildren<QComboBox *>())
+            solver = solver || (c->count() == 3 && c->currentText() == I18n::tr("cir_solver_femq"));
+        check(solver, "tab: the solver choice is restored");
+        QFile f(dir.filePath("two/p.ofdx")), g(dir.filePath("two/again.ofdx"));
+        check(OfdxIO::save(g.fileName(), q) && f.open(QIODevice::ReadOnly)
+                  && g.open(QIODevice::ReadOnly) && f.readAll() == g.readAll(),
+              "tab: resaving is byte-identical");
+        // 別のプロジェクトを開いたら、前の基板は消える
+        q.clear();
+        emit q.loaded();
+        check(!t2.boardPeecInput().text.contains("bar"), "tab: new project has no board");
+        // 基板のファイルが無くても、記録は消さない
+        check(q.load(dir.filePath("one/p.ofd"), &err) && q.circuitBoard().terminals.size() == 2
+                  && t2.boardPeecInput().text.isEmpty(), "tab: a missing board keeps the record");
+        // 端子が無くなった基板: 別のパッドへすり替えない
+        QFile e(one);
+        check(e.open(QIODevice::WriteOnly), "tab: edited board");
+        QFile src(two);
+        check(src.open(QIODevice::ReadOnly), "tab: source board");
+        e.write(src.readAll().replace("\"D\"", "\"E\""));
+        e.close();
+        check(t2.loadBoard({ one }) && q.circuitBoard().terminals.value(1).b == "D.1"
+                  && t2.boardPeecInput().reason.contains("D.1"), "tab: vanished pad is reported");
+    }
+    // 掃引は対数、SPICE は分割が多いと断る
+    p.circuit().solver = 0;
+    p.circuit().fmax_Hz = 1e8;
+    p.circuit().fdiv = 4;
+    p.circuit().peecSpice = true;
+    check(tab.loadBoard({ path }), "tab: back to the first copy");
+    check(tab.boardPeecInput().text.contains("spice = 1\n")
+              && tab.boardPeecInput().text.contains("frequency = 1000000 100000000 4 log\n"),
+          "tab: sweep and spice");
+    p.circuit().peecMesh_mm = 0.05;
+    check(tab.boardPeecInput().reason.contains("SPICE"), "tab: too large for spice");
+    p.circuit().peecMesh_mm = 5;
+
     const QString bin = qEnvironmentVariable("OFDX_PEEC_BIN");
     if (bin.isEmpty()) return;
     qputenv("OPENPEEC_HOME", QFileInfo(bin).absolutePath().toUtf8());
@@ -415,11 +512,23 @@ static void testTab()
         QTimer::singleShot(50, &wait, &QEventLoop::quit);
         wait.exec();
         for (QTableWidget *t : tab.findChildren<QTableWidget *>())
-            if (t->columnCount() == 4 && t->rowCount() == 1 && t->item(0, 2)
+            if (t->columnCount() == 4 && t->rowCount() == 5 && t->item(0, 2)
                 && t->horizontalHeaderItem(2)->text() == I18n::tr("cir_ex_r"))
                 got = t->item(0, 2)->text();
     }
     near(got.toDouble(), want.toDouble(), 1e-3, "tab: result table");
+    const QStringList out = QDir(dir.filePath("circuit_run")).entryList(QDir::Files);
+    check(out.contains("peec.s1p") && out.contains("peec.cir"), "tab: result files");
+    QStringList shown;
+    for (QPushButton *b : tab.findChildren<QPushButton *>())
+        if (!b->isHidden()) shown << b->text();
+    check(shown.contains(I18n::tr("cir_ex_snp")) && shown.contains(I18n::tr("cir_ex_cir")),
+          "tab: save buttons");
+    if (qEnvironmentVariableIsSet("OFDX_SHOT")) {
+        tab.resize(1000, 1100);
+        tab.show();
+        tab.grab().save(qEnvironmentVariable("OFDX_SHOT"));
+    }
 }
 
 int main(int argc, char **argv)
@@ -429,6 +538,7 @@ int main(int argc, char **argv)
     testPlanes();
     testRefusals();
     testKernel();
+    testProject();
     testTab();
     printf("pcb_peec: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

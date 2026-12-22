@@ -197,6 +197,7 @@ CircuitInput CircuitIO::peecText(const Project &p)
     if (c.peecCapacitance) out << "capacitance = 1\n";
     if (c.peecSkinEffect)  out << "skineffect = 1\n";
     if (c.peecRetardation) out << "retardation = 1\n";
+    if (c.peecSpice)       out << "spice = 1\n";
     out << nodes.text();
     for (const Bar &b : bars)
         out << "bar = " << num(b.a[0]) << " " << num(b.a[1]) << " " << num(b.a[2])
@@ -209,7 +210,8 @@ CircuitInput CircuitIO::peecText(const Project &p)
     const double f0 = std::max(1e-30, c.fmin_Hz);
     const double f1 = std::max(f0, c.fmax_Hz);
     out << "frequency = " << num(f0) << " " << num(f1) << " "
-        << std::max(0, c.fdiv) << "\n";
+        << std::max(0, c.fdiv)
+        << (c.fLog && c.fdiv > 0 && f1 > f0 ? " log" : "") << "\n";
     out << "end\n";
 
     r.text = text;
