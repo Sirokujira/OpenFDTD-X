@@ -78,12 +78,16 @@ protected:
     void showEvent(QShowEvent *e) override;
 
 private:
-    bool     loadMeshFile(const QString &file, const QString &source);
+    bool     loadMeshFile(const QString &file, const QString &source,
+                          const QHash<QString, QRgb> &colors = {});
     void     startCadImport(const QString &path);
     QString  cadSummary(const CadReport &rep) const;
     int      partMaterial(int part) const;      // 0 = ボクセル化しない
     int      defaultPartMaterial() const;
     void     refreshPartLabels();
+    bool     perPartMode() const;               // 「名前で」か「色から」
+    void     linkSameColor(int row);
+    QRgb     partColor(int part) const;         // 0 = 色なし
     void     chooseMaterialForSelection();
     // 解析周波数の上限での波長 [m] (背景媒質中)。周波数が無ければ 0
     double   shortestWavelength(double *freqHz = nullptr) const;

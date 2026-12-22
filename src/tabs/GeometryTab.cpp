@@ -23,6 +23,9 @@
 #include <QHash>
 #include <QInputDialog>
 #include <QHBoxLayout>
+#include <QIcon>
+#include <QPixmap>
+#include <QSet>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
@@ -740,10 +743,21 @@ const Tr kTr[] = {
       "voxelized with the material number in this table (0 leaves it out); with “single "
       "material” the number in the voxelize row is used for everything." },
     { "geoc_map_bycolor_why",
-      "色で分ける方式は、取込側が面の色を保持していないため選べません "
-      "(STL/OBJ/PLY のいずれも色を読み飛ばしています)。",
-      "Mapping by colour is unavailable because the importer does not keep "
-      "face colours (STL / OBJ / PLY colours are skipped)." },
+      "色の付いた部品が 2 つ以上ある STEP / IGES を取り込むと選べます "
+      "(STL / OBJ / PLY の色は読みません)。",
+      "Available after importing a STEP / IGES model with two or more coloured "
+      "parts (colours in STL / OBJ / PLY are not read)." },
+    { "geoc_map_bycolor_tip",
+      "材料番号を 1 つ変えると、同じ色の部品がまとめて変わります。"
+      "ボクセル化しない (0) にした部品は変わりません。",
+      "Changing one material number changes every part of the same colour. "
+      "Parts set to 0 (not voxelized) are left alone." },
+    { "geoc_map_have_color",
+      "▸ 「色から」では、材料番号を 1 つ変えると同じ色の部品がまとめて変わります "
+      "(色は %1 種類、色なしは %2 個)。面ごとに色が違う部品は色なしとして扱います。",
+      "▸ With “from colour”, changing one material number changes every part of "
+      "the same colour (%1 colours, %2 parts without one). Parts whose faces "
+      "differ in colour count as having none." },
     { "geoc_map_manual_why",
       "手動割当は上の部品表そのものです — 方式は「名前で」を選んでください。",
       "Manual assignment is what the parts table above already is - choose "
@@ -1448,6 +1462,16 @@ QWidget *GeometryTab::buildMouseSection()
     return s;
 }
 
+static QIcon colorSwatch(QRgb c)
+{
+    QPixmap px(12, 12);
+    px.fill(QColor(c));
+    QPainter p(&px);
+    p.setPen(QColor(kMuted));            // 白い部品も見えるように縁を付ける
+    p.drawRect(0, 0, 11, 11);
+    return QIcon(px);
+}
+
 // 取り込めるものだけを並べる (CAD は変換ツール経由)
 static QString modelFilter()
 {
@@ -1752,7 +1776,7 @@ QWidget *GeometryTab::buildMaterialMapSection()
     if (m_mapMethod) {
         const QList<QAbstractButton *> btns = m_mapMethod->buttons();
         if (btns.size() >= 4) {
-            btns[2]->setEnabled(false);
+            btns[2]->setEnabled(false);       // 色のある取込後に選べる
             btns[2]->setToolTip(I18n::tr("geoc_map_bycolor_why"));
             btns[3]->setEnabled(false);
             btns[3]->setToolTip(I18n::tr("geoc_map_manual_why"));
@@ -1773,7 +1797,11 @@ QWidget *GeometryTab::buildMaterialMapSection()
             m_mapDefPrev = now;
         });
     connect(m_mapTable, &QTableWidget::itemChanged, this,
-            [this](QTableWidgetItem *it) { if (it->column() == 2) refreshPartLabels(); });
+            [this](QTableWidgetItem *it) {
+                if (it->column() != 2) return;
+                if (m_mapMethod->checkedId() == 2) linkSameColor(it->row());
+                refreshPartLabels();
+            });
     return s;
 }
 
@@ -2346,7 +2374,7 @@ void GeometryTab::startCadImport(const QString &path)
             // ツールの出力は必ず m。前のモデルの単位や倍率を持ち越さない
             if (m_placeUnit && m_placeUnit->button(1)) m_placeUnit->button(1)->setChecked(true);
             if (m_placeScale) m_placeScale->setValue(1.0);
-            ok = loadMeshFile(obj, path);
+            ok = loadMeshFile(obj, path, rep.colors);
             if (ok) m_importInfo->setText(m_importInfo->text() + QLatin1Char('\n')
                                           + cadSummary(rep));
         }
@@ -2387,7 +2415,8 @@ QString GeometryTab::cadSummary(const CadReport &rep) const
 }
 
 // file を読む。source は画面に出す元のファイル (CAD では file が一時 OBJ になる)
-bool GeometryTab::loadMeshFile(const QString &file, const QString &source)
+bool GeometryTab::loadMeshFile(const QString &file, const QString &source,
+                               const QHash<QString, QRgb> &colors)
 {
     ImportedMesh mesh;
     QString err;
@@ -2399,6 +2428,9 @@ bool GeometryTab::loadMeshFile(const QString &file, const QString &source)
         mesh.name = QFileInfo(source).completeBaseName();
         mesh.sourcePath = source;
     }
+    if (mesh.hasGroups() && !colors.isEmpty())
+        for (const QString &n : mesh.groupNames)
+            mesh.groupColors << colors.value(n, 0);
 
     // 変換前の生メッシュを保持し、配置・変換 (placement) を適用したものを
     // プレビュー・計測・ボクセル化に使う (恒等変換なら取込そのまま)。
@@ -2442,6 +2474,16 @@ void GeometryTab::rebuildPartTable()
 {
     if (!m_mapTable || !m_mapNote) return;
     const bool has = m_lastMesh.hasGroups();
+    QSet<QRgb> kinds;
+    int plain = 0;                       // 色の無い部品
+    for (int g = 0; has && g < m_lastMesh.groupNames.size(); ++g)
+        if (const QRgb c = partColor(g)) kinds.insert(c); else ++plain;
+    const bool colored = has && m_lastMesh.groupNames.size() - plain >= 2;
+    if (QAbstractButton *b = m_mapMethod ? m_mapMethod->button(2) : nullptr) {
+        b->setEnabled(colored);
+        b->setToolTip(I18n::tr(colored ? "geoc_map_bycolor_tip" : "geoc_map_bycolor_why"));
+        if (!colored && b->isChecked()) m_mapMethod->button(1)->setChecked(true);
+    }
     m_mapTable->setVisible(has);
     if (!has) {
         m_mapTable->setRowCount(0);
@@ -2459,6 +2501,10 @@ void GeometryTab::rebuildPartTable()
     for (int r = 0; r < m_lastMesh.groupNames.size(); ++r) {
         auto *nm = new QTableWidgetItem(m_lastMesh.groupNames[r]);
         nm->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        if (const QRgb c = partColor(r)) {
+            nm->setIcon(colorSwatch(c));
+            nm->setToolTip(QColor(c).name().toUpper());
+        }
         m_mapTable->setItem(r, 0, nm);
         auto *tc = new QTableWidgetItem(QString::number(tris[r]));
         tc->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
@@ -2468,8 +2514,35 @@ void GeometryTab::rebuildPartTable()
         mt->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
         m_mapTable->setItem(r, 2, mt);
     }
-    m_mapNote->setText(I18n::tr("geoc_map_have")
-                           .arg(m_lastMesh.groupNames.size()));
+    QString note = I18n::tr("geoc_map_have").arg(m_lastMesh.groupNames.size());
+    if (colored)
+        note += QLatin1Char('\n') + I18n::tr("geoc_map_have_color")
+                    .arg(QString::number(kinds.size()), QString::number(plain));
+    m_mapNote->setText(note);
+}
+
+bool GeometryTab::perPartMode() const
+{
+    const int id = m_mapMethod ? m_mapMethod->checkedId() : 0;
+    return id == 1 || id == 2;
+}
+
+QRgb GeometryTab::partColor(int part) const
+{
+    return m_lastMesh.groupColors.value(part, 0);
+}
+
+// 「色から」: 行の材料を同じ色の部品へ写す。0 (ボクセル化しない) はその部品
+// だけの指定なので、写しもしないし上書きもしない
+void GeometryTab::linkSameColor(int row)
+{
+    const QRgb c = partColor(row);
+    const int m = partMaterial(row);
+    if (c == 0 || m == 0) return;
+    const QSignalBlocker block(m_mapTable);
+    for (int g = 0; g < m_mapTable->rowCount(); ++g)
+        if (g != row && partColor(g) == c && partMaterial(g) != 0)
+            m_mapTable->item(g, 2)->setText(QString::number(m));
 }
 
 // 既定材料コンボの選択 → 材料番号 (表示順は 2 / 1 / 3)
@@ -2497,7 +2570,7 @@ void GeometryTab::assignParts(const QVector<int> &parts, int material)
                 it->setText(QString::number(qMax(0, material)));
     }
     // 「単一材料」のままだと割当も除外も効かない
-    if (m_mapMethod && m_mapMethod->button(1)) m_mapMethod->button(1)->setChecked(true);
+    if (!perPartMode() && m_mapMethod && m_mapMethod->button(1)) m_mapMethod->button(1)->setChecked(true);
     refreshPartLabels();
 }
 
@@ -2601,7 +2674,7 @@ void GeometryTab::refreshPartLabels()
 {
     if (!m_asmTree || !m_lastMesh.hasGroups()) return;
     // 「単一材料」では表の値を使わないので、割当を出さない
-    const bool byName = m_mapMethod && m_mapMethod->checkedId() == 1;
+    const bool byName = perPartMode();
     const int known = m_p->materials().size() + 1;      // 1 = PEC、2 以降 = 材料表
     for (QTreeWidgetItemIterator i(m_asmTree); *i; ++i) {
         const QVariant v = (*i)->data(0, Qt::UserRole);
@@ -3017,9 +3090,9 @@ void GeometryTab::voxelizeImported()
         return;
     }
 
-    // 方式が「名前で」で、部品分けのあるメッシュなら **部品ごとに**
+    // 方式が「名前で」「色から」で、部品分けのあるメッシュなら **部品ごとに**
     // ボクセル化する (部品ごとに材料番号が違うので 1 回では表せない)。
-    const bool byName = m_mapMethod && m_mapMethod->checkedId() == 1;
+    const bool byName = perPartMode();
     const bool perPart = byName && m_lastMesh.hasGroups() && m_mapTable
                          && m_mapTable->rowCount()
                                 == m_lastMesh.groupNames.size();
@@ -3244,6 +3317,7 @@ void GeometryTab::refreshAssemblyTree()
             }
             auto *it = new QTreeWidgetItem(parent, { "🔩 " + path.last() });
             it->setData(0, Qt::UserRole, g);
+            if (const QRgb c = partColor(g)) it->setIcon(0, colorSwatch(c));
             it->setData(1, Qt::UserRole,
                         I18n::tr("geoc_prev_tri_fmt").arg(groupNum(tris[g])));
         }

@@ -90,6 +90,8 @@ int main(int argc, char **argv)
         closed("inch box", r, 6.0 * 25.4 * 25.4 * 25.4, 1e-6, 25.4, 50.8, 76.2);
         check(r.rep.unit.toUpper() == "INCH", "inch box: unit reported");
         check(r.rep.solids == 1 && r.rep.surfaces == 0, "inch box: one solid");
+        check(r.rep.colors.size() == 1 && r.rep.colors.value("Inch Box") == 0xffff0000u,
+              "inch box: red");
     }
     // 球: 弦高を 1/10 にすると体積の誤差が縮む (偏差の設定が効いている)
     {
@@ -129,6 +131,17 @@ int main(int argc, char **argv)
             check(near(analyzeMesh(m).signedVolume, vol[g] * 1e-9, 1e-5),
                   QStringLiteral("assembly: part %1 volume").arg(g));
         }
+    }
+    // 部品の色
+    {
+        const Run r = convert(d.filePath("colors.step"));
+        const auto &c = r.rep.colors;
+        check(r.code == 0 && r.mesh.groupNames.size() == 5, "colours: five parts");
+        check(c.value("All/Whole") == 0xffc87828u, "colours: colour of the whole part");
+        check(c.value("All/Faces") == 0xffc87828u, "colours: all faces alike");
+        check(c.value("All/Placed") == 0xff008000u, "colours: the placement overrides the part");
+        check(!c.contains("All/Mixed") && !c.contains("All/Plain") && c.size() == 3,
+              "colours: mixed faces and no colour are both none");
     }
     // 閉じていない形は「面だけ」と報告する
     {

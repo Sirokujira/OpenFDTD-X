@@ -12,6 +12,7 @@
 //   OBJ    … **単位は m**。ファイルが mm / inch / m のどれで書かれていても
 //            OCCT が mm へ換算したものを 1e-3 倍する。部品 (ソリッド) ごとに
 //            `g` 行で分け、名前はアセンブリの経路 "親/子" (重複は " #2" …)
+//            部品の色は stdout の "ofdx:color=#RRGGBB 部品名" (色のある部品だけ)
 //   stdout … "ofdx:キー=値" の行だけ (io/CadConverter が読む)
 //   stderr … 失敗の理由
 // 終了コード: 0 成功 / 2 引数 / 3 読めない / 4 形状が無い / 5 三角形化の失敗 /
@@ -28,6 +29,7 @@
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
 #include <Poly_Triangulation.hxx>
+#include <Quantity_Color.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <Standard_Failure.hxx>
 #include <TCollection_AsciiString.hxx>
@@ -40,6 +42,7 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
 #include <XCAFApp_Application.hxx>
+#include <XCAFDoc_ColorTool.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 
@@ -64,6 +67,7 @@ struct Part {
     std::string  name;
     TopoDS_Shape shape;
     bool         solid = false;
+    std::string  color;             // "#RRGGBB"、空 = 色なし
 };
 
 struct Args {
@@ -101,12 +105,55 @@ std::string labelName(const TDF_Label &l)
     return cleanName(TCollection_AsciiString(n->Get(), 0).ToCString());
 }
 
-// 形状をソリッドごとに分ける。ソリッドに属さない面が残れば「面だけ」の部品にする
-void splitSolids(const TopoDS_Shape &shape, const std::string &name,
-                 std::vector<Part> &out)
+std::string labelColor(const TDF_Label &l)
 {
+    if (l.IsNull()) return std::string();
+    const Handle(XCAFDoc_ColorTool) ct = XCAFDoc_DocumentTool::ColorTool(l);
+    Quantity_Color c;
+    if (ct->GetColor(l, XCAFDoc_ColorSurf, c) || ct->GetColor(l, XCAFDoc_ColorGen, c))
+        return Quantity_Color::ColorToHex(c).ToCString();
+    return std::string();
+}
+
+// 部品の形 s (def の中のソリッド、または def 全体) の色。
+// 面の色が全部同じならそれ、面に色が無ければソリッド → 部品の順に探す。
+// 面ごとに色が違う部品は 1 色で代表できないので「色なし」にする
+std::string shapeColor(const TDF_Label &def, const TopoDS_Shape &s,
+                       const std::string &inherited)
+{
+    if (def.IsNull()) return std::string();
+    const Handle(XCAFDoc_ShapeTool) st = XCAFDoc_DocumentTool::ShapeTool(def);
+    auto own = [&](const TopoDS_Shape &x) {
+        TDF_Label l;
+        return st->FindSubShape(def, x, l) ? labelColor(l) : std::string();
+    };
+    std::string base = own(s);
+    if (base.empty()) base = labelColor(def);
+    if (base.empty()) base = inherited;
+    std::string all;
+    bool first = true;
+    for (TopExp_Explorer e(s, TopAbs_FACE); e.More(); e.Next()) {
+        std::string c = own(e.Current());
+        if (c.empty()) c = base;
+        if (!first && c != all) return std::string();
+        all = c;
+        first = false;
+    }
+    return first ? base : all;
+}
+
+// 形状をソリッドごとに分ける。ソリッドに属さない面が残れば「面だけ」の部品にする。
+// place は組み立ての配置、forced は配置側に付いた色 (部品自身の色より優先)
+void splitSolids(const TopoDS_Shape &shape, const std::string &name,
+                 std::vector<Part> &out, const TopLoc_Location &place = TopLoc_Location(),
+                 const TDF_Label &def = TDF_Label(), const std::string &forced = std::string(),
+                 const std::string &inherited = std::string())
+{
+    auto color = [&](const TopoDS_Shape &s) {
+        return forced.empty() ? shapeColor(def, s, inherited) : forced;
+    };
     for (TopExp_Explorer e(shape, TopAbs_SOLID); e.More(); e.Next())
-        out.push_back({ name, e.Current(), true });
+        out.push_back({ name, e.Current().Moved(place), true, color(e.Current()) });
     BRep_Builder b;
     TopoDS_Compound loose;
     b.MakeCompound(loose);
@@ -115,19 +162,21 @@ void splitSolids(const TopoDS_Shape &shape, const std::string &name,
         b.Add(loose, e.Current());
         any = true;
     }
-    if (any) out.push_back({ name, loose, false });
+    if (any) out.push_back({ name, loose.Moved(place), false, color(loose) });
 }
 
-// アセンブリをたどる。loc は親までの配置
+// アセンブリをたどる。loc は親までの配置、inherited は親のアセンブリの色
 void walk(const TDF_Label &label, const TopLoc_Location &loc,
-          const std::string &path, std::vector<Part> &out)
+          const std::string &path, std::vector<Part> &out,
+          const std::string &inherited = std::string())
 {
     TDF_Label def = label;
     TopLoc_Location here = loc;
-    std::string name = labelName(label);
+    std::string name = labelName(label), forced;
     if (XCAFDoc_ShapeTool::IsReference(label)) {
         XCAFDoc_ShapeTool::GetReferredShape(label, def);
         here = loc * XCAFDoc_ShapeTool::GetLocation(label);
+        forced = labelColor(label);
         // 配置側の名前は CAD が付けた通し番号や "=>[0:1:1:2]" のことが多いので、
         // 部品そのものの名前を優先する
         const std::string own = labelName(def);
@@ -136,15 +185,17 @@ void walk(const TDF_Label &label, const TopLoc_Location &loc,
     if (name.empty()) name = "part";
     const std::string full = path.empty() ? name : path + "/" + name;
     if (XCAFDoc_ShapeTool::IsAssembly(def)) {
+        std::string c = forced.empty() ? labelColor(def) : forced;
+        if (c.empty()) c = inherited;
         TDF_LabelSequence kids;
         XCAFDoc_ShapeTool::GetComponents(def, kids);
-        for (int i = 1; i <= kids.Length(); ++i) walk(kids.Value(i), here, full, out);
+        for (int i = 1; i <= kids.Length(); ++i) walk(kids.Value(i), here, full, out, c);
         return;
     }
     TopoDS_Shape s = XCAFDoc_ShapeTool::GetShape(def);
     if (s.IsNull()) return;
     // GetShape(def) は定義側の配置を含む。その外側に組み立ての配置を掛ける
-    splitSolids(s.Moved(here), full, out);
+    splitSolids(s, full, out, here, def, forced, inherited);
 }
 
 std::string lowerExt(const std::string &p)
@@ -173,7 +224,7 @@ int readParts(const Args &a, std::vector<Part> &parts, std::string &unit)
     if (ext == "step" || ext == "stp") {
         STEPCAFControl_Reader r;
         r.SetNameMode(true);
-        r.SetColorMode(false);
+        r.SetColorMode(true);
         r.SetLayerMode(false);
         if (r.ReadFile(a.in.c_str()) != IFSelect_RetDone)
             return fail(3, "cannot read the STEP file (broken or not STEP)");
@@ -184,7 +235,7 @@ int readParts(const Args &a, std::vector<Part> &parts, std::string &unit)
     } else if (ext == "iges" || ext == "igs") {
         IGESCAFControl_Reader r;
         r.SetNameMode(true);
-        r.SetColorMode(false);
+        r.SetColorMode(true);
         r.SetLayerMode(false);
         if (r.ReadFile(a.in.c_str()) != IFSelect_RetDone)
             return fail(3, "cannot read the IGES file (broken or not IGES)");
@@ -285,6 +336,9 @@ int run(const Args &a)
     f.close();
     if (!f) return fail(6, "write error (disk full?)");
 
+    for (const Part &p : parts)
+        if (!p.color.empty())
+            std::printf("ofdx:color=%s %s\n", p.color.c_str(), p.name.c_str());
     std::printf("ofdx:format=1\nofdx:unit=%s\nofdx:solids=%d\nofdx:surfaces=%d\n"
                 "ofdx:triangles=%lld\nofdx:failed_faces=%d\nofdx:volume_m3=%.12g\n",
                 unit.c_str(), solids, surfaces, total, badFaces, volume * 1e-9);

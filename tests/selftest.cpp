@@ -6939,6 +6939,11 @@ static void testCadConverter()
     const ofd::CadReport r = ofd::CadConverter::parseReport(good);
     check(r.valid && r.unit == "INCH" && r.solids == 2 && r.surfaces == 1 && r.triangles == 12
               && r.failedFaces == 0 && r.volumeM3 == 1.5e-6, "cad: report parsed, noise ignored");
+    const ofd::CadReport rc = ofd::CadConverter::parseReport(
+        "ofdx:color=#FF8000 A/B = 1\nofdx:color=#zz0000 bad\nofdx:color=#000000 Black\n" + good);
+    check(rc.valid && rc.colors.size() == 2 && rc.colors.value("A/B = 1") == 0xffff8000u
+              && rc.colors.value("Black") == 0xff000000u && r.colors.isEmpty(),
+          "cad: part colours, names with '=', black is a colour, junk skipped");
     check(!ofd::CadConverter::parseReport("").valid
               && !ofd::CadConverter::parseReport(QByteArray(good).replace("format=1", "format=2")).valid
               && !ofd::CadConverter::parseReport(good.left(good.indexOf("ofdx:volume"))).valid,

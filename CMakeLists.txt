@@ -966,6 +966,13 @@ if(BUILD_TESTS)
             WIN32_EXECUTABLE OFF
             MACOSX_BUNDLE    OFF
         )
+        # 色のある STEP を実際のタブへ取り込む (割当の方式「色から」)
+        add_test(NAME geometry.part_colors COMMAND ofdx_test_part_assignment
+            $<TARGET_FILE:ofdx_step2mesh> $<TARGET_FILE:ofdx_make_cad_samples>)
+        if(UNIX)
+            set_tests_properties(geometry.part_colors PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        endif()
         add_test(NAME cad.step2mesh COMMAND ofdx_test_step2mesh
             $<TARGET_FILE:ofdx_step2mesh> $<TARGET_FILE:ofdx_make_cad_samples>
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cad)

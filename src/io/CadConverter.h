@@ -6,6 +6,8 @@
 // ここはプロセスを起動しない純関数だけを置く (起動は形状タブ)。
 #pragma once
 #include <QByteArray>
+#include <QHash>
+#include <QRgb>
 #include <QString>
 #include <QStringList>
 
@@ -25,6 +27,7 @@ struct CadReport {
     int     surfaces = 0;         // ソリッドに属さない「面だけ」の部品
     int     triangles = 0;
     int     failedFaces = 0;      // 三角形化できなかった面 (穴になる)
+    QHash<QString, QRgb> colors;  // 部品名 → 色 (色のある部品だけ)
     double  volumeM3 = 0.0;       // 三角形にする前の CAD 形状の体積 [m³]
 };
 

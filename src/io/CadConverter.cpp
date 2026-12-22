@@ -54,11 +54,21 @@ QStringList CadConverter::arguments(const QString &in, const QString &outObj,
 CadReport CadConverter::parseReport(const QByteArray &out)
 {
     QHash<QByteArray, QByteArray> kv;
+    QHash<QString, QRgb> colors;
     for (const QByteArray &raw : out.split('\n')) {
         const QByteArray line = raw.trimmed();
         const int eq = line.indexOf('=');
         if (!line.startsWith("ofdx:") || eq < 0) continue;
-        kv.insert(line.mid(5, eq - 5), line.mid(eq + 1));
+        const QByteArray key = line.mid(5, eq - 5), val = line.mid(eq + 1);
+        if (key != "color") {
+            kv.insert(key, val);
+            continue;
+        }
+        // "#RRGGBB 部品名" — 部品の数だけ並ぶ
+        bool hex = false;
+        const uint rgb = val.mid(1, 6).toUInt(&hex, 16);
+        if (hex && val.size() > 8 && val[0] == '#' && val[7] == ' ')
+            colors.insert(QString::fromUtf8(val.mid(8)), 0xff000000u | rgb);
     }
     CadReport r;
     if (kv.value("format") != "1") return r;      // 版が違う / 途中で落ちた
@@ -69,6 +79,7 @@ CadReport CadConverter::parseReport(const QByteArray &out)
     r.triangles   = kv.value("triangles").toInt(&ok[2]);
     r.failedFaces = kv.value("failed_faces").toInt(&ok[3]);
     r.volumeM3    = kv.value("volume_m3").toDouble(&ok[4]);
+    r.colors = colors;
     r.valid = ok[0] && ok[1] && ok[2] && ok[3] && ok[4];
     return r;
 }

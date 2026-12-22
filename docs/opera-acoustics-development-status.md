@@ -135,8 +135,8 @@ G = 10log10(∫p²dt/∫p₁₀²dt) を実装。分母は「同じ音源を自�
   実カーネル接続 `OFDX_OFD_BIN` / `OFDX_BELLHOP_BIN` で測定。カーネル無し・
   `USE_HDF5=OFF` の既定ビルドでは 11,258)。
   **現在値 (2026-12-22 実測、`USE_HDF5=ON` / カーネル無し):
-  `ofdx_selftest` = 24 files loaded, 12,258 checks, 0 failures
-  (`USE_HDF5=OFF` では下記の部品分け +3 の前で 12,151。2026-12-14〜12-22 にここへ書いた 11,794 / 12,146 は
+  `ofdx_selftest` = 24 files loaded, 12,259 checks, 0 failures
+  (`USE_HDF5=OFF` では下記の部品分け +3 と部品の色 +1 の前で 12,151。2026-12-14〜12-22 にここへ書いた 11,794 / 12,146 は
   OFF の値を ON と誤記したもの) /
   `ctest` = 25 テスト 0 failures (checks 合計 2,143)**。
   内訳の変化は負債 #5 (C API api_version 2) の `test_c_api` +242 (281 checks)、
@@ -152,7 +152,8 @@ G = 10log10(∫p²dt/∫p₁₀²dt) を実装。分母は「同じ音源を自�
   一致・Zernike の厳密復元) +22、main の光 RCWA 入射角 (#127) +48、
   円・楕円の層 (#128 / #129) +337、薄膜のニードル法 (`thinfilm-needle`) +15、
   CAD 取込の引数・報告・探索 (`cad-converter`) +5。`-DBUILD_STEP2MESH=ON` では
-  ctest に変換の通し検証 `cad.step2mesh` が加わって 26 テストになる。
+  ctest に変換の通し検証 `cad.step2mesh` と、色のある STEP をタブへ取り込む
+  `geometry.part_colors` が加わって 27 テストになる。
   部品の大きさと修復後の部品分け (`mesh-import`) +3、形状タブの部品ごとの
   材料割当・小部品の除外 `geometry.part_assignment` +18 (ctest)。
   ctest は RirAnalyzer の無音の ITDG の修正 (`test_reverberation` +84、

@@ -223,6 +223,7 @@ bool repairMesh(const ImportedMesh &mesh, const RepairOptions &opt,
     if (groups) {
         out.groupNames = mesh.groupNames;
         out.triGroup = group;
+        out.groupColors = mesh.groupColors;
     }
     out.numTriangles = m;
     out.vertices.resize(m * 9);

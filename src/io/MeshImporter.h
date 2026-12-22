@@ -20,6 +20,7 @@
 // Voxelizer / MeshDiagnostics / MeshRepair / MeshAxes は形式を意識しない。
 #pragma once
 #include <QString>
+#include <QRgb>
 #include <QStringList>
 #include <QVector>
 
@@ -39,6 +40,10 @@ struct ImportedMesh {
     // 単一部品のメッシュを扱う既存の経路を一切変えないため。
     QStringList      groupNames;   // 空 = 部品分けなし
     QVector<int>     triGroup;     // 三角形ごとのグループ添字 (空 = 同上)
+
+    // 部品の色 (0 = 色なし)。CAD (STEP / IGES) から来たときだけ埋まり、
+    // 埋まっていれば groupNames と同じ長さ
+    QVector<QRgb>    groupColors;
 
     bool hasGroups() const
     {

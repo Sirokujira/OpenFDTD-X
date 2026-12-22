@@ -12,6 +12,7 @@
 #include <BRep_Builder.hxx>
 #include <IGESControl_Writer.hxx>
 #include <Interface_Static.hxx>
+#include <Quantity_Color.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <STEPControl_Writer.hxx>
 #include <TCollection_ExtendedString.hxx>
@@ -20,12 +21,14 @@
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Compound.hxx>
 #include <XCAFApp_Application.hxx>
+#include <XCAFDoc_ColorTool.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Trsf.hxx>
 
 #include <string>
+#include <utility>
 
 static bool step(const TopoDS_Shape &s, const std::string &path)
 {
@@ -83,5 +86,39 @@ int main(int argc, char **argv)
     st->UpdateAssemblies();
     STEPCAFControl_Writer w;
     ok &= w.Transfer(doc, STEPControl_AsIs) && w.Write((d + "assembly.step").c_str()) == IFSelect_RetDone;
+
+    // 色: 部品全体・面が全部同じ・面ごとに違う・配置側・色なし
+    Handle(TDocStd_Document) cd;
+    XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", cd);
+    st = XCAFDoc_DocumentTool::ShapeTool(cd->Main());
+    Handle(XCAFDoc_ColorTool) ct = XCAFDoc_DocumentTool::ColorTool(cd->Main());
+    auto rgb = [](int r, int g, int b) {
+        return Quantity_Color(r / 255.0, g / 255.0, b / 255.0, Quantity_TOC_sRGB);
+    };
+    const TDF_Label all = st->NewShape();
+    name(all, "All");
+    auto put = [&](const char *n, double x) {
+        const TDF_Label l = st->AddShape(BRepPrimAPI_MakeBox(2.0, 2.0, 2.0).Shape(), false);
+        name(l, n);
+        gp_Trsf t;
+        t.SetTranslation(gp_Vec(x, 0, 0));
+        return std::make_pair(l, st->AddComponent(all, l, TopLoc_Location(t)));
+    };
+    auto faces = [&](const TDF_Label &l, bool mixed) {
+        int k = 0;
+        for (TopExp_Explorer e(XCAFDoc_ShapeTool::GetShape(l), TopAbs_FACE); e.More(); e.Next())
+            ct->SetColor(st->AddSubShape(l, e.Current()),
+                         mixed && k++ == 0 ? rgb(0, 0, 255) : rgb(200, 120, 40), XCAFDoc_ColorSurf);
+    };
+    ct->SetColor(put("Whole", 0).first, rgb(200, 120, 40), XCAFDoc_ColorSurf);
+    faces(put("Faces", 4).first, false);
+    faces(put("Mixed", 8).first, true);
+    const auto inst = put("Placed", 12);
+    ct->SetColor(inst.first, rgb(200, 120, 40), XCAFDoc_ColorSurf);
+    ct->SetColor(inst.second, rgb(0, 128, 0), XCAFDoc_ColorSurf);
+    put("Plain", 16);
+    st->UpdateAssemblies();
+    STEPCAFControl_Writer cw;
+    ok &= cw.Transfer(cd, STEPControl_AsIs) && cw.Write((d + "colors.step").c_str()) == IFSelect_RetDone;
     return ok ? 0 : 1;
 }

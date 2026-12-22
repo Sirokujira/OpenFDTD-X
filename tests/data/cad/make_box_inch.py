@@ -65,6 +65,13 @@ br = e("MANIFOLD_SOLID_BREP('',%s)" % e("CLOSED_SHELL('',(%s))" % ",".join(faces
 ax = e("AXIS2_PLACEMENT_3D('',%s,%s,%s)" % (pt((0, 0, 0)), dr((0, 0, 1)), dr((1, 0, 0))))
 sh = e("ADVANCED_BREP_SHAPE_REPRESENTATION('',(%s,%s),%s)" % (ax, br, ctx))
 e("SHAPE_DEFINITION_REPRESENTATION(%s,%s)" % (ps, sh))
+# 立体全体を赤にする
+rgb = e("COLOUR_RGB('',1.,0.,0.)")
+fa = e("FILL_AREA_STYLE('',(%s))" % e("FILL_AREA_STYLE_COLOUR('',%s)" % rgb))
+side = e("SURFACE_SIDE_STYLE('',(%s))" % e("SURFACE_STYLE_FILL_AREA(%s)" % fa))
+psa = e("PRESENTATION_STYLE_ASSIGNMENT((%s))" % e("SURFACE_STYLE_USAGE(.BOTH.,%s)" % side))
+e("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(%s),%s)"
+  % (e("STYLED_ITEM('color',(%s),%s)" % (psa, br)), ctx))
 open(sys.argv[1], "w", newline="\n").write(
     "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n"
     "FILE_NAME('box_inch.step','2026-12-22T00:00:00',(''),(''),'','','');\n"

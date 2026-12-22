@@ -5,8 +5,10 @@
 // [mm³] に一致する。判定の境目には「一辺は λ/20 より短いが対角線は長い」
 // 立方体を置き、大きさの測り方の取り違えを見つける。
 #include <QApplication>
+#include <QEventLoop>
 #include <QFile>
 #include <QInputDialog>
+#include <QProcess>
 #include <QPushButton>
 #include <QComboBox>
 #include <QTableWidget>
@@ -60,10 +62,75 @@ static double volumeOf(const Project &p, int material)
 }
 static bool near(double a, double b) { return std::fabs(a - b) < 1e-6 * (1.0 + std::fabs(b)); }
 
+// 「色から」: STEP の色を変換ツール経由で実際に取り込み、同じ色の部品が
+// まとめて変わることを見る。引数: <ofdx_step2mesh> <ofdx_make_cad_samples>
+static int colorTest(const QString &tool, const QString &maker)
+{
+    QTemporaryDir dir;
+    check(QProcess::execute(maker, { dir.path() }) == 0, "colour sample written");
+    qputenv("OFDX_STEP2MESH", tool.toLocal8Bit());
+    Project p;
+    GeometryTab tab(&p);
+    QAbstractButton *byColor = nullptr, *byName = nullptr;
+    for (auto *b : tab.findChildren<QAbstractButton *>()) {
+        if (b->text() == I18n::tr("geoc_map_bycolor")) byColor = b;
+        if (b->text() == I18n::tr("geoc_map_byname")) byName = b;
+    }
+    check(byColor && byName && !byColor->isEnabled(), "by colour is off before an import");
+    if (!byColor || !byName) return 1;
+    auto import = [&](const char *f) {
+        bool ok = false;
+        QEventLoop loop;
+        QObject::connect(&tab, &GeometryTab::cadImportFinished, &loop, [&](bool r) {
+            ok = r;
+            loop.quit();
+        });
+        QTimer::singleShot(60000, &loop, &QEventLoop::quit);
+        tab.importModel(dir.filePath(f));
+        loop.exec();
+        return ok;
+    };
+    check(import("assembly.step") && !byColor->isEnabled(), "no colours: by colour stays off");
+    check(import("colors.step") && byColor->isEnabled(), "coloured parts: by colour is on");
+    QTableWidget *t = nullptr;
+    for (auto *w : tab.findChildren<QTableWidget *>())
+        if (w->rowCount() == 5 && w->item(0, 0) && w->item(0, 0)->text() == "All/Whole") t = w;
+    check(t != nullptr, "part table is filled");
+    if (!t) return 1;
+    auto mats = [&] {
+        QStringList l;
+        for (int r = 0; r < 5; ++r) l << t->item(r, 2)->text();
+        return l.join(',');
+    };
+    // 並び: Whole (茶) / Faces (茶) / Mixed (なし) / Placed (緑) / Plain (なし)
+    check(!t->item(0, 0)->icon().isNull() && t->item(2, 0)->icon().isNull()
+              && t->item(0, 0)->toolTip() == "#C87828", "swatches only on coloured parts");
+    t->item(0, 2)->setText("7");
+    check(mats() == "7,2,2,2,2", "by name: only the edited part changes");
+    byColor->click();
+    check(mats() == "7,2,2,2,2", "switching the method changes nothing");
+    t->item(1, 2)->setText("5");
+    check(mats() == "5,5,2,2,2", "by colour: the same colour follows");
+    t->item(2, 2)->setText("4");
+    check(mats() == "5,5,4,2,2", "parts without a colour are not linked");
+    t->item(0, 2)->setText("0");
+    check(mats() == "0,5,4,2,2", "leaving a part out is not spread");
+    t->item(1, 2)->setText("6");
+    check(mats() == "0,6,4,2,2", "and it is not undone by its colour");
+    tab.assignParts({ 3 }, 3);
+    check(byColor->isChecked() && mats() == "0,6,4,3,2", "bulk assignment keeps the method");
+    check(import("assembly.step") && byName->isChecked() && !byColor->isEnabled(),
+          "importing a model without colours falls back to by name");
+    std::printf("part_colors: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
     I18n::instance().setLanguage("ja");
+    if (argc >= 3)
+        return colorTest(QString::fromLocal8Bit(argv[1]), QString::fromLocal8Bit(argv[2]));
     QTemporaryDir dir;
     const QString obj = dir.filePath("parts.obj");
     {
