@@ -76,6 +76,7 @@
 #include "optics/MaterialDispersion.h"
 #include "optics/FilmNotation.h"
 #include "optics/ThinFilmStack.h"
+#include "optics/NeedleDesign.h"
 #include "core/RirAutoAssign.h"
 #include "core/RoomAcoustics.h"
 #include "core/FdtdVerification.h"
@@ -6919,6 +6920,126 @@ static void testThinFilmField()
     check(!fieldProfileS(1.0, {}, 1.5, 0.0, 550.0, 0.0, 64, -1.0).valid,
           "field: negative front length rejected");
     check(!fieldProfileS(1.0, {}, 1.5, 0.0, 550.0, 90.0).valid, "field: grazing incidence rejected");
+}
+
+static void testNeedleDesign()
+{
+    using namespace ofd::optics;
+    g_file = "thinfilm-needle";
+    const double kPi = 3.14159265358979323846;
+    const double nL = 1.46, nH = 2.35, ns = 1.52;
+    // 材料 0 = L, 1 = H, 2 = 基板と同じ屈折率
+    auto prob = [&](double a, double b, double goal, double tol, int samples, int mats) {
+        TargetBand t;
+        t.lam0_nm = a; t.lam1_nm = b; t.goal = goal; t.tol = tol; t.samples = samples;
+        return buildNeedleProblem([&](double, NeedlePalette &o) {
+            o.n0 = 1.0; o.nsub = ns;
+            o.mats = { { nL, 0.0, 0.0 }, { nH, 0.0, 0.0 }, { ns, 0.0, 0.0 } };
+            o.mats.resize(size_t(mats));
+            return true;
+        }, { t }, 0.0);
+    };
+
+    // ── (1) 摂動関数の閉形式 ────────────────────────────────────────────
+    // 基板と同じ屈折率の層 = 基板の中、とみなせる。その深さ z に屈折率 n の
+    // 薄い層を入れると、無損失の 1 次摂動は
+    //   dR/dδ = r0 (1 − r0²) k (ns² − n²)/ns · sin(2 k ns z),  r0 = (1 − ns)/(1 + ns)
+    // で、P = 2 (R − goal)/tol² · dR/dδ
+    {
+        const double lam = 550.0, d = 300.0, goal = 0.0, tol = 0.01;
+        const NeedleProblem p = prob(lam, lam, goal, tol, 1, 3);
+        const std::vector<NeedlePoint> prof = needleProfile(p, { { 2, d } }, 24);
+        const double r0 = (1.0 - ns) / (1.0 + ns), k = 2.0 * kPi / lam;
+        const double n[2] = { nL, nH };
+        double worst = 0.0, scale = 0.0;
+        for (const NeedlePoint &q : prof) {
+            const double nn = n[q.mat];
+            const double dR = r0 * (1 - r0 * r0) * k * (ns * ns - nn * nn) / ns
+                              * std::sin(2 * k * ns * q.z_nm);
+            const double expect = 2.0 * (r0 * r0 - goal) / (tol * tol) * dR;
+            worst = std::max(worst, std::fabs(q.p - expect));
+            scale = std::max(scale, std::fabs(expect));
+        }
+        check(prof.size() == 50, "needle: profile skips the host material (2 x 25 points)");
+        check(scale > 0.0 && worst < 1e-4 * scale, "needle: P(z) matches first-order closed form");
+    }
+
+    // ── (2) 最適と分かっている設計には層を足さない ──────────────────────
+    // 四分の一波長の (HL)^4 H は、その波長の反射率についてどの薄い H/L の
+    // 挿入でも良くならない (P >= 0)
+    {
+        std::vector<NeedleLayer> q;
+        for (int i = 0; i < 9; ++i)
+            q.push_back(i % 2 ? NeedleLayer{ 0, 550.0 / (4 * nL) }
+                              : NeedleLayer{ 1, 550.0 / (4 * nH) });
+        const NeedleProblem p = prob(550, 550, 1.0, 0.01, 1, 2);
+        const NeedleResult r = needleOptimize(p, q);
+        check(r.valid && r.stop == NeedleStop::Optimal && r.insertions == 0,
+              "needle: quarter-wave mirror is optimal, nothing inserted");
+        check(r.stack.size() == 9 && r.meritEnd <= r.meritStart,
+              "needle: quarter-wave mirror keeps its 9 layers");
+
+        // 表面に害しかない 0.5 nm の L 層を足すと、下限 (5 nm) まで太らせずに捨てる
+        q.insert(q.begin(), NeedleLayer{ 0, 0.5 });
+        const NeedleResult t = needleOptimize(p, q);
+        check(t.valid && t.stack.size() == 9 && t.meritEnd <= t.meritStart,
+              "needle: useless sub-minimum layer is removed, not thickened");
+    }
+
+    // ── (3) 広帯域 AR: 2 層では届かない目標へ層を足して届く ───────────────
+    {
+        const NeedleProblem p = prob(400, 700, 0.0, 0.005, 31, 2);
+        const std::vector<NeedleLayer> s0 = { { 0, 550.0 / (4 * nL) }, { 1, 550.0 / (2 * nH) } };
+        const NeedleResult r = needleOptimize(p, s0);
+        check(r.valid && r.insertions >= 1 && r.stack.size() > s0.size(),
+              "needle: broadband AR gains layers");
+        check(r.meritRefined > 1.0 && r.meritEnd < 1.0,
+              "needle: AR out of tolerance by thickness alone, within it after insertion");
+        bool mono = true, ok = true;
+        for (size_t i = 1; i < r.history.size(); ++i)
+            mono = mono && r.history[i] <= 0.99 * r.history[i - 1];
+        for (size_t i = 0; i < r.stack.size(); ++i) {
+            ok = ok && r.stack[i].d_nm >= 5.0;
+            if (i) ok = ok && r.stack[i].mat != r.stack[i - 1].mat;
+        }
+        check(mono && int(r.history.size()) == r.insertions + 1,
+              "needle: every accepted insertion gains at least 1%");
+        check(ok, "needle: no layer below 5 nm, no equal neighbours");
+
+        // 報告する Merit は別経路 (optics::merit) の値と一致する
+        TargetBand t;
+        t.lam0_nm = 400; t.lam1_nm = 700; t.goal = 0.0; t.tol = 0.005; t.samples = 31;
+        const double n[2] = { nL, nH };
+        const MeritResult m = merit([&](double, StackSample &o) {
+            o.n0 = 1.0; o.nsub = ns; o.layers.clear();
+            for (const NeedleLayer &l : r.stack) o.layers.push_back({ n[l.mat], 0.0, l.d_nm });
+            return true;
+        }, { t }, 0.0);
+        check(m.valid && std::fabs(m.merit - r.meritEnd) < 1e-12 * std::max(1.0, m.merit),
+              "needle: reported merit equals optics::merit");
+
+        const NeedleResult r2 = needleOptimize(p, s0);
+        bool same = r2.stack.size() == r.stack.size();
+        for (size_t i = 0; same && i < r.stack.size(); ++i)
+            same = r2.stack[i].mat == r.stack[i].mat && r2.stack[i].d_nm == r.stack[i].d_nm;
+        check(same, "needle: deterministic");
+
+        NeedleOptions lim;
+        lim.maxLayers = 2;
+        const NeedleResult r3 = needleOptimize(p, s0, lim);
+        check(r3.valid && r3.stack.size() <= 2 && r3.stop == NeedleStop::LayerLimit,
+              "needle: layer limit respected and reported");
+    }
+
+    // ── (4) 不正入力 ───────────────────────────────────────────────────
+    {
+        const NeedleProblem p = prob(400, 700, 0.0, 0.005, 5, 2);
+        check(!needleOptimize(p, {}).valid, "needle: empty stack rejected");
+        check(!needleOptimize(p, { { 7, 100.0 } }).valid, "needle: unknown material rejected");
+        check(!buildNeedleProblem([](double, NeedlePalette &) { return false; },
+                                  { TargetBand() }, 0.0).valid,
+              "needle: no computable wavelength rejected");
+    }
 }
 
 static void testThinFilmStack()
@@ -28769,6 +28890,7 @@ int main(int argc, char *argv[])
     testOpticsMaterials();
     testThinFilmStack();
     testThinFilmField();
+    testNeedleDesign();
     testFilmNotation();
     testOpticalModeSettings();
     testBellhop();

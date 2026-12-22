@@ -189,8 +189,7 @@ SensitivityResult thicknessSensitivity(const StackAtLambda &stack,
 //   3. 収束判定は無い (世代数だけ回す)。`converged` は常に false で、
 //      「収束した」とは言わない。
 //
-// needle / tunneling といった層数を変える手法は実装していない
-// (層の挿入は材料選択と一体で、別の設計判断が要る)。
+// 層数を変えるニードル法は optics/NeedleDesign にある。tunneling は未実装。
 enum class OptimizeMethod {
     Simplex = 0,   // Nelder-Mead (決定的・局所)
     Genetic = 1    // 実数値 GA (core/Optimizer。seed で決定的・大域)

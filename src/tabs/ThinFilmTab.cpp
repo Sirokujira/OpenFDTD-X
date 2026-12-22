@@ -5,6 +5,7 @@
 #include "../core/Project.h"
 #include "../optics/FilmNotation.h"
 #include "../optics/MaterialDispersion.h"
+#include "../optics/NeedleDesign.h"
 #include "../optics/ThinFilmStack.h"
 #include "../widgets/MiniPlot.h"
 #include "../widgets/FieldHeatmap.h"
@@ -30,11 +31,14 @@
 #include <QStringList>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QThread>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <map>
 #include <cmath>
+#include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -294,7 +298,8 @@ const bool s_i18n = [] {
               "シンプレックス法 (Nelder-Mead 1965) で、改善したときだけ層構成に"
               "書き戻す。手法は単純降下法 (Nelder-Mead 1965) と遺伝的アルゴリズム "
               "(実数値 GA。初期値を集団に入れエリート保存するので、今より悪い結果は "
-              "返らない) の 2 つ。層数・材料を変える needle / tunneling は未実装。",
+              "返らない)、層を差し込んで層数を変えるニードル法 (Tikhonravov 他 1996) の "
+              "3 つ。tunneling と、今の層構成に無い材料の探索は未実装。",
               "▸ The merit value is computed from the target table and the present "
               "stack (F = √(Σw((Q−goal)/tol)²/Σw), Furman & Tikhonravov 1992); "
               "F ≤ 1 means \"within tolerance on average\". \"Run optimisation\" "
@@ -302,8 +307,9 @@ const bool s_i18n = [] {
               "genetic algorithm (which keeps the present design in the "
               "population and preserves the elite, so it never returns something "
               "worse), both moving the layer thicknesses only and writing the "
-              "result back only when it improves. The needle / tunneling methods, "
-              "which change the layer count or the materials, are not implemented.");
+              "result back only when it improves, plus the needle method "
+              "(Tikhonravov et al. 1996), which inserts layers. Tunneling and a "
+              "search over materials that are not in the stack are not implemented.");
     I18n::reg("tfc_q_r", "R", "R");
     I18n::reg("tfc_q_t", "T", "T");
     I18n::reg("tfc_pol_avg", "無偏光", "unpolarized");
@@ -447,7 +453,12 @@ const bool s_i18n = [] {
               "初期集団の 1 個体目が今の膜厚で、最良個体を必ず残すので "
               "「今より悪い結果は返りません」。乱数は種から決まるので "
               "同じ設計・同じ種なら同じ結果です。大域探索のあとに単純降下法を "
-              "かけると細かく詰められます。",
+              "かけると細かく詰められます。"
+              "ニードル法は「ここに薄い層を差し込んだら良くなるか」を全層の"
+              "深さ方向に調べ、良くなる場所へ層を入れて膜厚を追い込む、を"
+              "繰り返します。使う材料は今の層構成にあるものだけなので、"
+              "2 種類以上の材料が要ります。1〜2 枚の薄い膜からでは入れる場所が"
+              "見つからないことがあり、そのときは厚めの層から始めてください。",
               "Simplex descent (Nelder-Mead) walks down the valley nearest the "
               "starting point: it is fast and uses no random numbers, so it "
               "gives the same answer every time. The genetic algorithm "
@@ -456,7 +467,54 @@ const bool s_i18n = [] {
               "always survives, so it never returns something worse than what "
               "you have. Its random numbers come from a seed, so the same "
               "design and seed reproduce the same result. Running simplex "
-              "descent after the global search refines it further.");
+              "descent after the global search refines it further. "
+              "The needle method checks, through the depth of every layer, "
+              "whether inserting a thin layer there would help, inserts one "
+              "where it does, refines the thicknesses, and repeats. It uses "
+              "only the materials already in the stack, so at least two are "
+              "needed. Starting from one or two thin films it may find no "
+              "place to insert; start from thicker layers in that case.");
+    I18n::reg("tfc_ndl_running", "ニードル法で設計中…", "Running the needle method…");
+    I18n::reg("tfc_ndl_mats",
+              "ニードル法には 2 種類以上の材料が要ります。差し込む材料は今の"
+              "層構成から選ぶので、使いたい材料の層を 1 枚足してください。",
+              "The needle method needs at least two materials. It picks the "
+              "material to insert from the present stack, so add one layer of "
+              "the material you want to use.");
+    I18n::reg("tfc_ndl_disabled",
+              "無効にした層があります。層を差し込むと並びが変わり、無効の層を"
+              "戻す位置が決まらなくなるので、有効にするか削除してください。",
+              "Some layers are disabled. Inserting layers changes the order, so "
+              "there would be no defined place to put them back: enable or "
+              "delete them first.");
+    I18n::reg("tfc_ndl_stale",
+              "計算中に設計が変わったので、ニードル法の結果は捨てました。",
+              "The design changed during the run, so the needle result was "
+              "discarded.");
+    I18n::reg("tfc_ndl_internal", "ニードル法が内部エラーで止まりました: %1",
+              "The needle method stopped with an internal error: %1");
+    I18n::reg("tfc_ndl_apply",
+              "Merit %1 → %2\n層数 %3 → %4 (挿入 %5 回)\n"
+              "膜厚だけの追い込みでは %6 まで。\n終了の理由: %7\n\n"
+              "層構成を置き換えますか?",
+              "Merit %1 → %2\nLayers %3 → %4 (%5 insertions)\n"
+              "Thickness refinement alone reached %6.\nStopped because: %7\n\n"
+              "Replace the stack?");
+    I18n::reg("tfc_ndl_none",
+              "Merit = %1 から改善しませんでした。層構成は変更していません。\n"
+              "終了の理由: %2",
+              "No improvement over merit = %1, so the stack was left "
+              "unchanged.\nStopped because: %2");
+    I18n::reg("tfc_ndl_s_opt",
+              "薄い層を入れて良くなる場所がもう無い",
+              "no place is left where a thin layer would help");
+    I18n::reg("tfc_ndl_s_gain",
+              "入れても Merit の改善が 1 % に届かない",
+              "a further insertion gains less than 1 % of the merit");
+    I18n::reg("tfc_ndl_s_layers", "層数の上限 (%1 層) に達した",
+              "the layer limit (%1) was reached");
+    I18n::reg("tfc_ndl_s_ins", "挿入回数の上限 (%1 回) に達した",
+              "the insertion limit (%1) was reached");
     // GA は収束判定を持たないので「収束」とは言わない
     I18n::reg("tfc_opt_done_ga", "Merit %1 → %2 (%3 世代, 種 %4)",
               "Merit %1 -> %2 (%3 generations, seed %4)");
@@ -1285,23 +1343,28 @@ QWidget *ThinFilmTab::buildDesignPage()
     m_method = segRow(mRow, { I18n::tr("tfc_m_simplex"), I18n::tr("tfc_m_needle"),
                               I18n::tr("tfc_m_tunnel"),  I18n::tr("tfc_m_ga") },
                       0, s);                     // 既定 "simplex" (決定的)
-    // 動かせるのは膜厚だけ。シンプレックス (局所) と GA (大域) の 2 つを
-    // 実装してある。needle / tunneling は**層数を変える**手法で、層の挿入は
-    // 材料選択と一体の設計判断になるため未実装のまま。
-    for (QAbstractButton *b : m_method->buttons()) {
-        const int id = m_method->id(b);
-        if (id == 1 || id == 2)
+    // シンプレックス (局所)・GA (大域) は膜厚だけ、ニードル法は層数も動かす。
+    // tunneling (ニードル法の谷から別の谷へ移る手法) は未実装。
+    for (QAbstractButton *b : m_method->buttons())
+        if (m_method->id(b) == 2)
             tabhelp::markNotImplemented(b, I18n::tr(tabhelp::notimpl::kEngine));
-    }
     s->form()->addRow(I18n::tr("tfc_method"), mRow);
     s->vbox()->addWidget(noteLabel(I18n::tr("tfc_method_hint"), s));
 
     auto *vRow = new QHBoxLayout();
     m_varThickness = makeCheck(I18n::tr("tfc_v_thick"), true,  s);
-    m_varCount     = makeCheck(I18n::tr("tfc_v_count"), true,  s);
+    m_varCount     = makeCheck(I18n::tr("tfc_v_count"), false, s);
     m_varMaterial  = makeCheck(I18n::tr("tfc_v_mat"),   false, s);
-    // 動かせるのは膜厚だけ (層数・材料の探索は未実装)
-    tabhelp::markNotImplemented(m_varCount, I18n::tr(tabhelp::notimpl::kEngine));
+    // 層数を動かすのはニードル法だけなので、チェックと手法を連動させる
+    // (「層数」に印があるのに動かない組み合わせを作らない)
+    connect(m_varCount, &QCheckBox::toggled, this, [this](bool on) {
+        if (on == (m_method->checkedId() == 1)) return;
+        if (QAbstractButton *b = m_method->button(on ? 1 : 0)) b->setChecked(true);
+    });
+    connect(m_method, &QButtonGroup::idToggled, this, [this](int id, bool on) {
+        if (id == 1) m_varCount->setChecked(on);
+    });
+    // 材料の探索は未実装
     tabhelp::markNotImplemented(m_varMaterial, I18n::tr(tabhelp::notimpl::kEngine));
     for (QCheckBox *c : { m_varThickness, m_varCount, m_varMaterial })
         vRow->addWidget(c);
@@ -1326,6 +1389,7 @@ QWidget *ThinFilmTab::buildDesignPage()
     auto *runBtn = new QPushButton(I18n::tr("tfc_run_opt"), s);
     runBtn->setDefault(true);                    // q-btn primary
     runBtn->setToolTip(I18n::tr("tfc_run_opt_tip"));
+    m_optButton = runBtn;
     connect(runBtn, &QPushButton::clicked, this, &ThinFilmTab::runOptimization);
     runRow->addWidget(runBtn);
     m_meritLabel = hintLabel(QString(), s);
@@ -2092,6 +2156,8 @@ void ThinFilmTab::runOptimization()
         return;
     }
 
+    if (m_method && m_method->checkedId() == 1) { runNeedle(); return; }
+
     optics::OptimizeOptions o;      // 既定 (600 反復・膜厚 1〜5000 nm)
     const bool useGa = (m_method && m_method->checkedId() == 3);
     if (useGa) o.method = optics::OptimizeMethod::Genetic;
@@ -2136,6 +2202,146 @@ void ThinFilmTab::runOptimization()
                     .arg(res.iterations)
                     .arg(I18n::tr(res.converged ? "tfc_opt_conv"
                                                 : "tfc_opt_maxiter")));
+}
+
+// ── ニードル法 (層の挿入) ────────────────────────────────────────────────────
+QString ThinFilmTab::needleInputKey() const
+{
+    QStringList k;
+    auto num = [](double v) { return QString::number(v, 'g', 17); };
+    k << QString::number(m_incident->currentIndex())
+      << QString::number(m_substrate->currentIndex())
+      << num(lambda0()) << num(aoiDeg())
+      << QString::number(int(m_useDispersion->isChecked()))
+      << QString::number(int(m_useAbsorption->isChecked()));
+    for (const StackLayer &L : m_stack)
+        k << L.mat << num(L.k) << num(L.d_nm) << QString::number(int(L.enabled));
+    for (const optics::TargetBand &t : targetBands())
+        k << num(t.lam0_nm) << num(t.lam1_nm) << QString::number(int(t.q))
+          << QString::number(int(t.pol)) << num(t.goal) << num(t.tol)
+          << num(t.weight) << QString::number(t.samples);
+    return k.join(QLatin1Char('|'));
+}
+
+void ThinFilmTab::runNeedle()
+{
+    if (m_needleBusy) return;
+    const QString title = I18n::tr("tfc_opt_title");
+    // 材料の一覧 (材料と k の組) は今の層構成から作る
+    QVector<StackLayer> mats;
+    std::vector<optics::NeedleLayer> start;
+    for (const StackLayer &L : m_stack) {
+        if (!L.enabled) {
+            QMessageBox::information(this, title, I18n::tr("tfc_ndl_disabled"));
+            return;
+        }
+        int m = 0;
+        while (m < mats.size() && !(mats[m].mat == L.mat && mats[m].k == L.k)) ++m;
+        if (m == mats.size()) mats.push_back(L);
+        optics::NeedleLayer nl;
+        nl.mat = m;
+        nl.d_nm = L.d_nm;
+        start.push_back(nl);
+    }
+    if (mats.size() < 2) {
+        QMessageBox::information(this, title, I18n::tr("tfc_ndl_mats"));
+        return;
+    }
+
+    // 材料データはここ (GUI スレッド) で全評価点ぶん読み切り、ワーカーへは
+    // 数値だけを値で渡す
+    const QString incId = QString::fromUtf8(kIncidentIds[qBound(0, m_incident->currentIndex(), 1)]);
+    const QString subId = QString::fromUtf8(kSubstrateIds[qBound(0, m_substrate->currentIndex(), 4)]);
+    const bool dispersion = m_useDispersion->isChecked();
+    const bool absorb = m_useAbsorption->isChecked();
+    const double lam0 = lambda0();
+    const optics::NeedleProblem prob = optics::buildNeedleProblem(
+        [&](double lam_nm, optics::NeedlePalette &out) {
+            const double lref = dispersion ? lam_nm : lam0;
+            if (!indexOf(incId, lref, out.n0) || !indexOf(subId, lref, out.nsub))
+                return false;
+            out.ksub = 0.0;
+            out.mats.clear();
+            for (const StackLayer &m : mats) {
+                optics::FilmLayer f;
+                if (!indexOf(m.mat, lref, f.n)) return false;
+                f.k = absorb ? m.k : 0.0;
+                out.mats.push_back(f);
+            }
+            return true;
+        },
+        targetBands(), aoiDeg());
+    if (!prob.valid) {
+        QMessageBox::warning(this, title, I18n::tr("tfc_opt_fail"));
+        return;
+    }
+
+    const optics::NeedleOptions opt;
+    const QString key = needleInputKey();
+    auto out = std::make_shared<optics::NeedleResult>();
+    auto fault = std::make_shared<std::string>();
+    m_needleBusy = true;
+    m_optButton->setEnabled(false);
+    const QString label = m_optButton->text();
+    m_optButton->setText(I18n::tr("tfc_ndl_running"));
+    // 例外をスレッド外へ漏らさない (QThread 内で投げると std::terminate)
+    QThread *th = QThread::create([prob, start, opt, out, fault] {
+        try {
+            *out = optics::needleOptimize(prob, start, opt);
+        } catch (const std::exception &e) {
+            *fault = e.what();
+        } catch (...) {
+            *fault = "unknown exception";
+        }
+    });
+    connect(th, &QThread::finished, th, &QObject::deleteLater);
+    connect(th, &QThread::finished, this,
+            [this, title, label, key, mats, opt, start, out, fault] {
+        m_needleBusy = false;
+        m_optButton->setEnabled(true);
+        m_optButton->setText(label);
+        const optics::NeedleResult &r = *out;
+        QString why;
+        switch (r.stop) {
+        case optics::NeedleStop::Optimal: why = I18n::tr("tfc_ndl_s_opt"); break;
+        case optics::NeedleStop::NoGain:  why = I18n::tr("tfc_ndl_s_gain"); break;
+        case optics::NeedleStop::LayerLimit:
+            why = I18n::tr("tfc_ndl_s_layers").arg(opt.maxLayers); break;
+        case optics::NeedleStop::InsertionLimit:
+            why = I18n::tr("tfc_ndl_s_ins").arg(opt.maxInsertions); break;
+        }
+        if (!fault->empty()) {
+            QMessageBox::warning(this, title, I18n::tr("tfc_ndl_internal")
+                                     .arg(QString::fromStdString(*fault)));
+        } else if (key != needleInputKey()) {
+            // 実行中に設計が変わった — 古い設計への結果で上書きしない
+            QMessageBox::information(this, title, I18n::tr("tfc_ndl_stale"));
+        } else if (!r.valid) {
+            QMessageBox::warning(this, title, I18n::tr("tfc_opt_fail"));
+        } else if (!(r.meritEnd < r.meritStart)) {
+            QMessageBox::information(this, title, I18n::tr("tfc_ndl_none")
+                .arg(QString::number(r.meritStart, 'g', 4), why));
+        } else if (QMessageBox::question(this, title, I18n::tr("tfc_ndl_apply")
+                       .arg(QString::number(r.meritStart, 'g', 4),
+                            QString::number(r.meritEnd, 'g', 4),
+                            QString::number(start.size()),
+                            QString::number(r.stack.size()),
+                            QString::number(r.insertions),
+                            QString::number(r.meritRefined, 'g', 4), why))
+                   == QMessageBox::Yes) {
+            // 層数が変わるので、膜厚だけの最適化と違って確認してから置き換える
+            m_stack.clear();
+            for (const optics::NeedleLayer &nl : r.stack) {
+                StackLayer L = mats[nl.mat];
+                L.d_nm = nl.d_nm;
+                m_stack.push_back(L);
+            }
+            rebuildLayerTable();
+            recompute();
+        }
+        emit needleFinished();
+    });
+    th->start();
 }
 
 // ── 成膜レシピの書き出し ────────────────────────────────────────────────────

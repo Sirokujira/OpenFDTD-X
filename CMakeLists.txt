@@ -166,6 +166,9 @@ set(CORE_SOURCES
     # selftest から解析解 (フレネル / 単層無反射 / 四分の一波長積層) と照合する
     src/optics/ThinFilmStack.cpp
     src/optics/ThinFilmStack.h
+    # ニードル法 (層の挿入による薄膜設計) — ThinFilmTab の最適化設計
+    src/optics/NeedleDesign.cpp
+    src/optics/NeedleDesign.h
 
     # 多層膜の周期記法 (Macleod 記法 `(H L)^12 H`) のパーサ — Qt 非依存
     src/optics/FilmNotation.cpp

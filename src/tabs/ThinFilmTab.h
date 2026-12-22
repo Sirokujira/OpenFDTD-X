@@ -46,11 +46,18 @@ private slots:
     void refreshFieldProfile(const optics::StackAtLambda &fn, double lam0, double aoi);
     void runMonteCarlo();               // 製造誤差モンテカルロ (ボタン)
     void expandPeriodic();              // 周期記法 → 層構成 (展開ボタン)
-    void runOptimization();             // 膜厚最適化 (シンプレックス法)
+    void runOptimization();             // 膜厚最適化 (シンプレックス法 / GA / ニードル法)
     void exportRecipe();                // 成膜レシピをテキストで書き出す
     void showSensitivity();             // 層ごとの膜厚感度を一覧表示
 
+signals:
+    // ニードル法の非同期の計算が終わり、結果の反映 (または破棄) も済んだ
+    void needleFinished();
+
 private:
+    void runNeedle();                   // ニードル法 (層の挿入) を別スレッドで回す
+    // ニードル法が読む入力をすべて並べた文字列。実行中に変わったかの判定に使う
+    QString needleInputKey() const;
     // 編集対象の層 1 枚 (表と 1:1)
     struct StackLayer {
         QString mat;                    // MaterialDispersion の材料 id
@@ -139,6 +146,8 @@ private:
     QCheckBox    *m_varMaterial;
     QTableWidget *m_targetTable;
     QLabel       *m_meritLabel;
+    QPushButton  *m_optButton = nullptr;
+    bool          m_needleBusy = false;
 
     // 製造・誤差
     QButtonGroup *m_deposition;
