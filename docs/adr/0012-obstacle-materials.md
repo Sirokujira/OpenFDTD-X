@@ -52,9 +52,13 @@ GUI 側の設定 UI (AcousticSolverTab の「障害物の材質」表 →
    後方互換。JSON の並び順に依らない)。FDTD は従来どおり `acoustic.ga` を
    読まない。GUI は `acoustic` 直下だけを書く。
 4. **番号の追随**: 材質は geometry を番号で指すので、GUI で geometry 行を
-   挿入・削除したら番号を追随させる (`AcousticOpts::geometryInserted` /
-   `geometryRemoved` — 削除した障害物の材質は捨てる)。番号がずれたまま
+   挿入・削除したら番号を追随させる (`Project::geometryInserted` /
+   `geometryRemoved` — 削除した障害物の材質は捨てる)。GUI が編集しない
+   `acoustic.ga.obstacles` (未知キーとして保持) の番号も同じく追随させる。番号がずれたまま
    保存すると、材質が別の障害物へ**静かに移る**ため。
+   表の反映 (`AcousticOpts::setObstacleRow`) は、表示の刻みより動いたバンド
+   だけを書き換え、手書きの `"enabled": false` の行は消さずに残す (オンにした
+   ときだけ `enabled` を外して有効にする)。
 5. **metadata.json は追加キーのみ**: FDTD は `geometry_voxels` の各要素に
    `boundary_alpha` / `boundary_zeta` / `impedance_faces` (空気との界面数)。
    幾何音響は既存の `obstacle_materials`。ファイル契約 (ADR-0007) は不変。

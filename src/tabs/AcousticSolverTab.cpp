@@ -219,12 +219,12 @@ const bool s_i18n = [] {
         "オフ (既定) はソルバーが feed #1 のみ使用。オンで .ofdx に "
         "acoustic.multi_source を書き、FDTD / 幾何音響の両ソルバーが全 feed を"
         "強度 1・t = 0 で同時発火した重ね合わせを rir.wav に出す (ADR-0010)。"
-        "feed ごとのゲイン・遅延は下の表で指定できる。指向性は未対応。",
+        "feed ごとのゲイン・遅延・指向性は下の表で指定できる。",
         "Off (default): the solvers use feed #1 only. On: writes "
         "acoustic.multi_source to the .ofdx and both solvers (FDTD and "
         "geometric) emit the superposition of all feeds fired simultaneously "
-        "at unit strength (ADR-0010). Per-feed gain and delay are set in the "
-        "table below; directivity is not supported.");
+        "at unit strength (ADR-0010). Per-feed gain, delay and directivity "
+        "are set in the table below.");
     I18n::reg("acs_angledep",
         "角度依存吸音: 吸音率をランダム入射として扱う (angle_dependent_absorption)",
         "Angle-dependent absorption: treat alpha as random-incidence "
@@ -257,7 +257,7 @@ const bool s_i18n = [] {
         "(従来動作)。オンで .ofdx に acoustic.frequency_dependent_impedance を"
         "書き、FDTD が境界を抵抗 + 質量 (高域ほど α が小さい) または抵抗 + 剛性"
         "(高域ほど α が大きい) の受動素子にして、帯域内の最低・最高バンドの中心で"
-        "|R| = √(1−α) に合わせる (中間バンドは近似)。1 オクターブで α が急に"
+        "|R| = √(1−α) に合わせる (中間バンドは近似)。1 オクターブ半で α が急に"
         "変わる表 (例: 0.3 → 0.9) や角度依存吸音との併用は solver.log に warning を"
         "出して従来の境界に戻る。帯域内が 1 バンドだけの粗い格子 (dx > 0.19 m) では"
         "効かない。幾何音響はもともとバンド別なので影響しない (ADR-0015)。",
@@ -1128,37 +1128,26 @@ void AcousticSolverTab::apply()
         m_p->acoustic().feedDrives = fd;
     }
     // 障害物の材質 (ADR-0012)。表の各行 (= geometry) について、オンなら
-    // 最初の行の alpha を更新 (無ければ追加)、オフならその geometry の行を
-    // 消す。表に出ていない番号の行 (geometry 数を超える手書きの行) と、
+    // 有効な行の alpha を更新 (無ければ追加)、オフならその geometry の有効な
+    // 行を消す (AcousticOpts::setObstacleRow)。表に出ていない番号の行 (geometry 数を超える手書きの行) と、
     // 各行の他のキー (name / scattering 等) は触らずに残す。
     {
-        QVector<AcousticOpts::ObstacleMaterial> om =
-            m_p->acoustic().obstacleMaterials;
         const int rows = m_obsTable->rowCount();
         for (int r = 0; r < rows; ++r) {
             auto *on = qobject_cast<QCheckBox *>(m_obsTable->cellWidget(r, 2));
-            if (!on) continue;
-            const int geo = r + 1;
-            int first = -1;
-            for (int i = 0; i < om.size(); ++i)
-                if (om[i].geometry == geo) { first = i; break; }
-            if (!on->isChecked()) {
-                for (int i = om.size() - 1; i >= 0; --i)
-                    if (om[i].geometry == geo) om.removeAt(i);
-                continue;
+            double alpha[6];
+            int dec = 2;
+            bool ok = on != nullptr;
+            for (int b = 0; b < 6; ++b) {
+                auto *sp = qobject_cast<QDoubleSpinBox *>(
+                    m_obsTable->cellWidget(r, 3 + b));
+                if (!sp) { ok = false; break; }
+                alpha[b] = sp->value();
+                dec = sp->decimals();
             }
-            if (first < 0) {
-                AcousticOpts::ObstacleMaterial m;
-                m.geometry = geo;
-                om.push_back(m);
-                first = om.size() - 1;
-            }
-            for (int b = 0; b < 6; ++b)
-                if (auto *sp = qobject_cast<QDoubleSpinBox *>(
-                        m_obsTable->cellWidget(r, 3 + b)))
-                    om[first].alpha[b] = sp->value();
+            if (ok) m_p->acoustic().setObstacleRow(r + 1, on->isChecked(),
+                                                   alpha, dec);
         }
-        m_p->acoustic().obstacleMaterials = om;
     }
     // 幾何音響ソルバーの設定 (ADR-0013)。利用者が動かした項目だけを反映する
     // (表示の丸め以上に値が変わったときだけ — refresh が表示した値を書き
@@ -1224,15 +1213,12 @@ void AcousticSolverTab::apply()
 void AcousticSolverTab::refreshObsTable()
 {
     const QVector<Geometry> &gs = m_p->geometries();
-    const QVector<AcousticOpts::ObstacleMaterial> &om =
-        m_p->acoustic().obstacleMaterials;
     const int rows = gs.size();
 
     if (m_obsTable->rowCount() != rows) m_obsTable->setRowCount(rows);
     for (int r = 0; r < rows; ++r) {
-        const AcousticOpts::ObstacleMaterial *mat = nullptr;
-        for (const AcousticOpts::ObstacleMaterial &m : om)
-            if (m.geometry == r + 1) { mat = &m; break; }   // 最初の行が有効 (ソルバーと同じ)
+        const AcousticOpts::ObstacleMaterial *mat =
+            m_p->acoustic().obstacleRow(r + 1);
 
         auto *no = new QTableWidgetItem(QString::number(r + 1));
         no->setFlags(no->flags() & ~Qt::ItemIsEditable);

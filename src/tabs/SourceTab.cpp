@@ -288,6 +288,8 @@ SourceTab::SourceTab(Project *project, QWidget *parent)
         const int r = m_feeds->currentRow();
         if (r >= 0 && r < m_p->feeds().size()) {
             m_p->feeds().removeAt(r);
+            // ゲイン・遅延・指向性 (.ofdx acoustic.feeds) は並び順で対応する
+            m_p->acoustic().feedRemoved(r);
             refresh();
             m_p->touch();
         }

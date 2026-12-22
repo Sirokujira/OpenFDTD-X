@@ -4244,6 +4244,80 @@ static void testAudioEditEngine()
                       "obs-ofdx: inserting a geometry shifts the later indices up");
             }
 
+            {   // 材質表の反映 : 触っていない値・無効な行を壊さない
+                ofd::AcousticOpts a;
+                ofd::AcousticOpts::ObstacleMaterial m;
+                m.geometry = 1;
+                for (double &v : m.alpha) v = 0.125;
+                a.obstacleMaterials = { m };
+                double shown[6] = {0.13, 0.13, 0.13, 0.13, 0.13, 0.13};
+                a.setObstacleRow(1, true, shown, 2);
+                check(a.obstacleMaterials[0].alpha[0] == 0.125
+                      && a.obstacleMaterials[0].alpha[5] == 0.125,
+                      "obs-ofdx: display rounding does not overwrite a finer value");
+                shown[2] = 0.40;
+                a.setObstacleRow(1, true, shown, 2);
+                check(a.obstacleMaterials[0].alpha[2] == 0.40
+                      && a.obstacleMaterials[0].alpha[1] == 0.125,
+                      "obs-ofdx: only the edited band changes");
+                a.setObstacleRow(1, false, shown, 2);
+                check(a.obstacleMaterials.isEmpty(),
+                      "obs-ofdx: switching a material off removes its row");
+
+                m.extra["enabled"] = false;
+                a.obstacleMaterials = { m };
+                a.setObstacleRow(1, false, shown, 2);
+                check(a.obstacleMaterials.size() == 1
+                      && a.obstacleMaterials[0].alpha[0] == 0.125,
+                      "obs-ofdx: a hand-written disabled row survives other edits");
+                a.setObstacleRow(1, true, shown, 2);
+                check(a.obstacleMaterials.size() == 1
+                      && !a.obstacleMaterials[0].extra.contains("enabled"),
+                      "obs-ofdx: switching a disabled row on enables it");
+            }
+
+            {   // 未知キーとして保持する acoustic.ga.obstacles の番号も追随する
+                ofd::Project gp;
+                gp.ofdxExtra() = QJsonObject{ {"acoustic", QJsonObject{
+                    {"ga", QJsonObject{ {"obstacles", QJsonArray{
+                        QJsonObject{ {"geometry", 1}, {"scattering", 0.3} },
+                        QJsonObject{ {"geometry", 3}, {"scattering", 0.5} } }} }} }} };
+                auto rows = [&gp] {
+                    return gp.ofdxExtra()["acoustic"].toObject()["ga"]
+                        .toObject()["obstacles"].toArray();
+                };
+                gp.geometryRemoved(1);
+                check(rows().size() == 2
+                      && rows().at(0).toObject()["geometry"].toInt() == 1
+                      && rows().at(1).toObject()["geometry"].toInt() == 2
+                      && rows().at(1).toObject()["scattering"].toDouble() == 0.5,
+                      "obs-ofdx: ga.obstacles follow a deleted geometry");
+                gp.geometryRemoved(0);
+                check(rows().size() == 1
+                      && rows().at(0).toObject()["geometry"].toInt() == 1,
+                      "obs-ofdx: ga.obstacles drop the deleted geometry's row");
+                gp.geometryInserted(0);
+                check(rows().at(0).toObject()["geometry"].toInt() == 2,
+                      "obs-ofdx: ga.obstacles follow an inserted geometry");
+                gp.geometryRemoved(1);
+                check(gp.ofdxExtra().isEmpty(),
+                      "obs-ofdx: the last ga.obstacles row leaves no empty key");
+            }
+
+            {   // feed を消したらゲイン・遅延・指向性も同じ行が消える
+                ofd::AcousticOpts a;
+                ofd::AcousticOpts::FeedDrive f0, f1, f2;
+                f0.gain = 2.0; f1.gain = 3.0; f2.gain = 4.0;
+                a.feedDrives = { f0, f1, f2 };
+                a.feedRemoved(1);
+                check(a.feedDrives.size() == 2 && a.feedDrives[0].gain == 2.0
+                      && a.feedDrives[1].gain == 4.0,
+                      "feeds-ofdx: deleting a feed drops its own drive row");
+                a.feedRemoved(5);
+                check(a.feedDrives.size() == 2,
+                      "feeds-ofdx: deleting a feed without a drive row is harmless");
+            }
+
             rd7.acoustic().obstacleMaterials.clear();
             check(rd7.save(p7, &e7), "obs-ofdx: reverted saved");
             check(bytes7() == base7,

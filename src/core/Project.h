@@ -6,6 +6,7 @@
 // extension-domain settings, then hand both to Runner.
 #pragma once
 
+#include <cmath>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -562,6 +563,55 @@ struct AcousticOpts {
         }
         obstacleMaterials = kept;
     }
+    // 材質表の 1 行 (geometry = 1 起点の番号) をモデルへ反映する。
+    // alpha は表示の刻み (小数 decimals 桁) の半分より動いたバンドだけを
+    // 書き換える (手書きの細かい値を表示の丸めで潰さない)。オフのときは
+    // 有効な行を消すが、手書きの "enabled": false の行はもともと無効なので
+    // そのまま残す (別の項目を触っただけで消えないように)。オンにしたら
+    // "enabled": false を外す (残すとソルバーが剛体のまま扱う)。
+    void setObstacleRow(int geometry, bool on, const double alpha[6],
+                        int decimals) {
+        auto disabled = [](const ObstacleMaterial &m) {
+            return !m.extra.value("enabled").toBool(true);
+        };
+        if (!on) {
+            for (int i = obstacleMaterials.size() - 1; i >= 0; --i)
+                if (obstacleMaterials[i].geometry == geometry
+                    && !disabled(obstacleMaterials[i]))
+                    obstacleMaterials.removeAt(i);
+            return;
+        }
+        int first = -1;
+        for (int i = 0; i < obstacleMaterials.size(); ++i) {
+            if (obstacleMaterials[i].geometry != geometry) continue;
+            // 有効な行を優先し、無ければ無効な行を有効にする
+            if (first < 0 || (disabled(obstacleMaterials[first])
+                              && !disabled(obstacleMaterials[i])))
+                first = i;
+        }
+        if (first < 0) {
+            ObstacleMaterial m;
+            m.geometry = geometry;
+            obstacleMaterials.push_back(m);
+            first = obstacleMaterials.size() - 1;
+        }
+        ObstacleMaterial &m = obstacleMaterials[first];
+        if (disabled(m)) m.extra.remove("enabled");
+        const double half = 0.5 * std::pow(10.0, -decimals) * (1.0 + 1e-9);
+        for (int b = 0; b < 6; ++b)
+            if (std::abs(alpha[b] - m.alpha[b]) > half) m.alpha[b] = alpha[b];
+    }
+    // その geometry に効いている行 (有効な最初の行。無ければ無効な最初の行、
+    // それも無ければ nullptr)
+    const ObstacleMaterial *obstacleRow(int geometry) const {
+        const ObstacleMaterial *off = nullptr;
+        for (const ObstacleMaterial &m : obstacleMaterials) {
+            if (m.geometry != geometry) continue;
+            if (m.extra.value("enabled").toBool(true)) return &m;
+            if (!off) off = &m;
+        }
+        return off;
+    }
 
     // ── feed ごとのゲイン・遅延 (.ofdx "acoustic.feeds" — 追加キー。
     //    ADR-0010 Decision 7) ──
@@ -619,6 +669,13 @@ struct AcousticOpts {
         }
     };
     QVector<FeedDrive> feedDrives;
+
+    // feeds() の 0 起点 at の行を削除した。feedDrives は並び順で feed に
+    // 対応するので、同じ行を消さないとゲイン・遅延・指向性が次の feed へ
+    // 静かに移る。
+    void feedRemoved(int at) {
+        if (at >= 0 && at < feedDrives.size()) feedDrives.removeAt(at);
+    }
 
     // ── 入力信号 (WAV) の前処理 (.ofdx "acoustic.source_wav" — 追加キー。
     //    既定のままならキー自体を書かないので旧ファイルとバイト一致) ──
@@ -1167,6 +1224,13 @@ public:
     // OfdxIO::serialize が保存時にマージして書き戻す (ADR-0003 案B)。
     QJsonObject &ofdxExtra() { return m_ofdxExtra; }
     const QJsonObject &ofdxExtra() const { return m_ofdxExtra; }
+
+    // geometries() の 0 起点 at に行を挿入した / at の行を削除した。
+    // geometry を 1 起点の番号で指す材質 — acoustic.obstacles と、GUI が
+    // 編集せず未知キーとして保持している acoustic.ga.obstacles — の番号を
+    // 追随させる (ADR-0012 Decision 4)。
+    void geometryInserted(int at);
+    void geometryRemoved(int at);
 
     QString filePath() const { return m_filePath; }
     void    setFilePath(const QString &p) { m_filePath = p; }

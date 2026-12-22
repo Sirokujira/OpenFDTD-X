@@ -1073,7 +1073,7 @@ GeometryTab::GeometryTab(Project *project, QWidget *parent)
         if (r >= 0 && r < gs.size()) {
             gs.removeAt(r);
             // 消えた障害物の材質を捨て、後ろの番号を詰める (ADR-0012)
-            m_p->acoustic().geometryRemoved(r);
+            m_p->geometryRemoved(r);
             refresh();
             m_p->touch();
         }
@@ -1320,7 +1320,7 @@ void GeometryTab::insertUnitAfterCurrent(const Geometry &g)
     m_p->geometries().insert(at, g);
     // 障害物の材質 (acoustic.obstacles) は 1 起点の番号で geometry を指す —
     // 挿入で後ろの番号がずれるので追随させる (ADR-0012)
-    m_p->acoustic().geometryInserted(at);
+    m_p->geometryInserted(at);
     refresh();
     m_nav->setCurrent(at);
     m_table->selectRow(at);

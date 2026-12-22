@@ -237,6 +237,49 @@ double Project::courantDt() const
     return (s > 0) ? 1.0 / (c0 * std::sqrt(s)) : 0;
 }
 
+// acoustic.ga.obstacles (未知キーとして保持) の geometry 番号を付け替える。
+// remap が 0 を返した行は捨てる。
+static void remapGaObstacles(QJsonObject &extra, int (*remap)(int geo, int at),
+                             int at)
+{
+    QJsonObject ac = extra.value("acoustic").toObject();
+    QJsonObject ga = ac.value("ga").toObject();
+    if (!ga.value("obstacles").isArray()) return;
+    QJsonArray kept;
+    for (const QJsonValue &v : ga.value("obstacles").toArray()) {
+        QJsonObject o = v.toObject();
+        if (!v.isObject() || !o.value("geometry").isDouble()) {
+            kept.append(v);              // 読めない行はそのまま (ソルバーが拒否する)
+            continue;
+        }
+        const int geo = remap(o.value("geometry").toInt(), at);
+        if (geo == 0 && o.value("geometry").toInt() == at + 1) continue;
+        o["geometry"] = geo;
+        kept.append(o);
+    }
+    if (kept.isEmpty()) ga.remove("obstacles");
+    else                ga["obstacles"] = kept;
+    if (ga.isEmpty()) ac.remove("ga");
+    else              ac["ga"] = ga;
+    if (ac.isEmpty()) extra.remove("acoustic");
+    else              extra["acoustic"] = ac;
+}
+
+void Project::geometryInserted(int at)
+{
+    m_acoustic.geometryInserted(at);
+    remapGaObstacles(m_ofdxExtra,
+                     [](int g, int a) { return g >= a + 1 ? g + 1 : g; }, at);
+}
+
+void Project::geometryRemoved(int at)
+{
+    m_acoustic.geometryRemoved(at);
+    remapGaObstacles(m_ofdxExtra, [](int g, int a) {
+        return g == a + 1 ? 0 : g > a + 1 ? g - 1 : g;
+    }, at);
+}
+
 bool Project::load(const QString &path, QString *err)
 {
     clear();
