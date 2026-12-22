@@ -376,7 +376,7 @@ const bool s_i18n = [] {
         "障害物の稜線 (直方体・三角柱・角錐台) からの 1 次回折を Biot–Tolstoy–"
         "Medwin の厳密解 (剛な楔) で足す。影の側に回り込む音が出て、影の境界で"
         "音が途切れなくなる。稜線の前後に室の壁 (床など) で 1 回ずつ鏡面反射する"
-        "経路も含む。2 次以上の回折・障害物の面での反射を含む回折・曲面の縁は"
+        "経路も含む。障害物の面での反射を含む回折・曲面の縁は"
         "扱わない。"
         "オフ (既定) は従来どおり回折なし (キーも書かない)。FDTD は波動方程式を"
         "解くので回折はもともと含む。",
@@ -385,11 +385,27 @@ const bool s_i18n = [] {
         "frustums) with the Biot-Tolstoy-Medwin solution for rigid wedges, so "
         "sound reaches into the shadow and does not cut off at the shadow "
         "boundary. Paths with one specular reflection on a room wall (e.g. the "
-        "floor) before and/or after the edge are included. Higher-order "
-        "diffraction, diffraction combined with reflections on obstacle faces "
+        "floor) before and/or after the edge are included. Diffraction "
+        "combined with reflections on obstacle faces "
         "and the rims of curved obstacles are not included. Off "
         "(default): no diffraction, as before (no key written). The FDTD "
         "solver already includes diffraction, as it solves the wave equation.");
+    I18n::reg("acs_ga_diffr2", "2 次回折も計算する (衝立・箱の真裏)",
+              "Also second-order diffraction (directly behind screens and boxes)");
+    I18n::reg("acs_ga_diffr2_note",
+        "オンで .ofdx に acoustic.ga.diffraction_order = 2 を書き、同じ障害物の"
+        "面でつながる 2 本の稜線を続けて回る経路 (衝立・箱を越える / 回り込む) も"
+        "足す。1 次回折は衝立や箱の真裏には届かないので、そこに受音点があるときに"
+        "使う。計算時間は大きく増える (ホール規模で受音点 1 つあたり約 10 秒)。"
+        "別々の障害物の間の回折と 3 次以上は扱わない。稜線の回折がオンのときだけ"
+        "効く。",
+        "On: writes acoustic.ga.diffraction_order = 2 to the .ofdx and adds paths "
+        "that go round two edges joined by a face of the same obstacle (over or "
+        "around a screen or box). First-order diffraction does not reach directly "
+        "behind a screen or box, so use this when a receiver is there. It takes "
+        "much longer (about 10 s per receiver at hall scale). Diffraction between "
+        "different obstacles and third or higher order are not included. Only "
+        "effective while edge diffraction is on.");
     I18n::reg("acs_ga_temp", "温度 [°C]", "Temperature [°C]");
     I18n::reg("acs_ga_humid", "相対湿度 [%]", "Relative humidity [%]");
     I18n::reg("acs_ga_press", "気圧 [kPa]", "Pressure [kPa]");
@@ -744,6 +760,9 @@ AcousticSolverTab::AcousticSolverTab(Project *project, QWidget *parent)
         m_gaDiffr = new QCheckBox(I18n::tr("acs_ga_diffr"), m_extGroup);
         m_gaDiffr->setToolTip(I18n::tr("acs_ga_diffr_note"));
         gf->addRow(QString(), m_gaDiffr);
+        m_gaDiffr2 = new QCheckBox(I18n::tr("acs_ga_diffr2"), m_extGroup);
+        m_gaDiffr2->setToolTip(I18n::tr("acs_ga_diffr2_note"));
+        gf->addRow(QString(), m_gaDiffr2);
         auto dspin = [this](double lo, double hi, int dec, double step) {
             auto *sp = new QDoubleSpinBox(m_extGroup);
             sp->setRange(lo, hi);
@@ -776,7 +795,8 @@ AcousticSolverTab::AcousticSolverTab(Project *project, QWidget *parent)
                                     m_gaRadius, m_gaDur })
             connect(sp, &QDoubleSpinBox::valueChanged, this,
                     [this](double) { apply(); });
-        for (QCheckBox *cb : { m_gaAir, m_gaDiffr, m_gaRadiusAuto, m_gaDurAuto })
+        for (QCheckBox *cb : { m_gaAir, m_gaDiffr, m_gaDiffr2, m_gaRadiusAuto,
+                               m_gaDurAuto })
             connect(cb, &QCheckBox::toggled, this, [this](bool) { apply(); });
     }
 
@@ -1171,6 +1191,11 @@ void AcousticSolverTab::apply()
             g.diffraction = m_gaDiffr->isChecked();
             g.hasDiffraction = g.diffraction != d.diffraction;
         }
+        if (m_gaDiffr2->isChecked() != (g.diffractionOrder >= 2)) {
+            g.diffractionOrder = m_gaDiffr2->isChecked() ? 2 : 1;
+            g.hasDiffractionOrder = g.diffractionOrder != d.diffractionOrder;
+        }
+        m_gaDiffr2->setEnabled(g.diffraction);   // 稜線の回折オフでは効かない
         if (moved(m_gaTemp->value(), g.temperatureC, m_gaTemp->decimals())) {
             g.temperatureC = m_gaTemp->value();
             g.hasTemp = g.temperatureC != d.temperatureC;
@@ -1407,6 +1432,8 @@ void AcousticSolverTab::refresh()
                                                     : QString());
         m_gaAir->setChecked(g.airAbsorption);
         m_gaDiffr->setChecked(g.diffraction);
+        m_gaDiffr2->setChecked(g.diffractionOrder >= 2);
+        m_gaDiffr2->setEnabled(g.diffraction);
         m_gaTemp->setValue(g.temperatureC);
         m_gaHumid->setValue(g.humidityPct);
         m_gaPress->setValue(g.pressureKpa);

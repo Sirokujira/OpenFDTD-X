@@ -829,6 +829,7 @@ QByteArray OfdxIO::serialize(const Project &p)
             if (g.hasRadius) go["receiver_radius_m"] = g.receiverRadiusM;
             if (g.hasDuration) go["duration_s"] = g.durationS;
             if (g.hasDiffraction) go["diffraction"] = g.diffraction;
+            if (g.hasDiffractionOrder) go["diffraction_order"] = g.diffractionOrder;
             if (!go.isEmpty()) ac["ga"] = go;
         }
         // 障害物の材質 (ADR-0012) — 行が無ければキー自体を書かない
@@ -1626,6 +1627,11 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
             if (go.contains("diffraction")) {
                 g.hasDiffraction = true;
                 g.diffraction = go["diffraction"].toBool(g.diffraction);
+            }
+            if (go.contains("diffraction_order")) {
+                g.hasDiffractionOrder = true;
+                g.diffractionOrder =
+                    go["diffraction_order"].toInt(g.diffractionOrder);
             }
         }
         // 障害物の材質 (ADR-0012) — 追加キー。欠落時は空 (全障害物が剛体)。

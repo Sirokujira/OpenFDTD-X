@@ -4354,6 +4354,21 @@ static void testAudioEditEngine()
             check(df8.load(p8, &e8) && df8.acoustic().ga.hasDiffraction
                   && df8.acoustic().ga.diffraction,
                   "ga-ofdx: diffraction round-trips");
+            // 回折の次数 (acoustic.ga.diffraction_order) : 既定 1 では書かない
+            check(!ga8().contains("diffraction_order")
+                  && !df8.acoustic().ga.hasDiffractionOrder
+                  && df8.acoustic().ga.diffractionOrder == 1,
+                  "ga-ofdx: diffraction order defaults to 1 (no key)");
+            df8.acoustic().ga.hasDiffractionOrder = true;
+            df8.acoustic().ga.diffractionOrder = 2;
+            check(df8.save(p8, &e8)
+                  && ga8().value("diffraction_order").toInt() == 2,
+                  "ga-ofdx: diffraction order 2 is written under acoustic.ga");
+            ofd::Project do8;
+            check(do8.load(p8, &e8) && do8.acoustic().ga.hasDiffractionOrder
+                  && do8.acoustic().ga.diffractionOrder == 2
+                  && do8.acoustic().ga.diffraction,
+                  "ga-ofdx: diffraction order round-trips");
             df8.acoustic().ga = ofd::AcousticOpts::GaParams{};
             check(df8.save(p8, &e8) && bytes8() == base8,
                   "ga-ofdx: clearing diffraction restores byte-identical output");

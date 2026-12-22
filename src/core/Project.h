@@ -542,6 +542,9 @@ struct AcousticOpts {
         // 1 次エッジ回折 (acoustic.ga.diffraction — 障害物の稜線の BTM 回折。
         // 既定 false = 回折なし。OpenAcoustics の検証 (O))
         bool   hasDiffraction = false; bool   diffraction = false;
+        // 回折の次数 (acoustic.ga.diffraction_order — 1 = 稜線 1 本、2 = 同じ
+        // 障害物の面でつながる稜線 2 本も)。diffraction が true のときだけ効く
+        bool   hasDiffractionOrder = false; int diffractionOrder = 1; // 1..2
     };
     GaParams ga;
 
