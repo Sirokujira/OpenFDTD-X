@@ -30,7 +30,9 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QDateTime>
 #include <QLabel>
+#include <QLocale>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
@@ -274,13 +276,14 @@ const bool s_i18n = [] {
               "coordinates (%1 row(s) are incomplete).");
     I18n::reg("cir_net_caveat",
               "▸ ネットリストは位置を持たないので、素子をどのセル辺に置くかは"
-              "利用者が決めます (GUI は座標を推測しません)。.subckt の展開、"
-              "電源・半導体の取込、SPICE との共シミュレーションは未対応です "
+              "利用者が決めます (GUI は座標を推測しません)。FDTD へは .subckt の展開、"
+              "電源・半導体の取込は未対応です。下の SPICE の実行ではそのまま使えます "
               "(読み飛ばした分は上に列挙します)。",
               "▸ A netlist has no geometry, so you decide which cell edge each "
               "element sits on (the GUI does not guess coordinates). Expanding "
-              ".subckt, importing sources/semiconductors and co-simulation with "
-              "SPICE are not supported (whatever was skipped is listed above).");
+              ".subckt and importing sources/semiconductors into FDTD are not "
+              "supported (skipped items are listed above); the SPICE run below uses "
+              "them as they are.");
 
     // 抽出設定
     I18n::reg("cir_extract", "抽出設定", "Extraction");
@@ -399,24 +402,64 @@ const bool s_i18n = [] {
     I18n::reg("cir_ld_done", "負荷を %1 個追加しました: %2", "Added %1 load(s): %2");
 
     // SPICE
-    I18n::reg("cir_spice", "SPICE 共シミュレーション", "SPICE co-simulation");
+    I18n::reg("cir_spice", "SPICE で回路を解く", "Solve the circuit with SPICE");
     I18n::reg("cir_netlist", "ネットリスト", "Netlist");
     I18n::reg("cir_engine", "エンジン", "Engine");
-    I18n::reg("cir_engine_ng", "ngspice (内蔵)", "ngspice (built-in)");
+    I18n::reg("cir_engine_ng", "ngspice (別途インストール)", "ngspice (installed separately)");
     I18n::reg("cir_engine_xyce", "Xyce (並列)", "Xyce (parallel)");
-    I18n::reg("cir_engine_ext", "外部 (LTspice等へ書出)",
-              "External (export to LTspice etc.)");
-    I18n::reg("cir_spice_insert", "抽出寄生 (.snp / 等価回路) を自動挿入",
-              "Auto-insert the extracted parasitics (.snp / equivalent circuit)");
-    I18n::reg("cir_spice_sw", "スイッチング素子モデル (MOSFET)",
-              "Switching device model (MOSFET)");
+    I18n::reg("cir_spice_insert", "抽出した等価回路を挿す", "Insert the extracted circuit");
     I18n::reg("cir_analysis", "解析", "Analysis");
-    I18n::reg("cir_ana_tran", "過渡 (スイッチングノイズ)", "Transient (switching noise)");
-    I18n::reg("cir_ana_ac", "AC (インピーダンス)", "AC (impedance)");
-    I18n::reg("cir_ana_emi", "EMI予測 (放射へFDTD連携)",
-              "EMI prediction (radiation via FDTD)");
-    I18n::reg("cir_run_spice", "▶ 共シミュレーション実行", "▶ Run co-simulation");
+    I18n::reg("cir_ana_tran", "過渡", "Transient");
+    I18n::reg("cir_ana_ac", "AC (周波数特性)", "AC (frequency response)");
+    I18n::reg("cir_run_spice", "▶ SPICE を実行", "▶ Run SPICE");
 
+    I18n::reg("cir_sp_hint",
+              "▸ 上のネットリストに、抽出した等価回路 (peec.cir) を挿して ngspice で解きます。"
+              "寄生を入れたい配線は、回路図の側で 2 つの節点に分けておき、下の表でポートの両端を"
+              "つないでください。電源・半導体・.subckt も使えます。解析の指定 (.tran / .ac) は"
+              "画面の値に置き換えます。電流や放射を FDTD へ戻す連成はしません。",
+              "▸ Inserts the extracted circuit (peec.cir) into the netlist above and solves it "
+              "with ngspice. Split the trace into two nodes in your schematic, then connect the "
+              "port to them below. Sources, semiconductors and .subckt all work. The .tran / .ac "
+              "cards are replaced by the values here. Nothing is fed back into FDTD.");
+    I18n::reg("cir_sp_xyce_why", "Xyce の起動は未対応です。", "Running Xyce is not supported.");
+    I18n::reg("cir_sp_compare", "寄生の無い場合 (短絡) も解いて比べる",
+              "Also solve without the parasitics (short) and compare");
+    I18n::reg("cir_sp_step", "刻み [s]", "Step [s]");
+    I18n::reg("cir_sp_stop", "終了 [s]", "Stop [s]");
+    I18n::reg("cir_sp_pts", "点/桁", "Points/decade");
+    I18n::reg("cir_sp_probe", "電圧を見る節点", "Nodes to plot");
+    I18n::reg("cir_sp_nopeec",
+              "等価回路がまだありません。抽出設定で「SPICE 等価回路も作る」をオンにして PEEC の"
+              "抽出を実行してください。",
+              "No extracted circuit yet. Turn on \"Also write a SPICE equivalent circuit\" and run "
+              "a PEEC extraction.");
+    I18n::reg("cir_sp_peec", "等価回路: %1 に抽出、ポート %2 個",
+              "Extracted circuit: from %1, %2 port(s)");
+    I18n::reg("cir_sp_port", "ポート", "Port");
+    I18n::reg("cir_sp_plus", "＋側をつなぐ節点", "Node at the + side");
+    I18n::reg("cir_sp_minus", "−側をつなぐ節点", "Node at the - side");
+    I18n::reg("cir_sp_write", "入力ファイルを書き出す…", "Export the input file...");
+    I18n::reg("cir_sp_nonet", "上の「ネットリスト」でファイルを選んでください。",
+              "Pick a file under Netlist above.");
+    I18n::reg("cir_sp_nobin",
+              "ngspice が見つかりません。インストールして PATH を通すか、環境変数 NGSPICE_HOME に"
+              "フォルダを設定してください。",
+              "ngspice was not found. Install it and put it on PATH, or set NGSPICE_HOME to its "
+              "folder.");
+    I18n::reg("cir_sp_running", "ngspice で計算中…", "Running ngspice...");
+    I18n::reg("cir_sp_done", "完了しました (%1)", "Finished (%1)");
+    I18n::reg("cir_sp_failed", "ngspice が結果を出しませんでした:\n%1",
+              "ngspice produced no result:\n%1");
+    I18n::reg("cir_sp_stopped", "中止しました", "Stopped");
+    I18n::reg("cir_sp_with", "寄生あり", "with parasitics");
+    I18n::reg("cir_sp_without", "寄生なし", "without");
+    I18n::reg("cir_sp_c_node", "節点", "Node");
+    I18n::reg("cir_sp_c_case", "条件", "Case");
+    I18n::reg("cir_sp_c_max", "最大 [V]", "Max [V]");
+    I18n::reg("cir_sp_c_min", "最小 [V]", "Min [V]");
+    I18n::reg("cir_sp_c_ac", "AC の最大 [dBV]", "AC max [dBV]");
+    I18n::reg("cir_sp_c_acf", "その周波数 [Hz]", "at [Hz]");
     // 結果
     I18n::reg("cir_results", "結果 / 集中定数モデルの |Z|",
               "Results / |Z| of the lumped model");
@@ -510,8 +553,6 @@ const bool s_i18n = [] {
               ".ofe). Run extraction itself also works - conductors come from "
               "the boxes on the Geometry tab and ports from the port table "
               "below");
-    I18n::reg("cir_uw_spice", "SPICE 共シミュレーションの設定",
-              "the SPICE co-simulation settings");
     return true;
 }();
 
@@ -1271,6 +1312,416 @@ QWidget *CircuitSolversTab::buildExtractPage()
     return page;
 }
 
+// ── SPICE の実行 ───────────────────────────────────────────────────────────
+QWidget *CircuitSolversTab::buildSpiceRun()
+{
+    auto *s = new SectionBox(I18n::tr("cir_spice"), this);
+    s->vbox()->addWidget(hintLabel(I18n::tr("cir_sp_hint"), s));
+
+    auto *engine = new QComboBox(s);
+    engine->addItem(I18n::tr("cir_engine_ng"));
+    engine->addItem(I18n::tr("cir_engine_xyce"));
+    tabhelp::disableComboItems(engine, { 1 }, I18n::tr("cir_sp_xyce_why"));
+    s->form()->addRow(I18n::tr("cir_engine"), engine);
+
+    m_spInsert = check(I18n::tr("cir_spice_insert"), true, s);
+    m_spCompare = check(I18n::tr("cir_sp_compare"), true, s);
+    auto *optRow = new QHBoxLayout();
+    optRow->addWidget(m_spInsert);
+    optRow->addWidget(m_spCompare);
+    optRow->addStretch(1);
+    s->form()->addRow(optRow);
+    m_spPeec = hintLabel(QString(), s);
+    s->form()->addRow(m_spPeec);
+    m_spPorts = new QTableWidget(0, 3, s);
+    m_spPorts->setHorizontalHeaderLabels({ I18n::tr("cir_sp_port"), I18n::tr("cir_sp_plus"),
+                                           I18n::tr("cir_sp_minus") });
+    m_spPorts->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_spPorts->verticalHeader()->setVisible(false);
+    m_spPorts->setMaximumHeight(130);
+    s->form()->addRow(m_spPorts);
+
+    auto edit = [&](QHBoxLayout *row, int i, const char *label, int width) {
+        if (label) row->addWidget(new QLabel(I18n::tr(label), s));
+        m_spEdit[i] = new QLineEdit(s);
+        m_spEdit[i]->setMinimumWidth(width);
+        row->addWidget(m_spEdit[i], i == 5 ? 1 : 0);
+        connect(m_spEdit[i], &QLineEdit::editingFinished, this, &CircuitSolversTab::applySpice);
+    };
+    m_spTran = check(I18n::tr("cir_ana_tran"), true, s);
+    auto *t = new QHBoxLayout();
+    t->addWidget(m_spTran);
+    edit(t, 0, "cir_sp_step", 60);
+    edit(t, 1, "cir_sp_stop", 60);
+    t->addStretch(1);
+    s->form()->addRow(I18n::tr("cir_analysis"), t);
+    m_spAc = check(I18n::tr("cir_ana_ac"), true, s);
+    auto *a = new QHBoxLayout();
+    a->addWidget(m_spAc);
+    edit(a, 2, "cir_sp_pts", 40);
+    edit(a, 3, nullptr, 60);
+    a->addWidget(new QLabel(QStringLiteral("〜"), s));
+    edit(a, 4, nullptr, 60);
+    a->addWidget(new QLabel(QStringLiteral("Hz"), s));
+    a->addStretch(1);
+    s->form()->addRow(QString(), a);
+    auto *p = new QHBoxLayout();
+    edit(p, 5, nullptr, 200);
+    s->form()->addRow(I18n::tr("cir_sp_probe"), p);
+    for (QCheckBox *c : { m_spInsert, m_spCompare, m_spTran, m_spAc })
+        connect(c, &QCheckBox::toggled, this, &CircuitSolversTab::applySpice);
+
+    auto *runRow = new QHBoxLayout();
+    m_spRun = new QPushButton(I18n::tr("cir_run_spice"), s);
+    connect(m_spRun, &QPushButton::clicked, this, &CircuitSolversTab::runSpice);
+    m_spStop = new QPushButton(I18n::tr("cir_ex_stop"), s);
+    m_spStop->setVisible(false);
+    connect(m_spStop, &QPushButton::clicked, this, [this] {
+        m_spQueue.clear();
+        m_spDone.clear();
+        if (m_spProc) m_spProc->kill();
+    });
+    auto *write = new QPushButton(I18n::tr("cir_sp_write"), s);
+    connect(write, &QPushButton::clicked, this, [this] {
+        const SpiceDeck d = spiceDeck(m_spInsert->isChecked() ? PeecInsert::Extracted
+                                                              : PeecInsert::None,
+                                      QStringLiteral("spice"));
+        m_spStatus->setVisible(true);
+        if (d.text.isEmpty()) { m_spStatus->setText(QStringLiteral("⚠ ") + d.reason); return; }
+        const QString to = QFileDialog::getSaveFileName(
+            this, QString(), QFileInfo(m_p->circuitSpice().netlist).absolutePath()
+                                 + QStringLiteral("/with_parasitics.cir"),
+            QStringLiteral("SPICE (*.cir)"));
+        if (to.isEmpty()) return;
+        QSaveFile f(to);
+        const bool ok = f.open(QIODevice::WriteOnly) && f.write(d.text.toUtf8()) >= 0 && f.commit();
+        m_spStatus->setText(ok ? I18n::tr("cir_ex_saved").arg(QDir::toNativeSeparators(to))
+                               : I18n::tr("cir_ex_nosave").arg(f.errorString()));
+    });
+    runRow->addWidget(m_spRun);
+    runRow->addWidget(m_spStop);
+    runRow->addWidget(write);
+    runRow->addStretch(1);
+    s->vbox()->addLayout(runRow);
+    m_spStatus = new QLabel(s);
+    m_spStatus->setWordWrap(true);
+    m_spStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_spStatus->setVisible(false);
+    s->vbox()->addWidget(m_spStatus);
+
+    m_spTable = new QTableWidget(0, 6, s);
+    m_spTable->setHorizontalHeaderLabels({ I18n::tr("cir_sp_c_node"), I18n::tr("cir_sp_c_case"),
+        I18n::tr("cir_sp_c_max"), I18n::tr("cir_sp_c_min"), I18n::tr("cir_sp_c_ac"),
+        I18n::tr("cir_sp_c_acf") });
+    m_spTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_spTable->verticalHeader()->setVisible(false);
+    m_spTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_spTable->setMinimumHeight(140);
+    m_spTable->setVisible(false);
+    s->vbox()->addWidget(m_spTable);
+    m_spTranPlot = new MiniPlot(s);
+    m_spAcPlot = new MiniPlot(s);
+    m_spAcPlot->setLabels("f [Hz]", "20log10|V| [dBV]");
+    m_spAcPlot->setXTickPow10(true);
+    for (MiniPlot *q : { m_spTranPlot, m_spAcPlot }) {
+        q->setMinimumSize(340, 200);
+        q->setVisible(false);
+        s->vbox()->addWidget(q);
+    }
+    return s;
+}
+
+QString CircuitSolversTab::circuitRunDir() const
+{
+    // プロジェクトの隣 (無題ならテンポラリ)
+    return m_p->filePath().isEmpty()
+        ? QStandardPaths::writableLocation(QStandardPaths::TempLocation)
+              + QStringLiteral("/openfdtd-x/circuit")
+        : QFileInfo(m_p->filePath()).path() + QStringLiteral("/circuit_run");
+}
+
+void CircuitSolversTab::refreshSpice()
+{
+    const CircuitSpice c = m_p->circuitSpice();
+    const bool prev = m_updating;
+    m_updating = true;
+    const QString shown = m_netFile->text().trimmed();    // 入力の途中を書き換えない
+    if ((shown.isEmpty() ? QString()
+         : QFileInfo(QDir::fromNativeSeparators(shown)).absoluteFilePath()) != c.netlist)
+        m_netFile->setText(QDir::toNativeSeparators(c.netlist));
+    m_spInsert->setChecked(c.insert);
+    m_spCompare->setChecked(c.compare);
+    m_spCompare->setEnabled(c.insert);
+    m_spTran->setChecked(c.tran);
+    m_spAc->setChecked(c.ac);
+    const QString v[6] = { c.tstep, c.tstop, c.acPoints, c.f0, c.f1, c.probes };
+    for (int i = 0; i < 6; ++i) m_spEdit[i]->setText(v[i]);
+
+    // 等価回路は前に抽出したものも使える。いつのものかを見せる
+    const QFileInfo fi(circuitRunDir() + QStringLiteral("/peec.cir"));
+    QFile f(fi.filePath());
+    const PeecCircuit pc = f.open(QIODevice::ReadOnly)
+        ? SpiceDeckIO::parsePeec(QString::fromUtf8(f.readAll())) : PeecCircuit();
+    m_spPeec->setText(pc.valid()
+        ? I18n::tr("cir_sp_peec").arg(QLocale().toString(fi.lastModified(), QLocale::ShortFormat))
+              .arg(pc.ports.size())
+        : I18n::tr("cir_sp_nopeec"));
+    m_spPeec->setVisible(c.insert);
+    m_spPorts->setVisible(c.insert && pc.valid());
+    QStringList nodes;
+    QFile net(c.netlist);
+    if (!c.netlist.isEmpty() && net.open(QIODevice::ReadOnly))
+        nodes = SpiceDeckIO::inspect(QString::fromUtf8(net.readAll())).nodes;
+    nodes.prepend(QStringLiteral("0"));
+    nodes.prepend(QString());
+    m_spPorts->setRowCount(0);
+    for (int i = 0; i < pc.ports.size(); ++i) {
+        m_spPorts->insertRow(i);
+        auto *no = new QTableWidgetItem(QString::number(i + 1));
+        no->setFlags(Qt::ItemIsEnabled);
+        m_spPorts->setItem(i, 0, no);
+        for (int k = 0; k < 2; ++k) {
+            auto *box = new QComboBox(m_spPorts);
+            box->addItems(nodes);
+            const QString want = k ? c.connections.value(i).second : c.connections.value(i).first;
+            if (box->findText(want) < 0) box->addItem(want);   // 消えた節点も黙って替えない
+            box->setCurrentText(want);
+            connect(box, &QComboBox::activated, this, &CircuitSolversTab::applySpice);
+            m_spPorts->setCellWidget(i, 1 + k, box);
+        }
+    }
+    m_updating = prev;
+}
+
+void CircuitSolversTab::applySpice()
+{
+    if (m_updating) return;
+    CircuitSpice &c = m_p->circuitSpice();
+    c.insert = m_spInsert->isChecked();
+    c.compare = m_spCompare->isChecked();
+    c.tran = m_spTran->isChecked();
+    c.ac = m_spAc->isChecked();
+    QString *v[6] = { &c.tstep, &c.tstop, &c.acPoints, &c.f0, &c.f1, &c.probes };
+    for (int i = 0; i < 6; ++i) *v[i] = m_spEdit[i]->text().trimmed();
+    // 等価回路がまだ無いときは表も空。保存してある接続は残す
+    for (int i = 0; i < m_spPorts->rowCount(); ++i) {
+        while (c.connections.size() <= i) c.connections.push_back({});
+        auto text = [&](int col) {
+            return qobject_cast<QComboBox *>(m_spPorts->cellWidget(i, col))->currentText();
+        };
+        c.connections[i] = { text(1), text(2) };
+    }
+    m_spCompare->setEnabled(c.insert);
+    m_spPeec->setVisible(c.insert);
+    m_spPorts->setVisible(c.insert && m_spPorts->rowCount() > 0);
+    if (!c.netlist.isEmpty()) m_p->touch();
+}
+
+SpiceDeck CircuitSolversTab::spiceDeck(PeecInsert insert, const QString &out)
+{
+    const CircuitSpice &c = m_p->circuitSpice();
+    SpiceDeck d;
+    QFile net(c.netlist);
+    if (c.netlist.isEmpty() || !net.open(QIODevice::ReadOnly)) {
+        d.reason = c.netlist.isEmpty() ? I18n::tr("cir_sp_nonet")
+            : I18n::tr("cir_net_fail").arg(QDir::toNativeSeparators(c.netlist), net.errorString());
+        return d;
+    }
+    PeecCircuit pc;
+    if (insert != PeecInsert::None) {
+        QFile f(circuitRunDir() + QStringLiteral("/peec.cir"));
+        if (f.open(QIODevice::ReadOnly))
+            pc = SpiceDeckIO::parsePeec(QString::fromUtf8(f.readAll()));
+        if (!pc.valid()) { d.reason = I18n::tr("cir_sp_nopeec"); return d; }
+    }
+    SpiceRunOptions o;
+    o.tran = c.tran; o.ac = c.ac;
+    o.tstep = c.tstep; o.tstop = c.tstop;
+    o.acPoints = c.acPoints; o.f0 = c.f0; o.f1 = c.f1;
+    static const QRegularExpression sep(QStringLiteral("[\\s,]+"));
+    o.probes = c.probes.split(sep, Qt::SkipEmptyParts);
+    return SpiceDeckIO::build(QString::fromUtf8(net.readAll()),
+                              QFileInfo(c.netlist).absolutePath(), pc, c.connections, insert, o, out);
+}
+
+void CircuitSolversTab::runSpice()
+{
+    applySpice();
+    m_spStatus->setVisible(true);
+    m_spTable->setVisible(false);
+    m_spTranPlot->setVisible(false);
+    m_spAcPlot->setVisible(false);
+    const CircuitSpice &c = m_p->circuitSpice();
+    const QStringList where = qEnvironmentVariableIsEmpty("NGSPICE_HOME") ? QStringList()
+        : QStringList{ qEnvironmentVariable("NGSPICE_HOME"),
+                       qEnvironmentVariable("NGSPICE_HOME") + QStringLiteral("/bin") };
+    QString bin;
+    // Windows の ngspice.exe は画面を開くので、コンソール版を先に探す
+    for (const char *n : { "ngspice_con", "ngspice" }) {
+        if (bin.isEmpty() && !where.isEmpty())
+            bin = QStandardPaths::findExecutable(QLatin1String(n), where);
+        if (bin.isEmpty()) bin = QStandardPaths::findExecutable(QLatin1String(n));
+    }
+    if (bin.isEmpty()) { m_spStatus->setText(I18n::tr("cir_sp_nobin")); return; }
+
+    m_spDir = circuitRunDir();
+    QDir().mkpath(m_spDir);
+    m_spQueue.clear();
+    m_spDone.clear();
+    struct Case { PeecInsert insert; const char *name; };
+    QVector<Case> cases;
+    if (c.insert) cases << Case{ PeecInsert::Extracted, "spice_with" };
+    if (!c.insert || c.compare)
+        cases << Case{ c.insert ? PeecInsert::Ideal : PeecInsert::None, "spice_without" };
+    // 前回の結果を今回のものとして読まない
+    for (const char *n : { "spice_with", "spice_without" })
+        for (const char *e : { "_tran.dat", "_ac.dat", ".log", ".cir" })
+            QFile::remove(m_spDir + '/' + QLatin1String(n) + QLatin1String(e));
+    QStringList warnings;
+    for (const Case &k : cases) {
+        const SpiceDeck d = spiceDeck(k.insert, QLatin1String(k.name));
+        QFile f(m_spDir + '/' + QLatin1String(k.name) + QStringLiteral(".cir"));
+        if (d.text.isEmpty()) { m_spStatus->setText(QStringLiteral("⚠ ") + d.reason); return; }
+        if (!f.open(QIODevice::WriteOnly) || f.write(d.text.toUtf8()) < 0) {
+            m_spStatus->setText(I18n::tr("cir_ex_nowrite").arg(f.errorString()));
+            return;
+        }
+        warnings = d.warnings;
+        m_spQueue << QLatin1String(k.name);
+    }
+    static const QRegularExpression sep(QStringLiteral("[\\s,]+"));
+    m_spProbes = c.probes.split(sep, Qt::SkipEmptyParts);
+    m_spStatus->setProperty("warnings", warnings.isEmpty()
+        ? QString() : QStringLiteral("\n⚠ ") + warnings.join(QStringLiteral("\n⚠ ")));
+    if (!m_spProc) {
+        m_spProc = new QProcess(this);
+        m_spProc->setProcessChannelMode(QProcess::MergedChannels);
+        connect(m_spProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this] {
+            m_spProc->readAll();
+            if (m_spQueue.isEmpty()) {             // 中止した
+                m_spRun->setEnabled(true);
+                m_spStop->setVisible(false);
+                m_spStatus->setText(I18n::tr("cir_sp_stopped"));
+                return;
+            }
+            m_spDone << m_spQueue.takeFirst();
+            if (m_spQueue.isEmpty()) showSpice(); else startSpice();
+        });
+        connect(m_spProc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+            if (e != QProcess::FailedToStart) return;
+            m_spRun->setEnabled(true);
+            m_spStop->setVisible(false);
+            m_spStatus->setText(I18n::tr("cir_ex_nostart").arg(m_spProc->errorString()));
+        });
+    }
+    m_spRun->setEnabled(false);
+    m_spStop->setVisible(true);
+    m_spStatus->setText(I18n::tr("cir_sp_running"));
+    m_spProc->setProgram(bin);
+    m_spProc->setWorkingDirectory(m_spDir);
+    startSpice();
+}
+
+void CircuitSolversTab::startSpice()
+{
+    const QString n = m_spQueue.first();
+    // -n: 作業フォルダや利用者の .spiceinit (これもコマンド) を読まない
+    m_spProc->setArguments({ "-n", "-b", "-o", n + QStringLiteral(".log"),
+                             n + QStringLiteral(".cir") });
+    m_spProc->start();
+}
+
+void CircuitSolversTab::showSpice()
+{
+    m_spRun->setEnabled(true);
+    m_spStop->setVisible(false);
+    const CircuitSpice &c = m_p->circuitSpice();
+    static const QColor colors[] = { QColor("#0078D4"), QColor("#D83B01"), QColor("#107C10"),
+                                     QColor("#8764B8"), QColor("#C19C00"), QColor("#038387") };
+    auto read = [&](const QString &name, int cols) {
+        QFile f(m_spDir + '/' + name);
+        return f.open(QIODevice::ReadOnly)
+            ? SpiceDeckIO::readTable(QString::fromUtf8(f.readAll()), cols)
+            : QVector<QVector<double>>();
+    };
+    QVector<MiniSeries> tran, ac;
+    QString failed;
+    const int np = int(m_spProbes.size());
+    double tmax = 0;
+    m_spTable->setRowCount(0);
+    for (const QString &name : m_spDone) {
+        const auto t = c.tran ? read(name + QStringLiteral("_tran.dat"), 1 + np)
+                              : QVector<QVector<double>>();
+        const auto a = c.ac ? read(name + QStringLiteral("_ac.dat"), 1 + 2 * np)
+                            : QVector<QVector<double>>();
+        if ((c.tran && t.isEmpty()) || (c.ac && a.isEmpty())) {
+            QFile log(m_spDir + '/' + name + QStringLiteral(".log"));
+            QStringList why;
+            if (log.open(QIODevice::ReadOnly))
+                for (const QString &l : QString::fromUtf8(log.readAll()).split('\n'))
+                    if (!l.trimmed().isEmpty() && !l.startsWith('*')) why << l.trimmed();
+            // 原因の行に決まった書式は無いので、ログの末尾をそのまま見せる
+            failed = why.mid(qMax(0, int(why.size()) - 10)).join('\n') + QStringLiteral("\n")
+                     + QDir::toNativeSeparators(log.fileName());
+        }
+        const bool with = name == QLatin1String("spice_with");
+        const QString label = c.insert ? I18n::tr(with ? "cir_sp_with" : "cir_sp_without") : QString();
+        if (!t.isEmpty()) tmax = t.last()[0];
+        for (int i = 0; i < np; ++i) {
+            MiniSeries st, sa;
+            st.color = sa.color = c.insert && !with ? colors[i % 6].lighter(160) : colors[i % 6];
+            st.dashed = sa.dashed = c.insert && !with;
+            st.label = sa.label = (m_spProbes[i] + QLatin1Char(' ') + label).trimmed();
+            double hi = -1e300, lo = 1e300, peak = -1e300, at = 0;
+            for (const auto &row : t) {
+                st.pts << QPointF(row[0], row[1 + i]);
+                hi = qMax(hi, row[1 + i]);
+                lo = qMin(lo, row[1 + i]);
+            }
+            for (const auto &row : a) {
+                const double m = std::hypot(row[1 + 2 * i], row[2 + 2 * i]);
+                if (!(row[0] > 0) || !(m > 0)) continue;    // AC 源が無いと 0 V
+                const double db = 20 * std::log10(m);
+                sa.pts << QPointF(std::log10(row[0]), db);
+                if (db > peak) { peak = db; at = row[0]; }
+            }
+            const int r = m_spTable->rowCount();
+            m_spTable->insertRow(r);
+            auto num = [](bool ok, double v) {
+                return ok ? QString::number(v, 'g', 5) : QStringLiteral("—");
+            };
+            const QString cells[6] = { m_spProbes[i], label.isEmpty() ? QStringLiteral("—") : label,
+                num(!t.isEmpty(), hi), num(!t.isEmpty(), lo), num(!sa.pts.isEmpty(), peak),
+                num(!sa.pts.isEmpty(), at) };
+            for (int k = 0; k < 6; ++k) m_spTable->setItem(r, k, new QTableWidgetItem(cells[k]));
+            if (!st.pts.isEmpty()) tran << st;
+            if (!sa.pts.isEmpty()) ac << sa;
+        }
+    }
+    const double unit = tmax < 1e-6 ? 1e9 : tmax < 1e-3 ? 1e6 : tmax < 1 ? 1e3 : 1;
+    for (MiniSeries &q : tran)
+        for (QPointF &pt : q.pts) pt.setX(pt.x() * unit);
+    m_spTranPlot->setLabels(unit == 1e9 ? "t [ns]" : unit == 1e6 ? "t [µs]"
+                            : unit == 1e3 ? "t [ms]" : "t [s]", "V [V]");
+    // 凡例は左上に重なるので、上を空ける
+    auto fit = [](MiniPlot *plot, const QVector<MiniSeries> &series) {
+        double lo = 1e300, hi = -1e300;
+        for (const MiniSeries &q : series)
+            for (const QPointF &pt : q.pts) { lo = qMin(lo, pt.y()); hi = qMax(hi, pt.y()); }
+        const double span = qMax(hi - lo, 1e-3 * qMax(1.0, qAbs(hi)));
+        if (hi >= lo) plot->setYRange(lo - 0.05 * span, hi + 0.25 * span);
+        plot->setSeries(series);
+    };
+    fit(m_spTranPlot, tran);
+    fit(m_spAcPlot, ac);
+    m_spTranPlot->setVisible(!tran.isEmpty());
+    m_spAcPlot->setVisible(!ac.isEmpty());
+    m_spTable->setVisible(failed.isEmpty() && m_spTable->rowCount() > 0);
+    m_spStatus->setText((failed.isEmpty()
+        ? I18n::tr("cir_sp_done").arg(QDir::toNativeSeparators(m_spDir))
+        : I18n::tr("cir_sp_failed").arg(failed)) + m_spStatus->property("warnings").toString());
+}
+
 // ── SPICE 共シミュレーション ────────────────────────────────────────────────
 QWidget *CircuitSolversTab::buildSpicePage()
 {
@@ -1294,7 +1745,29 @@ QWidget *CircuitSolversTab::buildSpicePage()
     netRow->addWidget(netBrowse);
     sn->form()->addRow(I18n::tr("cir_netlist"), netRow);
     connect(m_netFile, &QLineEdit::textChanged,
-            this, [this](const QString &p) { loadNetlist(p.trimmed()); });
+            this, [this](const QString &t) {
+        const QString path = t.trimmed().isEmpty() ? QString()
+            : QFileInfo(QDir::fromNativeSeparators(t.trimmed())).absoluteFilePath();
+        loadNetlist(path);
+        if (m_updating) return;                // 保存してある設定を戻しているだけ
+        CircuitSpice &c = m_p->circuitSpice();
+        c.netlist = path;
+        QFile f(path);
+        if (!path.isEmpty() && f.open(QIODevice::ReadOnly)) {
+            // 回路に書いてある解析の値を使う
+            const SpiceCircuitInfo i = SpiceDeckIO::inspect(QString::fromUtf8(f.readAll()));
+            if (i.cards.tran || i.cards.ac) { c.tran = i.cards.tran; c.ac = i.cards.ac; }
+            if (i.cards.tran) { c.tstep = i.cards.tstep; c.tstop = i.cards.tstop; }
+            if (i.cards.ac) {
+                c.acPoints = i.cards.acPoints;
+                c.f0 = i.cards.f0;
+                c.f1 = i.cards.f1;
+            }
+            if (c.probes.isEmpty()) c.probes = i.nodes.mid(0, 4).join(QLatin1Char(' '));
+        }
+        refreshSpice();
+        m_p->touch();
+    });
 
     m_netStatus = hintLabel(QString(), sn);
     sn->vbox()->addWidget(m_netStatus);
@@ -1321,37 +1794,7 @@ QWidget *CircuitSolversTab::buildSpicePage()
     sn->vbox()->addWidget(hintLabel(I18n::tr("cir_net_caveat"), sn));
     v->addWidget(sn);
 
-    auto *s = new SectionBox(I18n::tr("cir_spice"), page);
-
-    auto *engine = new QComboBox(s);
-    engine->addItem(I18n::tr("cir_engine_ng"));
-    engine->addItem(I18n::tr("cir_engine_xyce"));
-    engine->addItem(I18n::tr("cir_engine_ext"));
-    s->form()->addRow(I18n::tr("cir_engine"), engine);
-
-    auto *optRow = new QHBoxLayout();
-    optRow->addWidget(check(I18n::tr("cir_spice_insert"), true, s));
-    optRow->addWidget(check(I18n::tr("cir_spice_sw"), true, s));
-    optRow->addStretch(1);
-    s->form()->addRow(optRow);
-
-    auto *anaRow = new QHBoxLayout();
-    anaRow->addWidget(check(I18n::tr("cir_ana_tran"), true, s));
-    anaRow->addWidget(check(I18n::tr("cir_ana_ac"), true, s));
-    anaRow->addWidget(check(I18n::tr("cir_ana_emi"), false, s));
-    anaRow->addStretch(1);
-    s->form()->addRow(I18n::tr("cir_analysis"), anaRow);
-
-    // 設定フォームはどこにも読まれていない (未実装)
-    s->vbox()->addWidget(tabhelp::unwiredNote(s, I18n::tr("cir_uw_spice")));
-
-    auto *runRow = new QHBoxLayout();
-    auto *runBtn = new QPushButton(I18n::tr("cir_run_spice"), s);
-    tabhelp::markNotImplemented(runBtn, I18n::tr(tabhelp::notimpl::kExternal));   // 共シミュレーション実行は未配線 (絶対規則 5)
-    runRow->addWidget(runBtn);
-    runRow->addStretch(1);
-    s->vbox()->addLayout(runRow);
-    v->addWidget(s);
+    v->addWidget(buildSpiceRun());
 
     v->addStretch(1);
     return page;
@@ -1788,6 +2231,7 @@ void CircuitSolversTab::loadNetlist(const QString &path)
         return;
     }
 
+    const bool prev = m_updating;
     m_updating = true;
     for (const SpiceElement &e : m_netlist.elements) {
         const int r = m_netTable->rowCount();
@@ -1816,7 +2260,7 @@ void CircuitSolversTab::loadNetlist(const QString &path)
         for (int c = 6; c < 9; ++c)
             m_netTable->setItem(r, c, new QTableWidgetItem(QString()));
     }
-    m_updating = false;
+    m_updating = prev;
     m_netTable->resizeColumnsToContents();
     m_netTable->setVisible(true);
     m_netAdd->setEnabled(true);
@@ -1991,6 +2435,7 @@ void CircuitSolversTab::refresh()
     m_updating = true;
     refreshPorts();
     refreshExtract();
+    refreshSpice();
     if (m_p->circuitBoard().files != m_boardPaths) {
         m_boardStale = true;
         if (isVisible()) restoreBoard();
@@ -2117,11 +2562,7 @@ void CircuitSolversTab::startExtraction(int kind, const QString &text, const QSt
         return;
     }
 
-    // 作業ディレクトリ: プロジェクトの隣 (無題ならテンポラリ)
-    m_runDir = m_p->filePath().isEmpty()
-                   ? QStandardPaths::writableLocation(QStandardPaths::TempLocation)
-                         + QStringLiteral("/openfdtd-x/circuit")
-                   : QFileInfo(m_p->filePath()).path() + QStringLiteral("/circuit_run");
+    m_runDir = circuitRunDir();
     QDir().mkpath(m_runDir);
     const QString inPath = m_runDir + QLatin1Char('/') + base
                            + (kind == 0 ? QStringLiteral(".peec")
@@ -2175,6 +2616,11 @@ void CircuitSolversTab::startExtraction(int kind, const QString &text, const QSt
 
 void CircuitSolversTab::onExtractionFinished(int exitCode)
 {
+    if (m_stopped || exitCode != 0) {
+        // PEEC は等価回路を先に書くので、解けなくても peec.cir が残る。挿せないよう消す
+        QFile::remove(m_runDir + QStringLiteral("/peec.cir"));
+        refreshSpice();
+    }
     m_runExtract->setEnabled(true);
     m_stopExtract->setVisible(false);
     if (m_stopped) {
@@ -2192,6 +2638,7 @@ void CircuitSolversTab::onExtractionFinished(int exitCode)
         return;
     }
     showZinCsv(m_runDir + QStringLiteral("/zin.csv"));
+    refreshSpice();                        // 新しい等価回路のポートを出す
 }
 
 // zin.csv: port, frequency[Hz], Rin[ohm], Xin[ohm], Gin[mS], Bin[mS], Zabs[ohm]

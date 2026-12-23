@@ -7,6 +7,7 @@
 #pragma once
 
 #include <QObject>
+#include <QPair>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -902,6 +903,20 @@ struct CircuitBoard {
     double  thick_mm = 1.6, copper_um = 35.0, epsr = 4.5, tand = 0.02;
 };
 
+// SPICE で解く回路 (.ofdx "circuit.spice" — 追加キー)。netlist が空なら書かない。
+// 数値は SPICE の表記 ("1n" / "1meg") のまま持つ。
+struct CircuitSpice {
+    QString netlist;                  // 絶対パス (.ofdx には、隣や下なら相対で書く)
+    QVector<QPair<QString, QString>> connections;   // PEEC のポート → 回路の節点
+    bool    insert = true;            // 抽出した等価回路を挿す
+    bool    compare = true;           // 寄生の無い場合も解いて比べる
+    bool    tran = true, ac = true;
+    QString tstep = QStringLiteral("1n"), tstop = QStringLiteral("1u");
+    QString acPoints = QStringLiteral("20");
+    QString f0 = QStringLiteral("1k"), f1 = QStringLiteral("1g");
+    QString probes;                   // 電圧を見る節点 (空白区切り)
+};
+
 // ── 回路系抽出ソルバの設定 (.ofdx "circuit.solver" — 追加キー) ──────────────
 // CircuitSolversTab の抽出フォームの実体。既定値のままなら .ofdx へ書かない。
 struct CircuitOpts {
@@ -1157,6 +1172,7 @@ public:
     QVector<CircuitPortRow> &circuitPorts() { return m_circuitPorts; }
     CircuitOpts &circuit() { return m_circuit; }
     CircuitBoard &circuitBoard() { return m_circuitBoard; }
+    CircuitSpice &circuitSpice() { return m_circuitSpice; }
     ScatteringOpts &scattering() { return m_scattering; }
     QVector<PhotonicNetRow> &photonicNetlist() { return m_photonicNet; }
     QVector<MonitorRow>     &monitors()       { return m_monitors; }
@@ -1183,6 +1199,7 @@ public:
     const QVector<CircuitPortRow> &circuitPorts() const { return m_circuitPorts; }
     const CircuitOpts &circuit() const { return m_circuit; }
     const CircuitBoard &circuitBoard() const { return m_circuitBoard; }
+    const CircuitSpice &circuitSpice() const { return m_circuitSpice; }
     const ScatteringOpts &scattering() const { return m_scattering; }
     const QVector<PhotonicNetRow> &photonicNetlist() const { return m_photonicNet; }
     const QVector<MonitorRow>     &monitors()       const { return m_monitors; }
@@ -1256,6 +1273,7 @@ private:
     QVector<CircuitPortRow> m_circuitPorts = defaultCircuitPorts();
     CircuitOpts m_circuit;
     CircuitBoard m_circuitBoard;
+    CircuitSpice m_circuitSpice;
     ScatteringOpts m_scattering;
     QVector<PhotonicNetRow> m_photonicNet = defaultPhotonicNetlist();
     // モニター定義 / 解析グループも既定のままなら .ofdx へキーを書かない。

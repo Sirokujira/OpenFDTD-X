@@ -23,6 +23,7 @@
 #include "../em/LumpedRlc.h"
 #include "../io/PcbBoard.h"
 #include "../io/PcbPeec.h"
+#include "../io/SpiceDeck.h"
 #include "../io/SpiceNetlist.h"
 
 class QCheckBox;
@@ -57,6 +58,8 @@ public:
                           const QString &padB = QString(), double ohm = 50);
     // プロジェクトに記録された基板と端子を画面へ戻す (タブを開いたときに呼ぶ)
     void restoreBoard();
+    // SPICE の入力を組み立てる (実行・書き出し・テスト用)
+    SpiceDeck spiceDeck(PeecInsert insert, const QString &out);
     PcbPeecInput boardPeecInput() const;    // 表と抽出設定 → .peec
 
 protected:
@@ -82,6 +85,13 @@ private:
     void storeTerminals();                  // 端子の表 → Project
     void saveResultFile(const QString &file, const QString &filter);
     void fillLoadValues(const em::RlcModel &m);
+    QWidget *buildSpiceRun();
+    void refreshSpice();                    // Project → 画面 (等価回路のポートも読む)
+    void applySpice();                      // 画面 → Project
+    void runSpice();
+    void startSpice();                      // 列の先頭を ngspice で解く
+    void showSpice();                       // 結果の表とグラフ
+    QString circuitRunDir() const;
     void fitExtracted();                    // 選んだポートの Zin → R・L・C の欄
     void placeFdtdLoads();                  // 欄の値 → Project の load 行
     void runBoardExtraction();              // 基板の導体網を直接解く
@@ -163,6 +173,18 @@ private:
     QPlainTextEdit *m_extractLog = nullptr;
     QTableWidget   *m_zinTable = nullptr;    // zin.csv (周波数 × Rin/Xin)
     QProcess       *m_proc = nullptr;
+    // SPICE の実行
+    QCheckBox      *m_spInsert = nullptr, *m_spCompare = nullptr;
+    QCheckBox      *m_spTran = nullptr, *m_spAc = nullptr;
+    QLineEdit      *m_spEdit[6] = {};        // 刻み, 終了, 点/桁, f0, f1, 節点
+    QTableWidget   *m_spPorts = nullptr, *m_spTable = nullptr;
+    QLabel         *m_spStatus = nullptr, *m_spPeec = nullptr;
+    MiniPlot       *m_spTranPlot = nullptr, *m_spAcPlot = nullptr;
+    QPushButton    *m_spRun = nullptr, *m_spStop = nullptr;
+    QProcess       *m_spProc = nullptr;
+    QStringList     m_spQueue, m_spDone;     // 解く入力 / 解けた入力 (拡張子なし)
+    QStringList     m_spProbes;              // 実行したときの節点
+    QString         m_spDir;
     QString         m_runDir;
 
     QTableWidget   *m_portTable;

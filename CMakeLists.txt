@@ -281,6 +281,8 @@ set(CORE_SOURCES
     src/io/KicadPcb.cpp
     src/io/PcbBoard.cpp
     src/io/PcbPeec.cpp
+    src/io/SpiceDeck.cpp
+    src/io/SpiceDeck.h
     src/io/PcbBoard.h
     src/io/PcbPeec.h
     src/io/PhotonicNetlistIO.cpp
@@ -991,6 +993,20 @@ if(BUILD_TESTS)
     add_test(NAME import.circuit_files COMMAND ofdx_test_circuit_files)
     if(UNIX)
         set_tests_properties(import.circuit_files PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # SPICE の実行 (等価回路の挿入。PATH に ngspice があれば実行まで)
+    qt_add_executable(ofdx_test_spice_deck tests/test_spice_deck.cpp)
+    target_include_directories(ofdx_test_spice_deck PRIVATE src)
+    target_link_libraries(ofdx_test_spice_deck PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_spice_deck PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME circuit.spice_deck COMMAND ofdx_test_spice_deck)
+    if(UNIX)
+        set_tests_properties(circuit.spice_deck PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 

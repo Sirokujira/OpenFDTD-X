@@ -227,6 +227,7 @@ cmake --build OpenFDTD/build -j
 `$OPENFDTD_HOME` (それぞれ直下と `bin/`) → アプリ実行ディレクトリの
 `kernel/` → アプリ実行ディレクトリ → `PATH`。
 水中音響は `BELLHOPCUDA_HOME` (バイナリ名 `bellhopcxx`)。
+回路の SPICE 解析 (回路系電磁解析 → SPICE連成) は ngspice を別途インストールし、PATH か `NGSPICE_HOME` で指定。
 
 #### CPU+MPI / GPU (CUDA) / GPU+MPI エンジン
 

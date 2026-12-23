@@ -1284,17 +1284,28 @@ QByteArray OfdxIO::serialize(const Project &p, const QString &baseDir)
                 cj["solver"] = so;
             }
         }
+        // プロジェクトのフォルダの中なら相対で書く (フォルダごと移せる)
+        const QString base = !baseDir.isEmpty() ? baseDir
+            : p.filePath().isEmpty() ? QString()
+                                     : QFileInfo(p.filePath()).absolutePath();
+        auto stored = [&base](const QString &f) {
+            const QString rel = base.isEmpty() ? f : QDir(base).relativeFilePath(f);
+            return rel.startsWith(QLatin1String("..")) ? f : rel;
+        };
+        const CircuitSpice &sp = p.circuitSpice();
+        if (!sp.netlist.isEmpty()) {
+            QJsonArray con;
+            for (const auto &q : sp.connections) con.append(QJsonArray{ q.first, q.second });
+            cj["spice"] = QJsonObject{ {"netlist", stored(sp.netlist)}, {"connections", con},
+                {"insert", sp.insert}, {"compare", sp.compare}, {"tran", sp.tran},
+                {"ac", sp.ac}, {"tstep", sp.tstep}, {"tstop", sp.tstop},
+                {"ac_points", sp.acPoints}, {"f0", sp.f0}, {"f1", sp.f1},
+                {"probes", sp.probes} };
+        }
         const CircuitBoard bd, &b = p.circuitBoard();
         if (!b.files.isEmpty()) {
-            // プロジェクトのフォルダの中なら相対で書く (フォルダごと移せる)
-            const QString base = !baseDir.isEmpty() ? baseDir
-                : p.filePath().isEmpty() ? QString()
-                                         : QFileInfo(p.filePath()).absolutePath();
             QJsonArray files, terms;
-            for (const QString &f : b.files) {
-                const QString rel = base.isEmpty() ? f : QDir(base).relativeFilePath(f);
-                files.append(rel.startsWith(QLatin1String("..")) ? f : rel);
-            }
+            for (const QString &f : b.files) files.append(stored(f));
             for (const BoardTerminal &t : b.terminals)
                 terms.append(QJsonObject{ {"kind", t.kind}, {"a", t.a}, {"b", t.b},
                                           {"ohm", t.ohm} });
@@ -2106,6 +2117,28 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
             c.peecSpice = sj.value("peec_spice").toBool(c.peecSpice);
             c.femAnalysis = sj.value("fem_analysis").toString(c.femAnalysis);
             c.femVoltage_V = sj.value("fem_voltage_v").toDouble(c.femVoltage_V);
+        }
+        if (cj.contains("spice")) {
+            const QJsonObject o = cj["spice"].toObject();
+            CircuitSpice &s = p.circuitSpice();
+            s = CircuitSpice{};
+            const QString net = o["netlist"].toString();
+            if (!net.isEmpty())
+                s.netlist = QDir::cleanPath(
+                    QDir(QFileInfo(path).absolutePath()).absoluteFilePath(net));
+            for (const QJsonValue &v : o["connections"].toArray())
+                s.connections.push_back({ v.toArray().at(0).toString(),
+                                          v.toArray().at(1).toString() });
+            s.insert = o["insert"].toBool(s.insert);
+            s.compare = o["compare"].toBool(s.compare);
+            s.tran = o["tran"].toBool(s.tran);
+            s.ac = o["ac"].toBool(s.ac);
+            s.tstep = o["tstep"].toString(s.tstep);
+            s.tstop = o["tstop"].toString(s.tstop);
+            s.acPoints = o["ac_points"].toString(s.acPoints);
+            s.f0 = o["f0"].toString(s.f0);
+            s.f1 = o["f1"].toString(s.f1);
+            s.probes = o["probes"].toString();
         }
         if (cj.contains("board")) {
             const QJsonObject o = cj["board"].toObject();
