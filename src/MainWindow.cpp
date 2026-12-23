@@ -148,6 +148,9 @@ MainWindow::MainWindow(QWidget *parent)
     buildMenu();
     buildToolbar();
     buildCentral();
+    // ツールバーは保存済みの値 (スレッド数など) で先に作られるので、変更を
+    // 待たずに一度配る
+    syncTabRunConfig();
     buildDocks();
     buildStatusBar();
 
@@ -473,6 +476,7 @@ void MainWindow::syncTabRunConfig()
         ver->setRunConfig(cfg);
     if (auto *tol = qobject_cast<ToleranceTab *>(m_tabTolerance))
         tol->setRunConfig(cfg);
+    if (m_tabOptical) m_tabOptical->setRunConfig(cfg);
 }
 
 // エンジン選択肢: 光ドメインのみ tidy3d Cloud を追加 (モック準拠)。
@@ -738,6 +742,9 @@ void MainWindow::buildLeftNav(QWidget *parent)
     m_tabDisplayOpt   = new DisplayOpticsTab(P);
     // ── ドメイン別 ──
     m_tabOptical      = new OpticalTab(P);
+    // 位相ライブラリの掃引も自前で Runner を回す — 進捗を計算コンソールへ
+    connect(m_tabOptical, &OpticalTab::sweepLog, this,
+            [this](const QString &line) { m_rightDock->appendLog(line); });
     m_tabAcoustic     = new AcousticTab(P);
     m_tabUnderwater   = new UnderwaterTab(P);
     m_tabPost1        = new Post1Tab(P);

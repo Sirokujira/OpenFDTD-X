@@ -12,6 +12,7 @@
 #include "../widgets/SectionBox.h"
 #include "../I18n.h"
 #include "../Theme.h"
+#include "MetaPhasePanel.h"
 #include "TabHelpers.h"
 
 #include <cstring>
@@ -394,8 +395,8 @@ const bool s_i18nOptModes = [] {
     I18n::reg("optm_phc_band", "バンド構造解析", "Band structure");
     I18n::reg("optm_phc_defect", "欠陥モード", "Defect mode");
     I18n::reg("optm_phc_rcwa_layer", "RCWA の対象層", "RCWA target layer");
-    I18n::reg("optm_phc_to_rcwa", "RCWA の円・楕円表へ反映",
-              "Apply to RCWA circle/ellipse table");
+    I18n::reg("optm_phc_to_rcwa", "RCWA の形状表へ反映",
+              "Apply to RCWA shape table");
     I18n::reg("optm_phc_rcwa_hint",
               "格子を RCWA の長方形セル (三角・ハニカムは Λy = √3·a) と半径 r = (r/a)·a "
               "の円に直し、RCWA の周期と対象層の形状を置き換えます (他の層の形状と層の"
@@ -414,6 +415,36 @@ const bool s_i18nOptModes = [] {
               "対象層は RCWA の層表の 2..N−1 (両端以外) にしてください (層は 3 層以上必要)",
               "The target layer must be 2..N−1 of the RCWA layer table "
               "(not the first or last; at least 3 layers)");
+    // メタサーフェス → RCWA (対象層・ボタン・層のエラーは PhC と共通の文言)
+    I18n::reg("optm_meta_d", "柱 / 穴の直径", "Pillar / hole diameter");
+    I18n::reg("optm_meta_cross_lw", "十字の腕 長さ × 幅", "Cross arm length × width");
+    I18n::reg("optm_meta_rcwa_hint",
+              "周期 p の正方格子の中心にナノ構造を 1 つ置いた単位セルを、RCWA の周期と"
+              "対象層の形状に反映します (他の層の形状と層の誘電率は変えません。構造の"
+              "内側 = 層の ε1、外側 = ε2 なので、柱・十字は ε1 > ε2、穴は ε1 < ε2 に"
+              "してください)。計算するのは同じ構造が並ぶ周期配列で、位相設計の"
+              "種類は下の「位相設計」で使います。",
+              "Applies the unit cell (square lattice of period p with one nanostructure at "
+              "its center) to the RCWA periods and the shapes of the target layer. Shapes "
+              "on other layers and the layer permittivities are kept; inside = ε1, outside "
+              "= ε2, so use ε1 > ε2 for pillars and crosses and ε1 < ε2 for holes. The "
+              "calculation is for a uniform periodic array; the phase design "
+              "type is used by the phase design below.");
+    I18n::reg("optm_meta_rcwa_done",
+              "層 %1 に%2を反映しました (Λx = Λy = %3 nm)",
+              "Applied to layer %1: %2 (Λx = Λy = %3 nm)");
+    I18n::reg("optm_meta_rcwa_circle", "直径 %1 nm の円", "circle, diameter %1 nm");
+    I18n::reg("optm_meta_rcwa_cross", "腕 %1 × %2 nm の十字", "cross, arms %1 × %2 nm");
+    I18n::reg("optm_meta_rcwa_contrast",
+              "層 %1 の ε1 = %2, ε2 = %3 は選んだ構造と合いません (柱・十字は ε1 > ε2、"
+              "穴は ε1 < ε2)。RCWA の層表で直してください。",
+              "Layer %1 has ε1 = %2, ε2 = %3, which does not match the selected structure "
+              "(ε1 > ε2 for pillars and crosses, ε1 < ε2 for holes). Fix it in the RCWA "
+              "layer table.");
+    I18n::reg("optm_meta_rcwa_bad",
+              "寸法は 0 < 直径 ≤ 周期、十字は 0 < 幅 ≤ 長さ ≤ 周期にしてください",
+              "Sizes must satisfy 0 < diameter ≤ period, or 0 < width ≤ length ≤ period "
+              "for a cross");
     // 近傍界→遠方界変換
     I18n::reg("optm_nf_surface", "変換面", "Transform surface");
     I18n::reg("optm_nf_box", "直方体", "Box");
@@ -657,11 +688,12 @@ OpticalTab::OpticalTab(Project *project, QWidget *parent)
         disp->vbox()->addWidget(dispHint);
         page->vbox()->addWidget(disp);
 
-        // ── 円・楕円の層 (orcwa の rcwashape / rcwaraster キーに 1:1 対応) ──
+        // ── 円・楕円・矩形の層 (orcwa の rcwashape / rcwaraster キーに 1:1 対応) ──
         auto *shp = new SectionBox(I18n::tr("opt_rcwa_shapes"), page);
-        m_rcwaShapes = new QTableWidget(0, 5, shp);
+        m_rcwaShapes = new QTableWidget(0, 6, shp);
         m_rcwaShapes->setHorizontalHeaderLabels(
-            { I18n::tr("opt_rcwa_shape_layer"), I18n::tr("opt_rcwa_shape_cx"),
+            { I18n::tr("opt_rcwa_shape_layer"), I18n::tr("opt_rcwa_shape_kind"),
+              I18n::tr("opt_rcwa_shape_cx"),
               I18n::tr("opt_rcwa_shape_cy"), I18n::tr("opt_rcwa_shape_rx"),
               I18n::tr("opt_rcwa_shape_ry") });
         m_rcwaShapes->horizontalHeader()->setSectionResizeMode(
@@ -896,7 +928,43 @@ OpticalTab::OpticalTab(Project *project, QWidget *parent)
     m_metaPhase->addItem(I18n::tr("optm_meta_steer"));
     m_metaPhase->addItem(I18n::tr("optm_meta_oam"));
     sms->form()->addRow(I18n::tr("optm_meta_phase"), m_metaPhase);
-    // 周期・形状・位相設計は .ofdx "metasurface" へ保存
+    m_metaD = numEdit("200", sms);
+    sms->form()->addRow(I18n::tr("optm_meta_d"),
+                        hrow({ m_metaD, mutedLabel("nm", sms) }));
+    m_metaL = numEdit("300", sms);
+    m_metaW = numEdit("100", sms);
+    sms->form()->addRow(I18n::tr("optm_meta_cross_lw"),
+                        hrow({ m_metaL, mutedLabel("×", sms), m_metaW,
+                               mutedLabel("nm", sms) }));
+    // 周期・形状・寸法・位相設計は .ofdx "metasurface" へ保存
+    m_metaRcwaLayer = new QSpinBox(sms);
+    m_metaRcwaLayer->setRange(2, 1000);
+    m_metaRcwaLayer->setValue(2);
+    m_metaToRcwa = new QPushButton(I18n::tr("optm_phc_to_rcwa"), sms);
+    sms->form()->addRow(I18n::tr("optm_phc_rcwa_layer"),
+                        hrow({ m_metaRcwaLayer, m_metaToRcwa }));
+    auto *metaHint = mutedLabel(I18n::tr("optm_meta_rcwa_hint"), sms);
+    metaHint->setWordWrap(true);
+    sms->vbox()->addWidget(metaHint);
+    m_metaRcwaStatus = new QLabel(sms);
+    m_metaRcwaStatus->setWordWrap(true);
+    sms->vbox()->addWidget(m_metaRcwaStatus);
+    m_metaPhasePanel = new MetaPhasePanel(project, sms);
+    m_metaPhasePanel->setPrepare([this] {
+        apply();                       // 編集中の寸法・層を取り込んでから走らせる
+        return m_metaRcwaLayer->value();
+    });
+    connect(m_metaPhasePanel, &MetaPhasePanel::sweepLog, this, &OpticalTab::sweepLog);
+    sms->vbox()->addWidget(m_metaPhasePanel);
+    m_metaDesignPanel = new MetaDesignPanel(project, sms);
+    connect(m_metaPhasePanel, &MetaPhasePanel::libraryChanged,
+            m_metaDesignPanel, &MetaDesignPanel::setLibrary);
+    connect(m_metaDesignPanel, &MetaDesignPanel::logLine, this, &OpticalTab::sweepLog);
+    connect(m_metaPhase, &QComboBox::currentIndexChanged,
+            m_metaDesignPanel, &MetaDesignPanel::setKind);
+    sms->vbox()->addWidget(m_metaDesignPanel);
+    connect(m_metaShape, &QComboBox::currentIndexChanged,
+            this, &OpticalTab::updateMetaWidgetState);
     v->addWidget(sms);
 
     // ── フォトニック結晶 (mode = PhC) ──────────────────────────────────────
@@ -1240,13 +1308,16 @@ OpticalTab::OpticalTab(Project *project, QWidget *parent)
                      m_bpmN0, m_tpaBeta, m_psPmin, m_psPmax,
                      m_bpfMin, m_bpfMax, m_bpfQ, m_ringR, m_ringGap,
                      m_bpfIL, m_bpfStop, m_wgLoss, m_mziDeltaL,
-                     m_metaPeriod, m_phcA, m_phcRa, m_nfffDistance })
+                     m_metaPeriod, m_metaD, m_metaL, m_metaW,
+                     m_phcA, m_phcRa, m_nfffDistance })
         connect(e, &QLineEdit::editingFinished, this, applyCb);
     for (auto *s : { m_lambdaDiv, m_rcwaNx, m_rcwaNy, m_rcwaLayers,
                      m_fmmHarmonics, m_tpaMatId, m_psPoints,
                      m_spPorts, m_spPortIn, m_spPortOut })
         connect(s, &QSpinBox::valueChanged, this, applyCb);
     connect(m_fmmLi, &QCheckBox::toggled, this, applyCb);
+    connect(m_metaPhasePanel, &MetaPhasePanel::edited, this, applyCb);
+    connect(m_metaDesignPanel, &MetaDesignPanel::edited, this, applyCb);
     connect(m_tpaEnable, &QCheckBox::toggled, this, applyCb);
     connect(m_psEnable, &QCheckBox::toggled, this, applyCb);
     // モード別セクションのチェック群 (Ring / 導波路 / MZI / PhC / S パラメータ)
@@ -1331,6 +1402,35 @@ OpticalTab::OpticalTab(Project *project, QWidget *parent)
                                      .arg(o.rcwaPeriodX, 0, 'g', 6)
                                      .arg(o.rcwaPeriodY, 0, 'g', 6));
     });
+    connect(m_metaToRcwa, &QPushButton::clicked, this, [this] {
+        apply();                       // 編集中の寸法を取り込んでから変換する
+        OpticalOpts &o = m_p->optical();
+        const int layer = m_metaRcwaLayer->value();
+        const int rc = applyRcwaMetasurface(o, layer);
+        if (rc != 0) {
+            m_metaRcwaStatus->setStyleSheet("color: #C42B1C;");
+            m_metaRcwaStatus->setText(I18n::tr(rc == 1 ? "optm_meta_rcwa_bad"
+                                                       : "optm_phc_rcwa_layer_err"));
+            return;
+        }
+        refresh();
+        apply();
+        auto num = [](double v) { return QString::number(v, 'g', 6); };
+        const QString what = o.metaShape == 2
+            ? I18n::tr("optm_meta_rcwa_cross").arg(num(o.metaCrossL_nm), num(o.metaCrossW_nm))
+            : I18n::tr("optm_meta_rcwa_circle").arg(num(o.metaDiameter_nm));
+        QString msg = I18n::tr("optm_meta_rcwa_done")
+                          .arg(QString::number(layer), what, num(o.rcwaPeriodX));
+        // 柱と穴の違いは ε1 / ε2 の大小だけ。誘電率は変えずに食い違いを知らせる
+        const bool ok = rcwaMetaContrastOk(o, layer);
+        if (!ok) {
+            const RcwaLayer &l = o.rcwaLayerList[layer - 1];
+            msg += QLatin1Char('\n') + I18n::tr("optm_meta_rcwa_contrast")
+                       .arg(QString::number(layer), num(l.eps1), num(l.eps2));
+        }
+        m_metaRcwaStatus->setStyleSheet(ok ? QString() : QStringLiteral("color: #C42B1C;"));
+        m_metaRcwaStatus->setText(msg);
+    });
     connect(m_rcwaShapeDel, &QPushButton::clicked, this, [this] {
         const int row = m_rcwaShapes->currentRow();
         QVector<RcwaShape> &ss = m_p->optical().rcwaShapes;
@@ -1357,6 +1457,7 @@ OpticalTab::OpticalTab(Project *project, QWidget *parent)
     });
 
     connect(project, &Project::loaded, this, &OpticalTab::refresh);
+    connect(project, &Project::loaded, m_metaPhasePanel, &MetaPhasePanel::clearResults);
     refresh();
     // refresh() でモード index が変わらなかった場合も初期表示を確定させる
     updateModeSections();
@@ -1427,7 +1528,12 @@ void OpticalTab::apply()
     o.mziElectro = m_mziElectro->isChecked();
     o.metaPeriod_nm = m_metaPeriod->text().toDouble();
     o.metaShape = m_metaShape->currentIndex();
+    o.metaDiameter_nm = m_metaD->text().toDouble();
+    o.metaCrossL_nm = m_metaL->text().toDouble();
+    o.metaCrossW_nm = m_metaW->text().toDouble();
     o.metaPhase = m_metaPhase->currentIndex();
+    m_metaPhasePanel->apply();
+    m_metaDesignPanel->apply();
     o.phcLattice = m_phcLattice->currentIndex();
     o.phcA_nm = m_phcA->text().toDouble();
     o.phcRoverA = m_phcRa->text().toDouble();
@@ -1613,9 +1719,10 @@ void OpticalTab::refreshRcwaPoles()
     m_updating = wasUpdating;
 }
 
-// ── RCWA 円・楕円 ───────────────────────────────────────────────────────────
+// ── RCWA 円・楕円・矩形 ───────────────────────────────────────────────────────────
 // 層番号は層テーブルの行番号 (1 始まり、先頭/末尾の半無限層は不可)。
-// ry 列が空欄なら円 (半径 = rx 列)、値があれば楕円。不正な形状や範囲外の
+// 種類が「円・楕円」なら ry 列が空欄で円 (半径 = rx 列)、値があれば楕円。
+// 「矩形」なら rx / ry 列は全幅 wx / wy で、ry 列が空欄なら正方形。不正な形状や範囲外の
 // rcwaraster があれば OfdIO 側の isValidRcwaOptions() ゲートが RCWA 行の
 // 書き出しを丸ごと止める (層が不正なときと同じ扱い)。
 QStringList OpticalTab::applyRcwaShapes()
@@ -1631,16 +1738,18 @@ QStringList OpticalTab::applyRcwaShapes()
         };
         RcwaShape sh;
         sh.layer = cellText(0).toInt();
-        sh.cx_nm = cellText(1).toDouble();
-        sh.cy_nm = cellText(2).toDouble();
-        sh.rx_nm = cellText(3).toDouble();
-        const QString ry = cellText(4);
-        sh.ellipse = !ry.isEmpty();
-        sh.ry_nm = sh.ellipse ? ry.toDouble() : sh.rx_nm;
+        auto *kind = qobject_cast<QComboBox *>(m_rcwaShapes->cellWidget(r, 1));
+        sh.rect = kind && kind->currentIndex() == 1;
+        sh.cx_nm = cellText(2).toDouble();
+        sh.cy_nm = cellText(3).toDouble();
+        sh.rx_nm = cellText(4).toDouble();
+        const QString ry = cellText(5);
+        sh.ellipse = !sh.rect && !ry.isEmpty();
+        sh.ry_nm = !ry.isEmpty() ? ry.toDouble() : sh.rx_nm;
         const bool ok = isValidRcwaShape(sh, nLayers, o.rcwaPeriodX, o.rcwaPeriodY);
         if (!ok)
             warns << I18n::tr("opt_rcwa_warn_shape").arg(r + 1).arg(nLayers - 1);
-        for (int c = 0; c < 5; ++c) {
+        for (int c = 0; c < 6; ++c) {
             if (QTableWidgetItem *it = m_rcwaShapes->item(r, c))
                 it->setForeground(ok ? QBrush() : QBrush(QColor("#C42B1C")));
         }
@@ -1668,15 +1777,26 @@ void OpticalTab::refreshRcwaShapes()
     const int nLayers = o.rcwaLayerList.size();
     m_rcwaShapes->setRowCount(ss.size());
     for (int r = 0; r < ss.size(); ++r) {
-        const QString v[5] = {
-            QString::number(ss[r].layer),
+        const QString v[6] = {
+            QString::number(ss[r].layer), QString(),
             QString::number(ss[r].cx_nm, 'g', 8),
             QString::number(ss[r].cy_nm, 'g', 8),
             QString::number(ss[r].rx_nm, 'g', 8),
-            ss[r].ellipse ? QString::number(ss[r].ry_nm, 'g', 8) : QString() };
+            (ss[r].ellipse || ss[r].rect) ? QString::number(ss[r].ry_nm, 'g', 8) : QString() };
         const bool ok = isValidRcwaShape(ss[r], nLayers, o.rcwaPeriodX,
                                          o.rcwaPeriodY);
-        for (int c = 0; c < 5; ++c) {
+        // 行のコンボは使い回す (差し替えると古いコンボが削除されるまで残る)
+        auto *kind = qobject_cast<QComboBox *>(m_rcwaShapes->cellWidget(r, 1));
+        if (!kind) {
+            kind = new QComboBox(m_rcwaShapes);
+            kind->addItem(I18n::tr("opt_rcwa_shape_round"));
+            kind->addItem(I18n::tr("opt_rcwa_shape_rect"));
+            connect(kind, &QComboBox::currentIndexChanged, this, [this] { apply(); });
+            m_rcwaShapes->setCellWidget(r, 1, kind);
+        }
+        kind->setCurrentIndex(ss[r].rect ? 1 : 0);
+        for (int c = 0; c < 6; ++c) {
+            if (c == 1) continue;      // 種類はコンボ
             auto *it = new QTableWidgetItem(v[c]);
             it->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
             if (!ok) it->setForeground(QBrush(QColor("#C42B1C")));
@@ -1685,6 +1805,20 @@ void OpticalTab::refreshRcwaShapes()
     }
     m_rcwaRaster->setValue(o.rcwaRaster);
     m_updating = wasUpdating;
+}
+
+void OpticalTab::setRunConfig(const RunConfig &cfg)
+{
+    m_metaPhasePanel->setRunConfig(cfg);
+    m_metaDesignPanel->setRunConfig(cfg);
+}
+
+void OpticalTab::updateMetaWidgetState()
+{
+    const bool cross = m_metaShape->currentIndex() == 2;
+    m_metaD->setEnabled(!cross);
+    m_metaL->setEnabled(cross);
+    m_metaW->setEnabled(cross);
 }
 
 void OpticalTab::updateTpaWidgetState()
@@ -1757,7 +1891,13 @@ void OpticalTab::refresh()
     m_mziElectro->setChecked(o.mziElectro);
     m_metaPeriod->setText(QString::number(o.metaPeriod_nm, 'g', 8));
     m_metaShape->setCurrentIndex(o.metaShape);
+    m_metaD->setText(QString::number(o.metaDiameter_nm, 'g', 8));
+    m_metaL->setText(QString::number(o.metaCrossL_nm, 'g', 8));
+    m_metaW->setText(QString::number(o.metaCrossW_nm, 'g', 8));
+    updateMetaWidgetState();
     m_metaPhase->setCurrentIndex(o.metaPhase);
+    m_metaPhasePanel->refresh();
+    m_metaDesignPanel->refresh();
     m_phcLattice->setCurrentIndex(o.phcLattice);
     m_phcA->setText(QString::number(o.phcA_nm, 'g', 8));
     m_phcRa->setText(QString::number(o.phcRoverA, 'g', 8));

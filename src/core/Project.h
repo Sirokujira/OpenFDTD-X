@@ -79,9 +79,10 @@ struct RcwaPole {
     double ce_rad_s = 0.0;     // 共鳴周波数 (≥ 0。Drude なら 0)
 };
 
-// RCWA 層の断面の円・楕円 (1 形状)。OpenRCWA の
+// RCWA 層の断面の円・楕円・矩形 (1 形状)。OpenRCWA の
 //   rcwashape = <layer> circle  <cx[m]> <cy[m]> <r[m]>
 //   rcwashape = <layer> ellipse <cx[m]> <cy[m]> <rx[m]> <ry[m]>
+//   rcwashape = <layer> rect    <cx[m]> <cy[m]> <wx[m]> <wy[m]>   (全幅)
 // に 1:1 対応する (GUI は nm で保持し、書き出し時に ×1e-9 で m へ換算)。
 // 形状を 1 つ以上持つ層は、形状の和集合の内側が ε1・外側が ε2 になり、
 // RcwaLayer の fill / fill_y は使われない。形状は周期で折り返す (中心が端の
@@ -89,10 +90,12 @@ struct RcwaPole {
 struct RcwaShape {
     int    layer = 2;          // 層番号 (rcwaLayerList の 1 始まりの添字、2..N−1)
     bool   ellipse = false;    // false = 円 (半径 rx_nm、ry_nm は使わない)
+    bool   rect = false;       // true = 軸に平行な矩形 (ellipse は見ない)。
+                               // rx_nm / ry_nm は半径ではなく全幅 wx / wy
     double cx_nm = 0.0;        // 中心 [nm] (周期内の座標。範囲外は周期で折り返す)
     double cy_nm = 0.0;
-    double rx_nm = 100.0;      // 半径 [nm] (円の半径 / 楕円の x 半径)
-    double ry_nm = 100.0;      // 楕円の y 半径 [nm]
+    double rx_nm = 100.0;      // 半径 [nm] (円の半径 / 楕円の x 半径 / 矩形の全幅 wx)
+    double ry_nm = 100.0;      // 楕円の y 半径 / 矩形の全幅 wy [nm]
 };
 
 // レンズ面テーブルの 1 行 (レンズエディタタブ / 光解析タブが共有する)。
@@ -154,7 +157,7 @@ struct OpticalOpts {
     // θ = 90°) で意味が違う。既定 0 / 0 = 法線入射 (行を書かない)。
     double rcwaTheta_deg = 0.0;
     double rcwaPhi_deg = 0.0;
-    // 層の断面の円・楕円 (rcwashape 行)。既定は空 = 出力しない。形状が
+    // 層の断面の円・楕円・矩形 (rcwashape 行)。既定は空 = 出力しない。形状が
     // あれば 2D 格子で書き出す (rcwaNeeds2D)。
     QVector<RcwaShape> rcwaShapes;
     // 形状の層の格子の 1 軸あたりのセル数 (rcwaraster 行、4..1024)。
@@ -203,6 +206,19 @@ struct OpticalOpts {
     double  metaPeriod_nm = 400.0;   // 格子周期 [nm]
     int     metaShape = 0;           // 0=Pillar 1=Hole 2=Cross
     int     metaPhase = 0;           // 0=等位相 (flat lens) 1=偏向 2=渦光 (OAM)
+    // ナノ構造の寸法 [nm] (.ofdx には既定から変えたときだけ書く)
+    double  metaDiameter_nm = 200.0; // 柱 / 穴の直径
+    double  metaCrossL_nm = 300.0;   // 十字の腕の長さ (端から端まで)
+    double  metaCrossW_nm = 100.0;   // 十字の腕の幅
+    // 位相ライブラリの掃引範囲 (円の直径 / 十字の腕の長さ)
+    double  metaSweepFrom_nm = 100.0;
+    double  metaSweepTo_nm   = 300.0;
+    int     metaSweepPoints  = 9;
+    // 位相設計 (core/MetaDesign)。種類は metaPhase
+    double  metaAperture_um = 20.0;  // 円形開口の直径
+    double  metaFocal_um    = 50.0;  // レンズの焦点距離
+    double  metaAngle_deg   = 15.0;  // 偏向角
+    int     metaCharge      = 1;     // 渦光のトポロジカルチャージ
     // フォトニック結晶
     int     phcLattice = 0;          // 0=三角格子 1=正方格子 2=ハニカム
     double  phcA_nm = 430.0;         // 格子定数 a [nm]
@@ -282,6 +298,19 @@ bool rcwaLatticeCell(int lattice, double a_nm, double rOverA, int layer,
 // 置き換える (他の層の形状と、層の誘電率は変えない)。
 // 戻り値 0 = 反映した、1 = 格子の値が不正、2 = 層が 2..N−1 でない (何も変えない)。
 int applyRcwaLattice(OpticalOpts &o, int layer);
+// メタサーフェス節の単位セル (周期 p の正方格子、中心にナノ構造 1 つ)。
+// metaShape: 0 = 柱 / 1 = 穴 (どちらも直径 diameter の円。違いは層の ε1 / ε2 の
+// 大小だけ)、2 = 十字 (長さ L × 幅 W の矩形 2 つの和集合)。
+// 0 < diameter ≤ p、0 < W ≤ L ≤ p (使う寸法だけを見る) でなければ false。
+bool rcwaMetaCell(int metaShape, double period_nm, double diameter_nm,
+                  double crossL_nm, double crossW_nm, int layer,
+                  RcwaLatticeCell *out);
+// o のメタサーフェス設定を RCWA に反映する。変える範囲と戻り値は
+// applyRcwaLattice と同じ (1 = 寸法が不正、2 = 層が不正)。
+int applyRcwaMetasurface(OpticalOpts &o, int layer);
+// 層の ε1 / ε2 がナノ構造の選択と合っているか (柱・十字は ε1 > ε2、穴は
+// ε1 < ε2)。分散を与えた層は静的な値を使わないので判定せず true。
+bool rcwaMetaContrastOk(const OpticalOpts &o, int layer);
 // RCWA 設定全体 (層スタック + 分散極 + 形状 + rcwaraster) が orcwa へ
 // 渡せる状態か。.ofd 書き出し・実行ゲート・エンジン選択はこれで判定する。
 bool isValidRcwaOptions(const OpticalOpts &o);

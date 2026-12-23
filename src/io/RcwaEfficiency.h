@@ -14,6 +14,8 @@
 #include <QString>
 #include <QVector>
 
+#include <complex>
+
 namespace ofd {
 namespace rcwa {
 
@@ -64,6 +66,28 @@ struct Orders {
 // 見出し行・列の欠けた行・pol が TE/TM でない行は捨てる。
 Orders readOrders(const QString &csvPath);
 Orders parseOrders(const QString &text);
+
+// ── 回折次数ごとの複素電場振幅 (rcwa_amplitudes.csv) ──────────────────────
+// 書式はカーネル側 (`OpenRCWA/sol/rcwa_bridge.cpp`) の書き出しが正:
+//
+//     frequency[Hz],lambda[m],pol,m,n,rx_re,rx_im,…,rz_im,tx_re,…,tz_im
+//
+// 単位振幅の入射に対する比。時間規約 exp(-iωt)、位相の基準は反射が最初の界面・
+// 透過が最後の界面。古い orcwa はこのファイルを書かない (空になる)。
+struct AmplitudePoint {
+    double freqHz = 0.0, lambda_m = 0.0;
+    bool   te = true;
+    int    m = 0, n = 0;
+    std::complex<double> r[3], t[3];   // x, y, z
+};
+
+struct Amplitudes {
+    QVector<AmplitudePoint> points;
+    bool valid() const { return points.size() >= 1; }
+};
+
+Amplitudes readAmplitudes(const QString &csvPath);
+Amplitudes parseAmplitudes(const QString &text);
 
 } // namespace rcwa
 } // namespace ofd

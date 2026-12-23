@@ -79,7 +79,7 @@ bool ofd::rcwaNeeds2D(const OpticalOpts &o)
 bool ofd::isValidRcwaShape(const RcwaShape &shape, int nLayers,
                            double periodX_nm, double periodY_nm)
 {
-    const double ry = shape.ellipse ? shape.ry_nm : shape.rx_nm;
+    const double ry = (shape.ellipse || shape.rect) ? shape.ry_nm : shape.rx_nm;
     return shape.layer >= 2 && shape.layer <= nLayers - 1 &&
            std::isfinite(shape.cx_nm) && std::isfinite(shape.cy_nm) &&
            std::isfinite(shape.rx_nm) && std::isfinite(ry) &&
@@ -136,11 +136,9 @@ bool ofd::rcwaLatticeCell(int lattice, double a_nm, double rOverA, int layer,
     return true;
 }
 
-int ofd::applyRcwaLattice(OpticalOpts &o, int layer)
+// セルの周期と形状を o の RCWA 設定へ反映する (対象層の形状だけ置き換える)
+static int applyRcwaCell(OpticalOpts &o, int layer, const RcwaLatticeCell &c)
 {
-    RcwaLatticeCell c;
-    if (!rcwaLatticeCell(o.phcLattice, o.phcA_nm, o.phcRoverA, layer, &c))
-        return 1;
     if (layer < 2 || layer > o.rcwaLayerList.size() - 1)
         return 2;
     o.rcwaPeriodX = c.periodX_nm;
@@ -151,6 +149,62 @@ int ofd::applyRcwaLattice(OpticalOpts &o, int layer)
         if (sh.layer != layer) kept.push_back(sh);
     o.rcwaShapes = kept + c.shapes;
     return 0;
+}
+
+int ofd::applyRcwaLattice(OpticalOpts &o, int layer)
+{
+    RcwaLatticeCell c;
+    if (!rcwaLatticeCell(o.phcLattice, o.phcA_nm, o.phcRoverA, layer, &c))
+        return 1;
+    return applyRcwaCell(o, layer, c);
+}
+
+bool ofd::rcwaMetaCell(int metaShape, double period_nm, double diameter_nm,
+                       double crossL_nm, double crossW_nm, int layer,
+                       RcwaLatticeCell *out)
+{
+    // NaN は比較がすべて偽になるので、正の条件の否定で弾く
+    if (!out || !std::isfinite(period_nm) || !(period_nm > 0.0)) return false;
+    RcwaShape sh;
+    sh.layer = layer;
+    sh.cx_nm = sh.cy_nm = 0.5 * period_nm;
+    RcwaLatticeCell c;
+    c.periodX_nm = c.periodY_nm = period_nm;
+    if (metaShape == 0 || metaShape == 1) {
+        if (!(diameter_nm > 0.0 && diameter_nm <= period_nm)) return false;
+        sh.rx_nm = sh.ry_nm = 0.5 * diameter_nm;
+        c.shapes = { sh };
+    } else if (metaShape == 2) {
+        if (!(crossW_nm > 0.0 && crossW_nm <= crossL_nm && crossL_nm <= period_nm))
+            return false;
+        sh.rect = true;
+        sh.rx_nm = crossL_nm; sh.ry_nm = crossW_nm;
+        RcwaShape v = sh;
+        v.rx_nm = crossW_nm; v.ry_nm = crossL_nm;
+        c.shapes = { sh, v };
+    } else {
+        return false;
+    }
+    *out = c;
+    return true;
+}
+
+int ofd::applyRcwaMetasurface(OpticalOpts &o, int layer)
+{
+    RcwaLatticeCell c;
+    if (!rcwaMetaCell(o.metaShape, o.metaPeriod_nm, o.metaDiameter_nm,
+                      o.metaCrossL_nm, o.metaCrossW_nm, layer, &c))
+        return 1;
+    return applyRcwaCell(o, layer, c);
+}
+
+bool ofd::rcwaMetaContrastOk(const OpticalOpts &o, int layer)
+{
+    if (layer < 1 || layer > o.rcwaLayerList.size()) return false;
+    for (const RcwaPole &q : o.rcwaPoles)
+        if (q.layer == layer) return true;
+    const RcwaLayer &l = o.rcwaLayerList[layer - 1];
+    return o.metaShape == 1 ? l.eps1 < l.eps2 : l.eps1 > l.eps2;
 }
 
 bool ofd::isValidRcwaOptions(const OpticalOpts &o)

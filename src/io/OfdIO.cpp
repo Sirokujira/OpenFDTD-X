@@ -259,7 +259,8 @@ QString OfdIO::serialize(const Project &p)
     //   rcwalayer      = <eps1r> <eps2r> <fill> <厚さ[m]> [<eps1i> <eps2i> [<fill_y>]]
     //   rcwadispersion = <layer(1..)> <side(1|2)> <einf> <ae> <be> <ce>   [rad/s]
     //   rcwaincidence  = <θ[deg]> <φ[deg]>   (planewave より優先)
-    //   rcwashape      = <layer(2..)> circle <cx> <cy> <r> | ellipse <cx> <cy> <rx> <ry>  [m]
+    //   rcwashape      = <layer(2..)> circle <cx> <cy> <r> | ellipse <cx> <cy> <rx> <ry>
+    //                    | rect <cx> <cy> <wx> <wy>  [m] (矩形は全幅)
     //   rcwaraster     = <n>   (形状の層の格子、既定 64 は書かない)
     // 1D (rcwa2d = false かつ全層 fill_y = 1) なら従来どおり Nx Λx だけを書き、
     // 虚部・fill_y・分散が既定値のままなら行の書式も従来と 1 バイトも変えない。
@@ -296,13 +297,13 @@ QString OfdIO::serialize(const Project &p)
                                 p.planewave().enabled))
             out << "rcwaincidence = " << num(oo.rcwaTheta_deg) << " "
                 << num(oo.rcwaPhi_deg) << "\n";
-        // 円・楕円 (形状が無ければ書かない = 従来とバイト一致)
+        // 円・楕円・矩形 (形状が無ければ書かない = 従来とバイト一致)
         for (const RcwaShape &sh : oo.rcwaShapes) {
             out << "rcwashape = " << sh.layer
-                << (sh.ellipse ? " ellipse " : " circle ")
+                << (sh.rect ? " rect " : sh.ellipse ? " ellipse " : " circle ")
                 << num(sh.cx_nm * 1e-9) << " " << num(sh.cy_nm * 1e-9) << " "
                 << num(sh.rx_nm * 1e-9);
-            if (sh.ellipse)
+            if (sh.ellipse || sh.rect)
                 out << " " << num(sh.ry_nm * 1e-9);
             out << "\n";
         }
@@ -643,17 +644,20 @@ bool OfdIO::parse(const QString &text, Project &project, QString *err)
             project.optical().rcwaPhi_deg = d(1);
         }
         // rcwashape = <layer> circle <cx> <cy> <r> | ellipse <cx> <cy> <rx> <ry>
+        //             | rect <cx> <cy> <wx> <wy>
         // 形状名が分からない行は extraLines に残す (下の else) — 黙って捨てない
         else if (key == "rcwashape" &&
                  ((t.size() == 5 && t[1] == QLatin1String("circle")) ||
-                  (t.size() == 6 && t[1] == QLatin1String("ellipse")))) {
+                  (t.size() == 6 && (t[1] == QLatin1String("ellipse") ||
+                                    t[1] == QLatin1String("rect"))))) {
             RcwaShape sh;
             sh.layer = n(0);
             sh.ellipse = (t[1] == QLatin1String("ellipse"));
+            sh.rect = (t[1] == QLatin1String("rect"));
             sh.cx_nm = d(2) * 1e9;     // m → nm
             sh.cy_nm = d(3) * 1e9;
             sh.rx_nm = d(4) * 1e9;
-            sh.ry_nm = sh.ellipse ? d(5) * 1e9 : sh.rx_nm;
+            sh.ry_nm = (sh.ellipse || sh.rect) ? d(5) * 1e9 : sh.rx_nm;
             project.optical().rcwaShapes.push_back(sh);
         }
         else if (key == "rcwaraster" && t.size() >= 1) {
@@ -777,16 +781,16 @@ QByteArray OfdxIO::serialize(const Project &p, const QString &baseDir)
                     {"ce_rad_s", q.ce_rad_s} });
             rcwaObj["dispersion"] = poles;
         }
-        // 円・楕円 / rcwaraster — 既定 (形状なし / 64) ならキーを書かない
+        // 円・楕円・矩形 / rcwaraster — 既定 (形状なし / 64) ならキーを書かない
         if (!o.rcwaShapes.isEmpty()) {
             QJsonArray shapes;
             for (const RcwaShape &sh : o.rcwaShapes) {
                 QJsonObject so{
                     {"layer", sh.layer},
-                    {"type", sh.ellipse ? "ellipse" : "circle"},
+                    {"type", sh.rect ? "rect" : sh.ellipse ? "ellipse" : "circle"},
                     {"cx_nm", sh.cx_nm}, {"cy_nm", sh.cy_nm},
                     {"rx_nm", sh.rx_nm} };
-                if (sh.ellipse) so["ry_nm"] = sh.ry_nm;
+                if (sh.ellipse || sh.rect) so["ry_nm"] = sh.ry_nm;
                 shapes.append(so);
             }
             rcwaObj["shapes"] = shapes;
@@ -832,9 +836,32 @@ QByteArray OfdxIO::serialize(const Project &p, const QString &baseDir)
         opt["mzi"] = QJsonObject{
             {"delta_l_um", o.mziDeltaL_um},
             {"thermo", o.mziThermo}, {"electro", o.mziElectro} };
-        opt["metasurface"] = QJsonObject{
+        QJsonObject metaObj{
             {"period_nm", o.metaPeriod_nm},
             {"shape", o.metaShape}, {"phase", o.metaPhase} };
+        // 寸法は既定から変えたときだけ書く (触らなければ .ofdx は従来と同じ)
+        const OpticalOpts metaDef;
+        if (o.metaDiameter_nm != metaDef.metaDiameter_nm)
+            metaObj["diameter_nm"] = o.metaDiameter_nm;
+        if (o.metaCrossL_nm != metaDef.metaCrossL_nm)
+            metaObj["cross_length_nm"] = o.metaCrossL_nm;
+        if (o.metaCrossW_nm != metaDef.metaCrossW_nm)
+            metaObj["cross_width_nm"] = o.metaCrossW_nm;
+        if (o.metaSweepFrom_nm != metaDef.metaSweepFrom_nm)
+            metaObj["sweep_from_nm"] = o.metaSweepFrom_nm;
+        if (o.metaSweepTo_nm != metaDef.metaSweepTo_nm)
+            metaObj["sweep_to_nm"] = o.metaSweepTo_nm;
+        if (o.metaSweepPoints != metaDef.metaSweepPoints)
+            metaObj["sweep_points"] = o.metaSweepPoints;
+        if (o.metaAperture_um != metaDef.metaAperture_um)
+            metaObj["aperture_um"] = o.metaAperture_um;
+        if (o.metaFocal_um != metaDef.metaFocal_um)
+            metaObj["focal_um"] = o.metaFocal_um;
+        if (o.metaAngle_deg != metaDef.metaAngle_deg)
+            metaObj["angle_deg"] = o.metaAngle_deg;
+        if (o.metaCharge != metaDef.metaCharge)
+            metaObj["charge"] = o.metaCharge;
+        opt["metasurface"] = metaObj;
         opt["phc"] = QJsonObject{
             {"lattice", o.phcLattice}, {"a_nm", o.phcA_nm},
             {"r_over_a", o.phcRoverA},
@@ -1563,7 +1590,7 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
                 o.rcwaPoles.push_back(q);
             }
         }
-        // 円・楕円 / rcwaraster — 欠落していれば .ofd から読んだ値を残す
+        // 円・楕円・矩形 / rcwaraster — 欠落していれば .ofd から読んだ値を残す
         if (rc.contains("shapes")) {
             o.rcwaShapes.clear();
             for (const QJsonValue &v : rc["shapes"].toArray()) {
@@ -1571,11 +1598,12 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
                 RcwaShape sh;
                 sh.layer = so.value("layer").toInt(sh.layer);
                 sh.ellipse = (so.value("type").toString() == QLatin1String("ellipse"));
+                sh.rect = (so.value("type").toString() == QLatin1String("rect"));
                 sh.cx_nm = so.value("cx_nm").toDouble(sh.cx_nm);
                 sh.cy_nm = so.value("cy_nm").toDouble(sh.cy_nm);
                 sh.rx_nm = so.value("rx_nm").toDouble(sh.rx_nm);
-                sh.ry_nm = sh.ellipse ? so.value("ry_nm").toDouble(sh.rx_nm)
-                                      : sh.rx_nm;
+                sh.ry_nm = (sh.ellipse || sh.rect)
+                    ? so.value("ry_nm").toDouble(sh.rx_nm) : sh.rx_nm;
                 o.rcwaShapes.push_back(sh);
             }
         }
@@ -1640,6 +1668,16 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
         o.metaPeriod_nm = meta.value("period_nm").toDouble(o.metaPeriod_nm);
         o.metaShape = qBound(0, meta.value("shape").toInt(o.metaShape), 2);
         o.metaPhase = qBound(0, meta.value("phase").toInt(o.metaPhase), 2);
+        o.metaDiameter_nm = meta.value("diameter_nm").toDouble(o.metaDiameter_nm);
+        o.metaCrossL_nm = meta.value("cross_length_nm").toDouble(o.metaCrossL_nm);
+        o.metaCrossW_nm = meta.value("cross_width_nm").toDouble(o.metaCrossW_nm);
+        o.metaSweepFrom_nm = meta.value("sweep_from_nm").toDouble(o.metaSweepFrom_nm);
+        o.metaSweepTo_nm = meta.value("sweep_to_nm").toDouble(o.metaSweepTo_nm);
+        o.metaAperture_um = meta.value("aperture_um").toDouble(o.metaAperture_um);
+        o.metaFocal_um = meta.value("focal_um").toDouble(o.metaFocal_um);
+        o.metaAngle_deg = meta.value("angle_deg").toDouble(o.metaAngle_deg);
+        o.metaCharge = qBound(-20, meta.value("charge").toInt(o.metaCharge), 20);
+        o.metaSweepPoints = qBound(2, meta.value("sweep_points").toInt(o.metaSweepPoints), 201);
         const QJsonObject phc = opt["phc"].toObject();
         o.phcLattice = qBound(0, phc.value("lattice").toInt(o.phcLattice), 2);
         o.phcA_nm = phc.value("a_nm").toDouble(o.phcA_nm);

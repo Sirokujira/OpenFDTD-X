@@ -136,5 +136,46 @@ Orders readOrders(const QString &csvPath)
     return parseOrders(ts.readAll());
 }
 
+Amplitudes parseAmplitudes(const QString &text)
+{
+    Amplitudes out;
+    static const QRegularExpression sep(QStringLiteral("[,;\\s]+"));
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (const QString &raw : lines) {
+        const QStringList parts = raw.trimmed().split(sep, Qt::SkipEmptyParts);
+        if (parts.size() < 17) continue;
+        const QString pol = parts[2].toUpper();
+        if (pol != QLatin1String("TE") && pol != QLatin1String("TM")) continue;   // 見出し行
+        AmplitudePoint p;
+        p.te = (pol == QLatin1String("TE"));
+        bool all = true;
+        auto num = [&](int k) {
+            bool ok = false;
+            const double v = parts[k].toDouble(&ok);
+            all = all && ok && std::isfinite(v);
+            return v;
+        };
+        p.freqHz = num(0);
+        p.lambda_m = num(1);
+        bool okM = false, okN = false;
+        p.m = parts[3].toInt(&okM);
+        p.n = parts[4].toInt(&okN);
+        for (int c = 0; c < 3; ++c) {
+            p.r[c] = { num(5 + 2 * c), num(6 + 2 * c) };
+            p.t[c] = { num(11 + 2 * c), num(12 + 2 * c) };
+        }
+        if (all && okM && okN) out.points.push_back(p);
+    }
+    return out;
+}
+
+Amplitudes readAmplitudes(const QString &csvPath)
+{
+    QFile f(csvPath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return Amplitudes();
+    QTextStream ts(&f);
+    return parseAmplitudes(ts.readAll());
+}
+
 } // namespace rcwa
 } // namespace ofd

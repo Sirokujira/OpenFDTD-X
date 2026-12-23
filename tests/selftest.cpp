@@ -111,6 +111,10 @@
 #include "core/SeriesCompare.h"
 #include "em/Directivity.h"
 #include "io/RcwaEfficiency.h"
+#include "core/MetaPhase.h"
+#include "core/MetaDesign.h"
+#include <QEventLoop>
+#include <complex>
 #include "io/SeriesCsv.h"
 #include "io/BandSpectrumCsv.h"
 #include "optics/DispersionModels.h"
@@ -845,7 +849,7 @@ static void compareProjects(const Project &a, const Project &b)
           "rcwashape count round-trip");
     for (int i = 0; i < qMin(oa.rcwaShapes.size(), ob.rcwaShapes.size()); ++i) {
         const RcwaShape &x = oa.rcwaShapes[i], &y = ob.rcwaShapes[i];
-        check(x.layer == y.layer && x.ellipse == y.ellipse &&
+        check(x.layer == y.layer && x.ellipse == y.ellipse && x.rect == y.rect &&
               nearlyEq(x.cx_nm, y.cx_nm) && nearlyEq(x.cy_nm, y.cy_nm) &&
               nearlyEq(x.rx_nm, y.rx_nm) && nearlyEq(x.ry_nm, y.ry_nm),
               "rcwashape params round-trip");
@@ -6165,6 +6169,490 @@ static void testRcwaLatticeCell()
     }
 }
 
+// RCWA の矩形 (rcwashape rect) と、メタサーフェス節 → RCWA の単位セル。
+static void testRcwaMetaCell()
+{
+    g_file = "rcwa-meta";
+    const double nan = std::nan("");
+    auto stack = [](Project &p) {
+        OpticalOpts &o = p.optical();
+        o.solver = OpticalSolver::RCWA;
+        o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                            RcwaLayer{ 4.0, 1.0, 0.5, 200.0 },
+                            RcwaLayer{ 1.0, 4.0, 0.5, 100.0 },
+                            RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+    };
+
+    // (a) 矩形の妥当性 (全幅 ≤ 周期) と .ofd / .ofdx の往復
+    {
+        RcwaShape q;
+        q.layer = 2; q.rect = true;
+        q.cx_nm = 250.0; q.cy_nm = 200.0; q.rx_nm = 500.0; q.ry_nm = 100.0;
+        check(isValidRcwaShape(q, 3, 500, 400), "rcwa-meta: rect wx = period valid");
+        q.ry_nm = 401.0;
+        check(!isValidRcwaShape(q, 3, 500, 400), "rcwa-meta: rect wy > period invalid");
+        q.ry_nm = 0.0;
+        check(!isValidRcwaShape(q, 3, 500, 400), "rcwa-meta: rect wy = 0 invalid");
+        q.ry_nm = 100.0;
+
+        Project p;
+        stack(p);
+        p.optical().rcwaPeriodX = 500.0;
+        p.optical().rcwaPeriodY = 400.0;
+        p.optical().rcwa2d = true;
+        p.optical().rcwaShapes = { q };
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("\nrcwashape = 2 rect 2.5e-07 2e-07 5e-07 1e-07\n"),
+              "rcwa-meta: rect line (layer rect cx cy wx wy in m, full widths)");
+        QTemporaryDir dir;
+        const QString ofdPath = dir.filePath("r.ofd"), ofdxPath = dir.filePath("r.ofdx");
+        QFile f(ofdPath);
+        check(f.open(QIODevice::WriteOnly | QIODevice::Text), "rcwa-meta: temp file");
+        f.write(out.toUtf8());
+        f.close();
+        Project p2;
+        QString err;
+        check(OfdIO::load(ofdPath, p2, &err), "rcwa-meta: rect .ofd loads");
+        check(p2.extraLines().isEmpty(), "rcwa-meta: rect line is not an unknown line");
+        compareProjects(p, p2);
+        check(OfdIO::serialize(p2) == out, "rcwa-meta: rect .ofd byte round-trip");
+        check(OfdxIO::save(ofdxPath, p), "rcwa-meta: rect .ofdx saves");
+        Project p3;
+        stack(p3);
+        check(OfdxIO::load(ofdxPath, p3), "rcwa-meta: rect .ofdx loads");
+        check(p3.optical().rcwaShapes.size() == 1 && p3.optical().rcwaShapes[0].rect &&
+                  !p3.optical().rcwaShapes[0].ellipse &&
+                  p3.optical().rcwaShapes[0].rx_nm == 500.0 &&
+                  p3.optical().rcwaShapes[0].ry_nm == 100.0,
+              "rcwa-meta: rect .ofdx round-trip");
+    }
+    // (b) 単位セル: 柱・穴は直径 D の円 1 つ、十字は L × W と W × L の矩形
+    {
+        RcwaLatticeCell c;
+        for (int shape : { 0, 1 }) {
+            check(rcwaMetaCell(shape, 400, 200, nan, nan, 3, &c) &&
+                      c.periodX_nm == 400 && c.periodY_nm == 400 && c.shapes.size() == 1 &&
+                      !c.shapes[0].rect && !c.shapes[0].ellipse && c.shapes[0].layer == 3 &&
+                      c.shapes[0].rx_nm == 100 && c.shapes[0].cx_nm == 200 &&
+                      c.shapes[0].cy_nm == 200,
+                  "rcwa-meta: pillar / hole = centered circle of radius D/2");
+        }
+        check(rcwaMetaCell(2, 400, nan, 300, 100, 2, &c) && c.shapes.size() == 2 &&
+                  c.shapes[0].rect && c.shapes[1].rect &&
+                  c.shapes[0].rx_nm == 300 && c.shapes[0].ry_nm == 100 &&
+                  c.shapes[1].rx_nm == 100 && c.shapes[1].ry_nm == 300 &&
+                  c.shapes[0].cx_nm == 200 && c.shapes[1].cy_nm == 200,
+              "rcwa-meta: cross = two centered rectangles");
+        check(rcwaMetaCell(0, 400, 400, 0, 0, 2, &c), "rcwa-meta: D = period accepted");
+        check(rcwaMetaCell(2, 400, 0, 400, 400, 2, &c), "rcwa-meta: L = W = period accepted");
+        c.periodX_nm = 7.0;
+        check(!rcwaMetaCell(0, 400, 401, 0, 0, 2, &c) && !rcwaMetaCell(1, 400, 0, 0, 0, 2, &c) &&
+                  !rcwaMetaCell(0, 400, nan, 0, 0, 2, &c),
+              "rcwa-meta: bad diameter rejected");
+        check(!rcwaMetaCell(2, 400, 0, 401, 100, 2, &c) &&
+                  !rcwaMetaCell(2, 400, 0, 100, 200, 2, &c) &&
+                  !rcwaMetaCell(2, 400, 0, 300, 0, 2, &c) &&
+                  !rcwaMetaCell(2, 400, 0, nan, 100, 2, &c),
+              "rcwa-meta: bad cross sizes rejected");
+        check(!rcwaMetaCell(0, 0, 1, 0, 0, 2, &c) && !rcwaMetaCell(0, nan, 1, 0, 0, 2, &c) &&
+                  !rcwaMetaCell(3, 400, 200, 300, 100, 2, &c) &&
+                  !rcwaMetaCell(0, 400, 200, 300, 100, 2, nullptr),
+              "rcwa-meta: bad period / shape / output rejected");
+        check(c.periodX_nm == 7.0, "rcwa-meta: rejected input leaves output untouched");
+    }
+    // (c) 反映: 対象層だけ置き換え、誘電率は変えない。食い違いは判定できる
+    {
+        Project p;
+        stack(p);
+        OpticalOpts &o = p.optical();
+        RcwaShape keep;
+        keep.layer = 3; keep.rx_nm = keep.ry_nm = 50.0;
+        RcwaShape old = keep;
+        old.layer = 2;
+        o.rcwaShapes = { old, keep };
+        o.metaShape = 2;
+        check(applyRcwaMetasurface(o, 2) == 0 && applyRcwaMetasurface(o, 2) == 0,
+              "rcwa-meta: apply ok (twice)");
+        check(o.rcwaPeriodX == 400 && o.rcwaPeriodY == 400 && o.rcwa2d &&
+                  o.rcwaShapes.size() == 3 && o.rcwaShapes[0].layer == 3 &&
+                  o.rcwaShapes[1].rect && o.rcwaShapes[2].rect && isValidRcwaOptions(o),
+              "rcwa-meta: apply replaces only the target layer and is valid");
+        check(o.rcwaLayerList[1].eps1 == 4.0 && o.rcwaLayerList[1].eps2 == 1.0,
+              "rcwa-meta: apply keeps the permittivities");
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("\nrcwashape = 2 rect 2e-07 2e-07 3e-07 1e-07\n") &&
+                  out.contains("\nrcwashape = 2 rect 2e-07 2e-07 1e-07 3e-07\n"),
+              "rcwa-meta: cross lines");
+        check(rcwaMetaContrastOk(o, 2) && !rcwaMetaContrastOk(o, 3),
+              "rcwa-meta: cross needs eps1 > eps2");
+        o.metaShape = 1;
+        check(!rcwaMetaContrastOk(o, 2) && rcwaMetaContrastOk(o, 3),
+              "rcwa-meta: hole needs eps1 < eps2");
+        RcwaPole pole;
+        pole.layer = 2;
+        o.rcwaPoles = { pole };
+        check(rcwaMetaContrastOk(o, 2), "rcwa-meta: dispersive layer is not judged");
+        check(applyRcwaMetasurface(o, 1) == 2 && applyRcwaMetasurface(o, 4) == 2,
+              "rcwa-meta: semi-infinite layers rejected");
+        o.metaDiameter_nm = 500.0;
+        check(applyRcwaMetasurface(o, 2) == 1 && o.rcwaShapes.size() == 3 &&
+                  o.rcwaShapes[1].rect,
+              "rcwa-meta: rejected apply changes nothing");
+    }
+    // (d) 既定の寸法は .ofdx に書かず、.ofd は寸法では変わらない
+    {
+        Project p, q;
+        p.optical().solver = q.optical().solver = OpticalSolver::RCWA;
+        q.optical().metaDiameter_nm = 123.0;
+        q.optical().metaCrossL_nm = 321.0;
+        q.optical().metaCrossW_nm = 45.0;
+        check(OfdIO::serialize(p) == OfdIO::serialize(q),
+              "rcwa-meta: metasurface sizes alone do not change the .ofd");
+        QTemporaryDir dir;
+        auto meta = [&dir](const Project &pr) {
+            const QString path = dir.filePath("m.ofdx");
+            OfdxIO::save(path, pr);
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly)) return QJsonObject();
+            return QJsonDocument::fromJson(f.readAll()).object()
+                .value("optical").toObject().value("metasurface").toObject();
+        };
+        check(meta(p).size() == 3 && meta(p).contains("period_nm"),
+              "rcwa-meta: default sizes write no new .ofdx keys");
+        check(meta(q).size() == 6 && meta(q).value("diameter_nm").toDouble() == 123.0,
+              "rcwa-meta: changed sizes are written");
+    }
+}
+
+// メタサーフェスの位相ライブラリ: 複素振幅 CSV の読み取り、寸法の掃引、位相の展開
+static void testMetaPhase()
+{
+    g_file = "meta-phase";
+    // 書式はカーネルの writer が正 (17 列)
+    const rcwa::Amplitudes a = rcwa::parseAmplitudes(QStringLiteral(
+        "frequency[Hz],lambda[m],pol,m,n,rx_re,rx_im,ry_re,ry_im,rz_re,rz_im,"
+        "tx_re,tx_im,ty_re,ty_im,tz_re,tz_im\n"
+        "4e14,7.5e-07,TE,0,0,1,2,3,4,5,6,7,8,9,10,11,12\n"
+        "4e14,7.5e-07,TM,-1,1,1,2,3,4,5,6,7,8,9,10,11,-12\n"
+        "4e14,7.5e-07,TE,0,0,1,2,3,4,5,6,7,8,9,10,11\n"
+        "4e14,7.5e-07,XX,0,0,1,2,3,4,5,6,7,8,9,10,11,12\n"
+        "4e14,7.5e-07,TE,0,0,1,2,3,4,5,6,7,8,9,nan,11,12\n"));
+    check(a.points.size() == 2 && a.points[0].te && !a.points[1].te,
+          "meta-phase: header, short, unknown-pol and nan rows are dropped");
+    check(a.points.size() == 2
+              && a.points[0].r[0] == std::complex<double>(1, 2)
+              && a.points[0].r[2] == std::complex<double>(5, 6)
+              && a.points[0].t[0] == std::complex<double>(7, 8)
+              && a.points[1].t[2] == std::complex<double>(11, -12)
+              && a.points[1].m == -1 && a.points[1].n == 1,
+          "meta-phase: the 17 columns land where the kernel writes them");
+    check(!rcwa::readAmplitudes(QStringLiteral("/nonexistent/a.csv")).valid(),
+          "meta-phase: a missing file (older orcwa) yields nothing");
+
+    // 位相の展開: 真の位相 50° 刻みで 0 → 400° を (−180, 180] に畳んで渡す
+    const double pi = 3.14159265358979323846, f0 = 4e14;
+    auto run = [&](double size, double deg, double ux, double uy, double t0, bool te) {
+        MetaPhaseRun r;
+        r.size_nm = size;
+        rcwa::AmplitudePoint p;
+        p.freqHz = f0;
+        p.te = te;
+        const std::complex<double> v = std::polar(std::sqrt(t0), deg * pi / 180.0);
+        p.t[0] = v * ux;
+        p.t[1] = v * uy;
+        r.amps.points = { p };
+        rcwa::OrderPoint o;
+        o.freqHz = f0;
+        o.te = te;
+        o.t = t0;
+        r.orders.points = { o };
+        return r;
+    };
+    QVector<MetaPhaseRun> runs;
+    for (int i = 0; i <= 8; ++i) runs.push_back(run(100 + 10 * i, 50.0 * i, 0, 1, 0.9 - 0.05 * i, true));
+    const MetaPhaseLibrary lib = buildMetaPhaseLibrary(runs, f0, true, 0.0, 30.0);
+    check(lib.validCount() == 9 && nearlyEq(lib.coverage_deg(), 400.0)
+              && nearlyEq(lib.maxStep_deg(), 50.0) && nearlyEq(lib.points[8].phase_deg, 400.0),
+          "meta-phase: the phase is unwrapped across +-180 deg in size order");
+    check(nearlyEq(lib.minT0(), 0.5) && nearlyEq(lib.points[2].t0, 0.8),
+          "meta-phase: the zero-order transmittance comes from rcwa_orders.csv");
+    check(buildMetaPhaseLibrary(runs, f0, false, 0, 0).validCount() == 0
+              && buildMetaPhaseLibrary(runs, 1.1 * f0, true, 0, 0).validCount() == 0,
+          "meta-phase: another polarization or frequency is never mixed in");
+    // 欠けた点・振幅 0 の点は値を作らず、次の点は前の有効点から展開する
+    runs[3].amps.points.clear();
+    runs[5].amps.points[0].t[1] = 0.0;
+    const MetaPhaseLibrary gap = buildMetaPhaseLibrary(runs, f0, true, 0, 0);
+    check(gap.points.size() == 9 && gap.validCount() == 7 && !gap.points[3].ok
+              && !gap.points[5].ok && nearlyEq(gap.points[8].phase_deg, 400.0),
+          "meta-phase: missing points stay missing and do not break the unwrapping");
+    check(gap.toCsv().split(QLatin1Char('\n')).value(4) == QStringLiteral("130,failed,,")
+              && gap.toCsv().startsWith(QStringLiteral("size_nm,status,T0,phase_deg\n")),
+          "meta-phase: the CSV leaves failed values blank");
+    // 斜め入射: 偏波の横成分 (TE = (−sinφ, cosφ), TM ∝ (cosφ, sinφ)) へ射影する
+    const double c = std::cos(pi / 6), s = std::sin(pi / 6);
+    check(nearlyEq(buildMetaPhaseLibrary({ run(1, 70, -s, c, 0.5, true) }, f0, true, 20, 30)
+                       .points[0].phase_deg, 70.0)
+              && nearlyEq(buildMetaPhaseLibrary({ run(1, 70, c, s, 0.5, false) }, f0, false, 20, 30)
+                              .points[0].phase_deg, 70.0),
+          "meta-phase: oblique incidence projects onto the incident polarization");
+    check(MetaPhaseLibrary().coverage_deg() == 0.0 && MetaPhaseLibrary().minT0() == 0.0,
+          "meta-phase: an empty library reports zero");
+
+    // 掃引: 選んだ形の寸法だけを変えて対象層へ反映する
+    Project p;
+    OpticalOpts &o = p.optical();
+    o.solver = OpticalSolver::RCWA;
+    o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 }, RcwaLayer{ 1.0, 1.0, 0.5, 50.0 },
+                        RcwaLayer{ 4.0, 1.0, 0.5, 200.0 }, RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+    SweepRunner::applyPoint(p, SweepKind::MetaSize, 240.0, 3);
+    check(o.rcwaShapes.size() == 1 && o.rcwaShapes[0].layer == 3
+              && nearlyEq(o.rcwaShapes[0].rx_nm, 120.0) && !p.planewave().enabled,
+          "meta-phase: the sweep applies the diameter to the target layer");
+    o.metaShape = 2;
+    SweepRunner::applyPoint(p, SweepKind::MetaSize, 250.0, 3);
+    check(o.rcwaShapes.size() == 2 && nearlyEq(o.rcwaShapes[0].rx_nm, 250.0)
+              && nearlyEq(o.rcwaShapes[0].ry_nm, 100.0) && nearlyEq(o.metaDiameter_nm, 240.0),
+          "meta-phase: a cross sweeps the arm length and keeps the width");
+    check(SweepRunner::metaValuesOk(p, { 100.0, 400.0 }, 3)
+              && !SweepRunner::metaValuesOk(p, { 90.0, 200.0 }, 3)
+              && !SweepRunner::metaValuesOk(p, { 100.0, 401.0 }, 3)
+              && !SweepRunner::metaValuesOk(p, { 100.0, 200.0 }, 4)
+              && !SweepRunner::metaValuesOk(p, {}, 3),
+          "meta-phase: sizes beyond the cell and outer layers are refused up front");
+    {
+        QTemporaryDir dir;
+        SweepRunner sr;
+        SweepConfig cfg;
+        cfg.kind = SweepKind::MetaSize;
+        cfg.from = 100.0;
+        cfg.to = 900.0;
+        cfg.points = 3;
+        cfg.metaLayer = 3;
+        cfg.baseDir = dir.filePath("s");
+        check(!sr.start(p, cfg) && !QDir(cfg.baseDir).exists(),
+              "meta-phase: an out-of-range sweep does not start");
+    }
+    check(SweepRunner::pointLabel(SweepKind::MetaSize, 187.5) == QStringLiteral("187.5 nm"),
+          "meta-phase: point labels are in nm");
+}
+
+// メタサーフェスの位相設計: 目標位相、寸法の割り当て、スーパーセル、GDS
+static void testMetaDesign()
+{
+    g_file = "meta-design";
+    const double pi = 3.14159265358979323846;
+    // 直径 100 → 340 nm で位相 0 → 360°、透過率 1 の理想的なライブラリ
+    auto ideal = [](double span, double t0) {
+        MetaPhaseLibrary l;
+        for (int i = 0; i <= 12; ++i)
+            l.points.push_back({ 100.0 + 20.0 * i, true, t0, span * i / 12.0 });
+        return l;
+    };
+    const MetaPhaseLibrary full = ideal(360.0, 1.0);
+    MetaDesignSpec s;
+    s.period_nm = 400.0;
+    s.lambda_nm = 900.0;
+    s.exitIndex = 1.5;
+    s.aperture_um = 20.0;
+    s.focal_um = 30.0;
+
+    // レンズ: 位相 + 焦点までの光路 = 一定 (exp(-iωt) では位相と光路が足し算)
+    bool flat = true;
+    for (const double x : { 0.0, 2000.0, 7000.0, 9900.0 })
+        flat = flat && std::fabs(metaTargetPhase_deg(s, x, 0.5 * x)
+                                 + 360.0 * 1.5 / 900.0 * (std::hypot(std::hypot(x, 0.5 * x), 3e4) - 3e4)) < 1e-6;
+    check(flat, "meta-design: lens phase plus the path to the focus is constant");
+    const MetaDesign lens = designMetasurface(s, full);
+    check(lens.error == MetaDesignError::None && lens.sites.size() > 1900
+              && lens.sites.size() < 2000 && lens.efficiency > 0.999 && lens.rmsError_deg < 1.0,
+          "meta-design: a full-range library reproduces the lens phase");
+    bool inside = true, sizes = true;
+    double sx = 0.0;
+    for (const MetaSite &q : lens.sites) {
+        inside = inside && std::hypot(q.x_nm, q.y_nm) <= 10000.0;
+        sizes = sizes && q.size_nm >= 100.0 && q.size_nm <= 340.0;
+        sx += q.x_nm;
+    }
+    check(inside && sizes && std::fabs(sx) < 1e-3,
+          "meta-design: sites fill the circular aperture symmetrically");
+    // 割り当てた位相から球面波を足し合わせると、軸上の強度は z = f で最大になる
+    auto axis = [&](double z) {
+        std::complex<double> u = 0.0;
+        for (const MetaSite &q : lens.sites) {
+            const double r = std::sqrt(q.x_nm * q.x_nm + q.y_nm * q.y_nm + z * z);
+            u += std::polar(z / (r * r), q.phase_deg * pi / 180.0 + 2 * pi * 1.5 / 900.0 * r);
+        }
+        return std::norm(u);
+    };
+    check(axis(3e4) > 1.5 * axis(2.4e4) && axis(3e4) > 1.5 * axis(3.8e4),
+          "meta-design: the assigned phases focus at the requested distance");
+
+    // 偏向: x 方向の傾きが k sinθ
+    s.kind = MetaPhaseKind::Steering;
+    s.angle_deg = -20.0;
+    check(nearlyEq(metaTargetPhase_deg(s, 900.0, 123.0), 360.0 * 1.5 * std::sin(-20.0 * pi / 180.0)),
+          "meta-design: steering is a linear phase along x in the exit medium");
+    // 渦光: 1 周で 360° × ℓ
+    s.kind = MetaPhaseKind::Vortex;
+    s.charge = 2;
+    check(nearlyEq(metaTargetPhase_deg(s, 0.0, 5.0), 180.0)
+              && designMetasurface(s, full).efficiency > 0.999,
+          "meta-design: the vortex phase winds by 360 deg times the charge");
+
+    // 位相の範囲・透過率が足りなければ見積りが下がる
+    s.kind = MetaPhaseKind::Lens;
+    const MetaDesign half = designMetasurface(s, ideal(180.0, 1.0));
+    check(half.efficiency < 0.8 && half.efficiency > 0.3 && half.rmsError_deg > 20.0,
+          "meta-design: a 180 deg library gives a clearly lower estimate");
+    check(std::fabs(designMetasurface(s, ideal(360.0, 0.64)).efficiency - 0.64) < 1e-3,
+          "meta-design: the estimate scales with the transmittance");
+    // 失敗した点と、位相が飛ぶ区間は補間しない
+    MetaPhaseLibrary holes;
+    holes.points = { { 100, true, 1, 0 }, { 200, false, 0, 0 }, { 300, true, 1, 90 },
+                     { 310, true, 1, 260 } };
+    bool onlyPoints = true;
+    for (const MetaSite &q : designMetasurface(s, holes).sites)
+        onlyPoints = onlyPoints && (q.size_nm == 100 || q.size_nm == 300 || q.size_nm == 310);
+    check(onlyPoints, "meta-design: failed points and phase jumps are not interpolated");
+
+    // 設計できない条件
+    auto err = [&](MetaDesignSpec q) { return designMetasurface(q, full).error; };
+    MetaDesignSpec q = s;
+    q.focal_um = 2.0;
+    check(err(q) == MetaDesignError::Undersampled, "meta-design: too coarse a lattice is refused");
+    q = s; q.focal_um = 0.0;
+    check(err(q) == MetaDesignError::BadSpec, "meta-design: a zero focal length is refused");
+    q = s; q.focal_um = std::nan("");
+    check(err(q) == MetaDesignError::BadSpec, "meta-design: nan is refused");
+    q = s; q.aperture_um = 400.0; q.focal_um = 1e5;
+    check(err(q) == MetaDesignError::TooMany, "meta-design: too many sites are refused");
+    q = s; q.kind = MetaPhaseKind::Vortex; q.charge = 0;
+    check(err(q) == MetaDesignError::BadSpec, "meta-design: charge 0 is refused");
+    check(designMetasurface(s, MetaPhaseLibrary()).error == MetaDesignError::NoLibrary,
+          "meta-design: an empty library is refused");
+
+    // 出た光の分布 (スカラー回折)。円形開口の既知の値と比べる
+    {
+        MetaDesignSpec w = s;
+        w.kind = MetaPhaseKind::Lens;
+        w.exitIndex = 1.0;
+        w.aperture_um = 20.0;
+        w.focal_um = 60.0;                    // sinα = 0.164 (近軸とみなせる)
+        const MetaField a = metaDesignField(w, designMetasurface(w, full));
+        const double airy = 0.5145 * 0.9 / std::sin(std::atan(10.0 / 60.0));   // エアリー円盤
+        check(a.valid && !a.angular && std::fabs(a.idealFwhm / airy - 1.0) < 0.03
+                  && std::fabs(a.fwhm / airy - 1.0) < 0.03 && std::fabs(a.peakPos) < 1e-9
+                  && a.peak > 0.99 && a.peak < 1.01,
+              "meta-design: a lens focuses to the Airy width with full peak intensity");
+        // 光軸上: 近軸の閉形式 I ∝ (1/z²) sinc²(ψ/2), ψ = (k a²/2)(1/z − 1/f)。
+        // 開口が小さいと最大は焦点よりレンズ側に来る (焦点シフト)
+        auto shifted = [&](double a_um, double f_um) {
+            double best = -1.0, at = 0.0;
+            for (double z = 0.2 * f_um; z < 1.5 * f_um; z += 0.001 * f_um) {
+                const double h = 0.5 * pi / 0.9 * a_um * a_um * (1.0 / z - 1.0 / f_um);
+                const double sc = std::fabs(h) < 1e-9 ? 1.0 : std::sin(h) / h;
+                if (sc * sc / (z * z) > best) { best = sc * sc / (z * z); at = z; }
+            }
+            return at;
+        };
+        check(shifted(10.0, 60.0) < 52.0 && std::fabs(a.focus_um / shifted(10.0, 60.0) - 1.0) < 0.04,
+              "meta-design: the axial maximum shows the known focal shift");
+        MetaDesignSpec big = w;
+        big.aperture_um = 60.0;
+        big.focal_um = 90.0;
+        check(std::fabs(metaDesignField(big, designMetasurface(big, full)).focus_um - 90.0) < 1.5,
+              "meta-design: a larger lens is brightest at the designed focal length");
+        const MetaDesign dh = designMetasurface(w, ideal(180.0, 1.0));
+        const MetaField b = metaDesignField(w, dh);
+        check(std::fabs(b.cut[b.cut.size() / 2].y() - dh.efficiency) < 0.03,
+              "meta-design: the focal peak agrees with the efficiency estimate");
+
+        w.kind = MetaPhaseKind::Steering;
+        w.exitIndex = 1.5;
+        for (const double ang : { 17.0, -35.0 }) {
+            w.angle_deg = ang;
+            const MetaField c = metaDesignField(w, designMetasurface(w, ideal(360.0, 0.64)));
+            // 円形開口の遠方: 1.029 λ/(n D cosθ)
+            const double fw = 1.029 * 0.9 / (1.5 * 20.0 * std::cos(ang * pi / 180.0)) * 180.0 / pi;
+            check(c.angular && std::fabs(c.peakPos - ang) < 0.1
+                      && std::fabs(c.peak - 0.64) < 0.01 && std::fabs(c.fwhm / fw - 1.0) < 0.03,
+                  "meta-design: steering peaks at the designed angle with the aperture width");
+        }
+        w.kind = MetaPhaseKind::Vortex;
+        w.charge = 1;
+        const MetaField v = metaDesignField(w, designMetasurface(w, full));
+        // 一様な円形開口の ℓ = 1: 輪の最大は k n a sinθ = 2.46 付近
+        const double ring = std::asin(2.46 / (2 * pi * 1.5 / 0.9 * 10.0)) * 180.0 / pi;
+        check(v.center < 1e-3 * v.peak && std::fabs(std::fabs(v.peakPos) / ring - 1.0) < 0.05,
+              "meta-design: a vortex is dark on the axis with a ring at the expected angle");
+        check(!metaDesignField(w, MetaDesign()).valid, "meta-design: no design gives no field");
+    }
+
+    // 偏向の 1 周期: 角度は N 個の構造に収まる値へ丸め、符号で次数が決まる
+    s.kind = MetaPhaseKind::Steering;
+    s.angle_deg = 14.0;                       // λ/(n p sinθ) = 6.2 → N = 6
+    const MetaSteeringCell c = designSteeringCell(s, full);
+    check(c.error == MetaDesignError::None && c.sizes_nm.size() == 6 && c.order == 1
+              && std::fabs(c.angle_deg - std::asin(0.25) * 180.0 / pi) < 1e-9
+              && c.efficiency > 0.999,
+          "meta-design: the steering period holds a whole number of structures");
+    s.angle_deg = -14.0;
+    check(designSteeringCell(s, full).order == -1, "meta-design: a negative angle uses order -1");
+    s.angle_deg = 60.0;
+    check(designSteeringCell(s, full).error == MetaDesignError::Undersampled,
+          "meta-design: a period with fewer than 3 structures cannot be checked");
+
+    // スーパーセルの反映
+    OpticalOpts o;
+    o.solver = OpticalSolver::RCWA;
+    o.rcwaNx = 3;
+    o.metaPeriod_nm = 400.0;
+    o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 }, RcwaLayer{ 3.0, 2.0, 0.25, 50.0 },
+                        RcwaLayer{ 4.0, 1.0, 0.5, 200.0 }, RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+    OpticalOpts o1 = o;
+    check(applyRcwaMetaSupercell(o1, 3, { 100.0, 200.0, 300.0 }) == 0
+              && o1.rcwaPeriodX == 1200.0 && o1.rcwaPeriodY == 400.0 && o1.rcwaNx == 9
+              && o1.rcwaRaster == 192 && o1.rcwa2d && isValidRcwaOptions(o1),
+          "meta-design: the supercell scales the period, orders and raster");
+    int target = 0, stripe = 0;
+    for (const RcwaShape &h : o1.rcwaShapes) {
+        if (h.layer == 3 && nearlyEq(h.rx_nm, 50.0 * (target + 1))
+            && nearlyEq(h.cx_nm, 400.0 * target + 200.0)) ++target;
+        if (h.layer == 2 && h.rect && nearlyEq(h.rx_nm, 100.0) && nearlyEq(h.ry_nm, 400.0)
+            && nearlyEq(h.cx_nm, 400.0 * stripe + 50.0)) ++stripe;
+    }
+    check(target == 3 && stripe == 3 && o1.rcwaShapes.size() == 6,
+          "meta-design: other layers keep their pattern in every cell");
+    OpticalOpts o2 = o;
+    check(applyRcwaMetaSupercell(o2, 4, { 100.0 }) == 2
+              && applyRcwaMetaSupercell(o2, 3, { 500.0 }) == 1
+              && applyRcwaMetaSupercell(o2, 3, {}) == 1,
+          "meta-design: bad layers and sizes are refused");
+
+    // GDS: 往復しても円の面積と位置が保たれる
+    MetaDesign two;
+    two.sites = { { -200, 0, 150, 0, 0, 1 }, { 200, 0, 300, 0, 0, 1 } };
+    auto area = [](const GdsPolygon &g) {
+        double a = 0.0;
+        for (int i = 0; i + 1 < g.x_m.size(); ++i)
+            a += g.x_m[i] * g.y_m[i + 1] - g.x_m[i + 1] * g.y_m[i];
+        return 0.5 * a * 1e18;
+    };
+    GdsLibrary back;
+    check(GdsIO::parse(GdsIO::serialize(metaDesignToGds(two, 0, 0.0)), back)
+              && back.polygonCount() == 2
+              && std::fabs(area(back.structures[0].polygons[1]) / (pi * 150 * 150) - 1) < 1e-3
+              && std::fabs(area(back.structures[0].polygons[0]) / (pi * 75 * 75) - 1) < 1e-3,
+          "meta-design: circles keep their area through GDS");
+    const GdsLibrary cr = metaDesignToGds(two, 2, 100.0);
+    check(std::fabs(area(cr.structures[0].polygons[1]) - (2 * 300 * 100 - 100 * 100)) < 1e-6,
+          "meta-design: a cross is one polygon with the right area");
+    check(two.toCsv().split(QLatin1Char('\n')).value(1)
+              == QStringLiteral("-200,0,150,0.000,0.000,1"),
+          "meta-design: the layout CSV lists position and size");
+}
+
 // RCWA の円・楕円の層 (OpenRCWA の rcwashape / rcwaraster キー)。
 //   rcwashape  = <layer> circle  <cx[m]> <cy[m]> <r[m]>
 //   rcwashape  = <layer> ellipse <cx[m]> <cy[m]> <rx[m]> <ry[m]>
@@ -7952,6 +8440,16 @@ static void testOpticalModeSettings()
         o.metaPeriod_nm = 520.0;
         o.metaShape = 2;
         o.metaPhase = 1;
+        o.metaDiameter_nm = 250.0;
+        o.metaCrossL_nm = 410.0;
+        o.metaCrossW_nm = 130.0;
+        o.metaSweepFrom_nm = 90.0;
+        o.metaSweepTo_nm = 350.0;
+        o.metaSweepPoints = 27;
+        o.metaAperture_um = 33.0;
+        o.metaFocal_um = 12.5;
+        o.metaAngle_deg = -8.0;
+        o.metaCharge = -3;
         o.phcLattice = 1;
         o.phcA_nm = 390.0;
         o.phcRoverA = 0.25;
@@ -7999,6 +8497,13 @@ static void testOpticalModeSettings()
                   q.mziElectro, "optmode mzi round-trip");
             check(nearlyEq(q.metaPeriod_nm, 520.0) && q.metaShape == 2 &&
                   q.metaPhase == 1, "optmode metasurface round-trip");
+            check(nearlyEq(q.metaDiameter_nm, 250.0) && nearlyEq(q.metaCrossL_nm, 410.0) &&
+                  nearlyEq(q.metaCrossW_nm, 130.0), "optmode metasurface sizes round-trip");
+            check(nearlyEq(q.metaSweepFrom_nm, 90.0) && nearlyEq(q.metaSweepTo_nm, 350.0) &&
+                  q.metaSweepPoints == 27, "optmode metasurface sweep round-trip");
+            check(nearlyEq(q.metaAperture_um, 33.0) && nearlyEq(q.metaFocal_um, 12.5) &&
+                  nearlyEq(q.metaAngle_deg, -8.0) && q.metaCharge == -3,
+                  "optmode metasurface design round-trip");
             check(q.phcLattice == 1 && nearlyEq(q.phcA_nm, 390.0) &&
                   nearlyEq(q.phcRoverA, 0.25) && !q.phcBand && q.phcDefect,
                   "optmode phc round-trip");
@@ -8066,6 +8571,9 @@ static void testOpticalModeSettings()
             check(q.metaPeriod_nm == 400.0 && q.metaShape == 0 &&
                   q.metaPhase == 0,
                   "optmode legacy leaves metasurface defaults");
+            check(q.metaDiameter_nm == 200.0 && q.metaCrossL_nm == 300.0 &&
+                  q.metaCrossW_nm == 100.0,
+                  "optmode legacy leaves metasurface size defaults");
             check(q.phcLattice == 0 && q.phcA_nm == 430.0 &&
                   q.phcRoverA == 0.30 && q.phcBand && !q.phcDefect,
                   "optmode legacy leaves phc defaults");
@@ -10999,6 +11507,159 @@ static void testOrcwaIntegration()
         check(sym < 1e-3, "orcwa: triangular hole lattice gives TE ~ TM");
         check(e.valid() && e.worstEnergyError() < 1e-6,
               "orcwa: triangular hole lattice conserves energy (R + T = 1)");
+    }
+
+    // (6) メタサーフェス節の十字 (矩形 2 つ) を applyRcwaMetasurface で反映:
+    //     4 回対称なので法線入射で TE = TM、無損失で R + T = 1。腕 1 本だけ
+    //     (和集合が効いていない) なら複屈折になるので区別できる
+    {
+        Project p;
+        base(p);
+        OpticalOpts &o = p.optical();
+        o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                            RcwaLayer{ 4.0, 1.0, 0.5, 200.0 },
+                            RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+        o.metaShape = 2;
+        check(applyRcwaMetasurface(o, 2) == 0, "orcwa: metasurface cross applied");
+        auto split = [](const rcwa::Efficiency &e) {
+            double s = 0.0;
+            for (const rcwa::EfficiencyPoint &q : e.points)
+                s = std::max({ s, std::fabs(q.rTE - q.rTM), std::fabs(q.tTE - q.tTM) });
+            return s;
+        };
+        QString log;
+        const rcwa::Efficiency e =
+            rcwa::read(runCase(p, QStringLiteral("meta_cross"), &log) +
+                       QStringLiteral("/rcwa_efficiency.csv"));
+        check(log.contains("shaped layers : 1 (2 shapes, exact edges"),
+              "orcwa: the cross reaches the kernel as two exact rectangles");
+        check(e.valid() && split(e) < 1e-6 && e.worstEnergyError() < 1e-6,
+              "orcwa: the cross gives TE = TM and conserves energy");
+        o.rcwaShapes.removeLast();
+        const rcwa::Efficiency bar =
+            rcwa::read(runCase(p, QStringLiteral("meta_bar"), nullptr) +
+                       QStringLiteral("/rcwa_efficiency.csv"));
+        check(bar.valid() && split(bar) > 1e-3 && bar.worstEnergyError() < 1e-6,
+              "orcwa: a single arm is birefringent and conserves energy");
+    }
+    // (7) 位相ライブラリ: SweepRunner で寸法を振り、複素振幅から位相を求める
+    {
+        auto sweep = [&](Project &p, double from, double to, int n) {
+            static int k = 0;
+            static QTemporaryDir root;
+            SweepConfig cfg;
+            cfg.kind = SweepKind::MetaSize;
+            cfg.from = from;
+            cfg.to = to;
+            cfg.points = n;
+            cfg.metaLayer = 2;
+            cfg.run.kernel = Kernel::RCWA;
+            cfg.run.mode = RunMode::Solver;
+            cfg.run.threads = 2;
+            cfg.run.binaryDir = QFileInfo(bin).absolutePath();
+            cfg.baseDir = root.filePath(QStringLiteral("s%1").arg(++k));
+            SweepRunner sr;
+            QEventLoop loop;
+            bool ok = false;
+            QObject::connect(&sr, &SweepRunner::finished, &loop, [&](bool r) {
+                ok = r;
+                loop.quit();
+            }, Qt::QueuedConnection);
+            check(sr.start(p, cfg), "orcwa: the phase sweep starts");
+            loop.exec();
+            check(ok, "orcwa: every point of the phase sweep finishes");
+            QVector<MetaPhaseRun> runs;
+            for (const SweepResult &r : sr.results())
+                runs.push_back({ r.value,
+                                 rcwa::readAmplitudes(r.dir + "/rcwa_amplitudes.csv"),
+                                 rcwa::readOrders(r.dir + "/rcwa_orders.csv") });
+            return runs;
+        };
+        const double f0 = 3.5e14, lam = 2.99792458e17 / f0, d = 600.0;   // nm
+        auto setup = [&](Project &p, double epsIn, double epsOut) {
+            base(p);
+            p.general().f1min = p.general().f1max = f0;
+            p.general().f1div = 0;
+            OpticalOpts &o = p.optical();
+            o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                                RcwaLayer{ epsIn, epsOut, 0.5, d },
+                                RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+            o.metaPeriod_nm = 350.0;
+        };
+        // 膜の解析解 (法線入射、exp(-iωt)、透過の基準は最後の界面)
+        auto filmDeg = [&](double eps) {
+            const double pi = 3.14159265358979323846;
+            const std::complex<double> i(0, 1);
+            const double n1 = std::sqrt(eps), n2 = 1.5, dl = 2 * pi / lam * n1 * d;
+            const std::complex<double> b = std::cos(dl) - i * std::sin(dl) * n2 / n1;
+            const std::complex<double> c = -i * n1 * std::sin(dl) + n2 * std::cos(dl);
+            return std::arg(2.0 / (b + c)) * 180.0 / pi;
+        };
+        auto wrap = [](double x) { return std::fabs(x - 360.0 * std::round(x / 360.0)); };
+        Project flat;
+        setup(flat, 4.0, 4.0);
+        const QVector<MetaPhaseRun> fr = sweep(flat, 100.0, 300.0, 3);
+        for (const bool te : { true, false }) {
+            const MetaPhaseLibrary l = buildMetaPhaseLibrary(fr, f0, te, 0, 0);
+            check(l.validCount() == 3 && l.coverage_deg() < 1e-3
+                      && wrap(l.points[1].phase_deg - filmDeg(4.0)) < 1e-3,
+                  "orcwa: with no contrast every size gives the film's analytic phase");
+        }
+        // 高屈折率の柱: 太いほど実効屈折率が上がり位相が遅れる (exp(-iωt) で増える)。
+        // 細い側・太い側は「柱が無い / 全部埋まった」膜の間に入る
+        Project pil;
+        setup(pil, 6.0, 1.0);
+        const MetaPhaseLibrary te = buildMetaPhaseLibrary(sweep(pil, 60.0, 340.0, 15),
+                                                          f0, true, 0, 0);
+        bool rising = te.validCount() == 15;
+        for (int k = 1; rising && k < te.points.size(); ++k)
+            rising = te.points[k].phase_deg > te.points[k - 1].phase_deg;
+        check(rising, "orcwa: the transmission phase grows with the pillar diameter");
+        check(te.coverage_deg() > 150.0 && te.maxStep_deg() < 120.0
+                  && wrap(te.points[0].phase_deg - filmDeg(1.0)) < 15.0,
+              "orcwa: the library spans a wide phase range from the empty-layer limit");
+        check(pil.optical().rcwaShapes.isEmpty() && pil.optical().metaDiameter_nm == 200.0,
+              "orcwa: the sweep leaves the project unchanged");
+
+        // (8) 位相設計: 偏向の 1 周期をスーパーセルとして厳密に解く。光は設計した
+        //     側の次数へ行き、角度の符号を変えると反対側へ移る
+        Project tall;
+        setup(tall, 6.0, 1.0);
+        tall.optical().rcwaLayerList[1].thickness_nm = 900.0;
+        const MetaPhaseLibrary lib = buildMetaPhaseLibrary(sweep(tall, 80.0, 320.0, 13),
+                                                           f0, true, 0, 0);
+        MetaDesignSpec spec;
+        spec.kind = MetaPhaseKind::Steering;
+        spec.period_nm = 350.0;
+        spec.lambda_nm = lam;
+        spec.exitIndex = 1.5;
+        for (const double angle : { 16.0, -16.0 }) {
+            spec.angle_deg = angle;
+            const MetaSteeringCell cell = designSteeringCell(spec, lib);
+            Project sc;
+            setup(sc, 6.0, 1.0);
+            sc.optical().rcwaLayerList[1].thickness_nm = 900.0;
+            sc.optical().rcwaRaster = 32;     // 横 6 倍で 192 (計算時間のため)
+            check(cell.error == MetaDesignError::None
+                      && applyRcwaMetaSupercell(sc.optical(), 2, cell.sizes_nm) == 0,
+                  "orcwa: the steering supercell is applied");
+            const QString dir = runCase(sc, QStringLiteral("steer_%1").arg(int(angle)), nullptr);
+            const rcwa::Efficiency tot = rcwa::read(dir + QStringLiteral("/rcwa_efficiency.csv"));
+            double want = 0.0, rest = 0.0;
+            for (const rcwa::OrderPoint &op :
+                 rcwa::readOrders(dir + QStringLiteral("/rcwa_orders.csv")).points) {
+                if (!op.te) continue;
+                if (op.m == cell.order && op.n == 0) want = op.t;
+                else rest = std::max(rest, op.t);
+            }
+            std::printf("  steering %+.1f deg (N=%d): order %+d T=%.3f, largest other %.3f, "
+                        "estimate %.3f\n", cell.angle_deg, int(cell.sizes_nm.size()),
+                        cell.order, want, rest, cell.efficiency);
+            check(tot.valid() && tot.worstEnergyError() < 1e-3,
+                  "orcwa: the supercell conserves energy");
+            check(want > 0.5 && want > 5.0 * rest,
+                  "orcwa: the light goes to the designed diffraction order");
+        }
     }
 }
 
@@ -28933,6 +29594,9 @@ int main(int argc, char *argv[])
     testRcwaIncidence();
     testRcwaShapes();
     testRcwaLatticeCell();
+    testRcwaMetaCell();
+    testMetaPhase();
+    testMetaDesign();
     testOpticsMaterials();
     testThinFilmStack();
     testThinFilmField();

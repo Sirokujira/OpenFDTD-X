@@ -359,12 +359,16 @@ void I18n::loadTables() {
         "(カーネルは 2 層以上を要求します)。",
         "No layers defined, so no RCWA settings are written to the .ofd file "
         "(the kernel requires at least two layers).");
-    add("opt_rcwa_shapes", "円・楕円の層 (柱・穴)", "Circles / ellipses (pillars, holes)");
+    add("opt_rcwa_shapes", "円・楕円・矩形の層 (柱・穴・十字)",
+        "Circles / ellipses / rectangles (pillars, holes, crosses)");
+    add("opt_rcwa_shape_kind", "種類", "Kind");
+    add("opt_rcwa_shape_round", "円・楕円", "Circle / ellipse");
+    add("opt_rcwa_shape_rect", "矩形", "Rectangle");
     add("opt_rcwa_shape_layer", "層", "Layer");
     add("opt_rcwa_shape_cx", "中心 x [nm]", "Center x [nm]");
     add("opt_rcwa_shape_cy", "中心 y [nm]", "Center y [nm]");
-    add("opt_rcwa_shape_rx", "半径 r / rx [nm]", "Radius r / rx [nm]");
-    add("opt_rcwa_shape_ry", "ry [nm] (空欄 = 円)", "ry [nm] (blank = circle)");
+    add("opt_rcwa_shape_rx", "r / rx / wx [nm]", "r / rx / wx [nm]");
+    add("opt_rcwa_shape_ry", "ry / wy [nm]", "ry / wy [nm]");
     add("opt_rcwa_shape_add", "形状を追加", "Add shape");
     add("opt_rcwa_shape_del", "選択形状を削除", "Remove selected shape");
     add("opt_rcwa_raster", "形状の格子 (1 軸のセル数)", "Shape raster (cells per axis)");
@@ -374,6 +378,7 @@ void I18n::loadTables() {
         "形状は和集合で、周期で折り返します (中心が端の円は隣の周期にも出ます)。"
         "六方格子は Λy = √3·Λx の長方形セルの中心と角に円を置きます。"
         "ry を空欄にすると円、書くと楕円です。半径は 0 < r ≤ 周期。"
+        "矩形は半径ではなく全幅 wx × wy (周期以下) で書き (wy が空欄なら正方形)、十字は矩形 2 つです。"
         "先頭・末尾の半無限層には置けません。形状があると 2D 格子で書き出します。"
         "境界のセルは形状が占める面積の割合で ε1 と ε2 を混ぜます。"
         "格子を細かくすると精度が上がり、計算量はセル数の 2 乗で増えます (既定 64)。",
@@ -384,21 +389,23 @@ void I18n::loadTables() {
         "neighbouring period). A hexagonal lattice is a rectangular cell with "
         "Λy = √3·Λx and circles at the centre and the corner. Leave ry blank "
         "for a circle, fill it in for an ellipse. Radii must satisfy "
-        "0 < r ≤ period. Shapes cannot go on the first or last (semi-infinite) "
+        "0 < r ≤ period. A rectangle takes full widths wx × wy (up to the "
+        "period, blank wy = square), not radii; a cross is two rectangles. Shapes cannot go on the first or last (semi-infinite) "
         "layer. Shapes make the stack a 2-D grating. Boundary cells mix ε1 and "
         "ε2 by the area the shape covers. A finer raster is more accurate; the "
         "cost grows with the square of the cell count (default 64).");
     add("opt_rcwa_warn_shape",
         "形状 %1: 層 2..%2 (先頭/末尾の半無限層以外), 0 < rx ≤ Λx, "
-        "0 < ry ≤ Λy を満たしていません。",
+        "0 < ry ≤ Λy (矩形は全幅 wx, wy) を満たしていません。",
         "Shape %1: needs layer 2..%2 (not the semi-infinite first/last "
-        "layer), 0 < rx ≤ Λx, 0 < ry ≤ Λy.");
+        "layer), 0 < rx ≤ Λx, 0 < ry ≤ Λy (full widths wx, wy for a "
+        "rectangle).");
     add("opt_rcwa_warn_raster",
         "形状の格子は 4..1024 にしてください。",
         "The shape raster must be within 4..1024.");
     add("opt_rcwa_warn_2d_shape",
-        "円・楕円があるため 2D 格子として書き出します (Ny / Λy を使います)。",
-        "Circles / ellipses are present, so the stack is written as a 2-D "
+        "円・楕円・矩形があるため 2D 格子として書き出します (Ny / Λy を使います)。",
+        "Circles / ellipses / rectangles are present, so the stack is written as a 2-D "
         "grating (Ny / Λy are used).");
     add("opt_bpm_section", "BPMパラメータ", "BPM parameters");
     add("opt_bpm_algo", "アルゴリズム", "Algorithm");

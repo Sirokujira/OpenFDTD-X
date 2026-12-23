@@ -209,8 +209,8 @@ const bool s_i18n = [] {
     I18n::reg("psol_grating_fmt", "格子 (fill=%1, εr %2 / %3)",
               "Grating (fill=%1, εr %2 / %3)");
     I18n::reg("psol_uniform_fmt", "一様 (εr %1)", "Uniform (εr %1)");
-    I18n::reg("psol_shaped_fmt", "円・楕円 %1 個 (内 εr %2 / 外 %3)",
-              "%1 circle(s) / ellipse(s) (εr %2 inside / %3 outside)");
+    I18n::reg("psol_shaped_fmt", "円・楕円・矩形 %1 個 (内 εr %2 / 外 %3)",
+              "%1 circle(s) / ellipse(s) / rectangle(s) (εr %2 inside / %3 outside)");
     I18n::reg("psol_layer_invalid", "不正な層", "Invalid layer");
     // ハイブリッド表は手法の対応関係を示す静的な一覧 (実行連携は未実装)
     I18n::reg("psol_hy_note",
