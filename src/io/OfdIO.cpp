@@ -1199,6 +1199,9 @@ QByteArray OfdxIO::serialize(const Project &p, const QString &baseDir)
                                           {"prbs_order", t.eyePrbsOrder},
                                           {"rise_ps", t.eyeRise_ps} };
             }
+            if (t.xtalkShow != de.xtalkShow || t.xtalkGap_mm != de.xtalkGap_mm)
+                cur["coupled"] = QJsonObject{ {"show", t.xtalkShow},
+                                              {"gap_mm", t.xtalkGap_mm} };
         }
         if (cur != toJson(TransmissionLineOpts{}))
             root["transmission_line"] = cur;
@@ -2028,6 +2031,9 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
             t.eyeRise_ps = ej.value("rise_ps").toDouble(t.eyeRise_ps);
         }
         TransmissionLineOpts &t = p.tline();
+        const QJsonObject xj = tj["coupled"].toObject();
+        t.xtalkShow = xj.value("show").toBool(t.xtalkShow);
+        t.xtalkGap_mm = xj.value("gap_mm").toDouble(t.xtalkGap_mm);
         t.kind = qBound(0, tj.value("kind").toInt(t.kind), 4);
         t.w_mm = tj.value("w_mm").toDouble(t.w_mm);
         t.h_mm = tj.value("h_mm").toDouble(t.h_mm);

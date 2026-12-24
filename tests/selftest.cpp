@@ -20381,6 +20381,27 @@ static void testTransmissionLine()
         tl::Line s4 = s; s4.epsr = 4.0;
         check(rel(tl::analyze(s4, 1.0e9).z0_ohm, ETA0 / 8.0) < 1e-9,
               "tline: filling the stripline with epsr = 4 halves Z0");
+        // 自己補対称の点は母数を取り違えても同じ値になる。幅を変えて向きと
+        // 大きさを見る: 広い線路は平行平板 + 縁の容量で
+        //   Z0 -> (eta0/4)/(W/b + (2/pi)ln2)  (指数的に近づく厳密な漸近形)
+        double prev = 1e9;
+        bool down = true;
+        for (double u : { 0.05, 0.3, 1.0, 3.0, 10.0, 50.0 }) {
+            tl::Line q = s; q.w_mm = u * q.h_mm;
+            const double z = tl::analyze(q, 1.0e9).z0_ohm;
+            down = down && z > 0.0 && z < prev;
+            prev = z;
+            if (u >= 3.0)
+                check(rel(z, ETA0 / 4.0 / (u + 2.0 / PI * std::log(2.0))) < 1e-4,
+                      "tline: a wide stripline is a parallel plate plus the "
+                      "fringe 2ln2/pi");
+        }
+        check(down, "tline: stripline Z0 falls as the strip widens");
+        tl::Line thin = s; thin.w_mm = 0.01 * thin.h_mm;
+        // 細い線路は半径 W/4 の丸線: (eta0/2pi)ln(8b/(pi W))
+        check(rel(tl::analyze(thin, 1.0e9).z0_ohm,
+                  ETA0 / (2.0 * PI) * std::log(8.0 / (PI * 0.01))) < 1e-4,
+              "tline: a thin stripline is a round wire of radius W/4");
 
         tl::Line p;
         p.kind = tl::Kind::Coplanar;

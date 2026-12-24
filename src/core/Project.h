@@ -832,6 +832,10 @@ struct TransmissionLineOpts {
     double  eyeBitRate_Gbps = 1.0;
     int     eyePrbsOrder = 7;         // 周期 2^n − 1 ビット
     double  eyeRise_ps = 0.0;         // 送信波形の遷移時間 (0 = 矩形)
+    // ── クロストーク (.ofdx "transmission_line.coupled" — 追加キー) ────────
+    // 同じ線路をもう 1 本、間隔 gap で並べたときの NEXT / FEXT (core/CoupledLines)
+    bool    xtalkShow = false;
+    double  xtalkGap_mm = 3.0;
     // 表示の取捨 (既定はモックのチェック状態そのまま)
     bool    showBeta = true, showVp = false, showVg = false;
     bool    showAlpha = true, showEpsEff = true;

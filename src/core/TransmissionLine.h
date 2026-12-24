@@ -14,7 +14,7 @@
 // **同軸** (厳密):      Z₀ = (η₀/2π)·ln(b/a)/√εr
 // **平行 2 線** (厳密): Z₀ = (η₀/π)·arccosh(D/d)/√εr
 // **ストリップライン** (厚みゼロで厳密 — Cohn 1954 の等角写像):
-//                       Z₀ = (η₀/4)·K(k')/K(k)/√εr,  k = sech(πW/2b)
+//                       Z₀ = (η₀/4)·K(k')/K(k)/√εr,  k = tanh(πW/2b)
 // **コプレーナ (CPW)** (厚みゼロ・基板無限厚で厳密):
 //                       Z₀ = (30π)·K(k')/K(k)/√ε_eff,  k = S/(S+2W)
 //                       ε_eff = (εr+1)/2
@@ -38,7 +38,7 @@
 //
 // - 導体厚 t の補正 (すべて厚みゼロとして扱う)。
 // - 高次モード・導波管モード (準 TEM の範囲のみ)。
-// - 不連続部 (ベンド・ステップ・クロストーク・アイダイアグラム)。
+// - 不連続部 (ベンド・ステップ)。結合線路 (クロストーク) は core/CoupledLines。
 // - 任意断面 — そこは数値解 (OpenFEM / OpenPEEC) の領分。
 #ifndef OFD_CORE_TRANSMISSIONLINE_H
 #define OFD_CORE_TRANSMISSIONLINE_H
@@ -93,7 +93,14 @@ struct Result {
 // 周波数 f [Hz] における線路の特性。幾何が不正なら valid = false。
 Result analyze(const Line &line, double freq_Hz);
 
-// 完全楕円積分の比 K(k)/K(k') を AGM で求める (0 < k < 1)。
+// 断面の解 (Z₀ と ε_eff) が分かっている線路に、損失・複素 Z₀・遅延を付ける。
+// analyze() の後半そのもの。結合線路の偶・奇モード (core/CoupledLines) も使う。
+Result fromStatic(const Line &line, double z0_ohm, double epsEff, double freq_Hz);
+
+// 算術幾何平均
+double agm(double a, double b);
+
+// 完全楕円積分の比 K(k')/K(k) を AGM で求める (0 < k < 1、k' = √(1−k²))。
 // k = 1/√2 でちょうど 1 になる (自己補対称) — selftest の判定に使う。
 double ellipticRatio(double k);
 

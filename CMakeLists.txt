@@ -155,6 +155,8 @@ set(CORE_SOURCES
     # (同軸・平行 2 線・等角写像) と突き合わせる
     src/core/EyeDiagram.cpp
     src/core/TransmissionLine.cpp
+    src/core/CoupledLines.cpp
+    src/core/CoupledLines.h
     src/core/TransmissionLine.h
 
     # 受光器 (フォトダイオード) の雑音収支 (ショット / 熱 / RIN) — Qt 非依存。
@@ -1007,6 +1009,20 @@ if(BUILD_TESTS)
     add_test(NAME circuit.spice_deck COMMAND ofdx_test_spice_deck)
     if(UNIX)
         set_tests_properties(circuit.spice_deck PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # 結合線路のクロストーク (core/CoupledLines)
+    qt_add_executable(ofdx_test_coupled_lines tests/test_coupled_lines.cpp)
+    target_include_directories(ofdx_test_coupled_lines PRIVATE src)
+    target_link_libraries(ofdx_test_coupled_lines PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_coupled_lines PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME circuit.coupled_lines COMMAND ofdx_test_coupled_lines)
+    if(UNIX)
+        set_tests_properties(circuit.coupled_lines PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 
