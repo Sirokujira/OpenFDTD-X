@@ -98,7 +98,8 @@ struct Pupil {
     double semiD = 0.0;    // 半径 [mm]
     int    stopIndex = 0;  // 使った絞り面
 };
-// epd <= 0 なら絞り面の有効半径を使う。絞り指定が無ければ第 1 面を絞りとみなす。
+// epd は入射瞳の直径 (絞りの直径ではない)。epd <= 0 なら絞り面の有効半径を
+// 物体空間へ結像して使う。絞り指定が無ければ第 1 面を絞りとみなす。
 Pupil entrancePupil(const System &sys, double epd);
 
 // 正規化瞳座標 (px, py)  (px² + py² <= 1) の光線を 1 本追跡する。

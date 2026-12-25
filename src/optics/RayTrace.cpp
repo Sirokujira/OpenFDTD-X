@@ -91,6 +91,8 @@ Pupil entrancePupil(const System &sys, double epd)
     if (stopIndex < 0) stopIndex = 0;      // 指定が無ければ第 1 面が絞り
     p.stopIndex = stopIndex;
 
+    // EPD は**入射瞳そのもの**の直径なので結像の倍率を掛けない。倍率が要るのは
+    // 絞りの有効半径から瞳を作るときだけ
     double semi = (epd > 0.0) ? 0.5 * epd : sys.surfaces[stopIndex].semiD;
     if (!(semi > 0.0)) semi = 1.0;
     double z = 0.0;      // 絞り面の頂点から測った位置 (絞りそのものは 0)
@@ -106,8 +108,9 @@ Pupil entrancePupil(const System &sys, double epd)
         const double inv = nAfter / sPrime - power;
         if (std::fabs(inv) < 1e-12) return p;        // 物体側で無限遠 (瞳が作れない)
         const double sObj = nBefore / inv;
+        // 横倍率 m = (絞り側の像) / (物体空間の像)。物体空間へ戻すので割る
         const double m = (nBefore * sPrime) / (nAfter * sObj);
-        semi *= std::fabs(m);
+        if (!(epd > 0.0)) semi /= std::fabs(m);
         z = sObj;
     }
     p.z = z;

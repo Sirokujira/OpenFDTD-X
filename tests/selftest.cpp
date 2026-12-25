@@ -9482,6 +9482,32 @@ static void testPhotonicCircuit()
         check(conserved,
               "ring: a lossless add-drop ring conserves through + drop power");
     }
+    // ── 結合器の過剰損失: 周回ごとの場を足し上げた和と一致すること ───────
+    for (double k2 : { 0.0, 0.3 }) {
+        ofd::optics::RingResonator r;
+        r.kappa1 = 0.4; r.kappa2 = k2; r.couplerLoss_dB = 0.5;
+        const double g = std::pow(10.0, -0.5 / 20.0);
+        const double g2 = (k2 > 0.0) ? g : 1.0;     // 無い結合器に損失は無い
+        const double t1 = std::sqrt(1.0 - 0.4 * 0.4), t2 = std::sqrt(1.0 - k2 * k2);
+        const std::complex<double> jk1(0.0, -0.4), jk2(0.0, -k2);
+        for (double lam : { 1549.3, 1551.7 }) {
+            const std::complex<double> half =
+                r.wg.transfer(lam, 0.5 * r.circumference_um());
+            std::complex<double> th = g * t1, dr = 0.0;
+            std::complex<double> f = g * jk1;       // リングへ入った直後の場
+            for (int n = 0; n < 2000; ++n) {
+                f *= half;                          // 半周 → 結合器 2
+                dr += f * g2 * jk2;
+                f *= g2 * t2 * half;                // 残り半周 → 結合器 1
+                th += f * g * jk1;
+                f *= g * t1;
+            }
+            check(std::abs(r.through(lam) - th) < 1e-12,
+                  "ring: through with coupler loss equals the round-trip sum");
+            check(std::abs(r.drop(lam) - dr) < 1e-12,
+                  "ring: drop with coupler loss equals the round-trip sum");
+        }
+    }
 
     // (f) MZI: 50:50 の両端、無損失なら bar/cross の電力和が 1、
     //     アーム長差 ΔL の FSR = λ²/(ng ΔL)
@@ -12785,25 +12811,77 @@ static void testSoundInsulation()
               "insul: halving the branch area costs 3 dB");
         check(ins::branchAttenuation(1.0, 1.0) == 0.0,
               "insul: no branching -> no loss");
-        // 開口端反射: ka >= 1 で 0、フランジなしはフランジ付き +3.01 dB
+        // 開口端反射: 低域の極限は 1 − |Γ|² = 2(ka)² (フランジ付き) / (ka)² (自由端)
         const double area = 0.1;
+        const double aEq = std::sqrt(area / 3.14159265358979323846);
+        const auto kaOf = [&](double f) {
+            return 2.0 * 3.14159265358979323846 * f / 343.0 * aEq;
+        };
         check(ins::endReflectionLoss(125, area, true)
                   > ins::endReflectionLoss(500, area, true),
               "insul: end reflection loss falls with frequency");
-        check(std::fabs(ins::endReflectionLoss(125, area, false)
-                        - ins::endReflectionLoss(125, area, true)
-                        - 10.0 * std::log10(2.0)) < 1e-9,
-              "insul: an unflanged end reflects 3 dB more");
-        check(ins::endReflectionLoss(4000, area, true) == 0.0,
-              "insul: no end reflection loss once ka >= 1");
-        // エルボ: ASHRAE の表は f·w (w はインチ) で区切られる。
-        // f·w < 48 in·Hz (= 63 Hz で幅 19 mm 未満) は 0 dB。
+        check(std::fabs(ins::endReflectionLoss(1, area, false)
+                        - ins::endReflectionLoss(1, area, true)
+                        - 10.0 * std::log10(2.0)) < 1e-3,
+              "insul: an unflanged end reflects 3 dB more at low frequency");
+        check(std::fabs(ins::endReflectionLoss(1, area, false)
+                        + 20.0 * std::log10(kaOf(1))) < 1e-3,
+              "insul: the free end tends to -20log10(ka) (Levine-Schwinger)");
+        {
+            const double l = ins::endReflectionLoss(4000, area, true);
+            check(l > 0.0 && l < 0.05,
+                  "insul: the end reflection loss vanishes once ka >> 1");
+        }
+        // 無限バフル中のピストンの厳密な放射インピーダンス
+        //   R = 1 − J1(2ka)/ka, X = H1(2ka)/ka,  1 − |Γ|² = 4R/((1+R)² + X²)
+        // J1 / H1 (シュトルーベ) は級数で独立に求める
+        for (double k : { 0.05, 0.1, 0.2, 0.5, 1.0, 2.0 }) {
+            const double x = 2.0 * k;
+            double j1 = 0.0, term = 0.5 * x;
+            for (int m = 0; m < 30; ++m) {
+                j1 += term;
+                term *= -0.25 * x * x / ((m + 1.0) * (m + 2.0));
+            }
+            double h1 = 0.0, st = 2.0 / 3.14159265358979323846 * x * x / 3.0;
+            for (int m = 0; m < 30; ++m) {
+                h1 += st;
+                st *= -x * x / ((2.0 * m + 3.0) * (2.0 * m + 5.0));
+            }
+            const double R = 1.0 - j1 / k, X = h1 / k;
+            const double exact = -10.0 * std::log10(4.0 * R / ((1.0 + R) * (1.0 + R) + X * X));
+            const double f = k * 343.0 / (2.0 * 3.14159265358979323846 * aEq);
+            check(std::fabs(ins::endReflectionLoss(f, area, true) - exact) < 0.25,
+                  "insul: the flanged end follows the exact piston impedance");
+        }
+        // エルボ: 表の引数は f·w [kHz·mm]。幅が波長の 1/7 より小さければ 0 dB
         check(ins::elbowAttenuation(63, 0.015, false) == 0.0,
               "insul: a small f*w elbow gives no attenuation");
-        check(ins::elbowAttenuation(63, 0.030, false) > 0.0,
-              "insul: crossing f*w = 48 in.Hz starts to attenuate");
+        check(ins::elbowAttenuation(63, 0.6, false) == 0.0
+                  && ins::elbowAttenuation(125, 0.3, true) == 0.0,
+              "insul: an elbow much narrower than the wavelength does nothing");
         check(ins::elbowAttenuation(1000, 0.4, false) > 0.0,
               "insul: a large f*w elbow attenuates");
+        {
+            // 区切りの両側 (幅 1 m なので f [Hz] = f·w [kHz·mm])
+            const double fw[6]  = { 47, 95, 189, 379, 759, 761 };
+            const double sq[6]  = { 0, 1, 5, 8, 4, 3 };
+            const double li[6]  = { 0, 1, 6, 11, 10, 10 };
+            const double ro[6]  = { 0, 1, 2, 3, 3, 3 };
+            for (int q = 0; q < 6; ++q) {
+                check(ins::elbowAttenuation(fw[q], 1.0, false) == sq[q],
+                      "insul: square elbow table");
+                check(ins::elbowAttenuation(fw[q], 1.0, true) == li[q],
+                      "insul: lined square elbow table");
+                check(ins::elbowAttenuation(fw[q], 1.0, true, true) == ro[q],
+                      "insul: round elbow table");
+            }
+            check(ins::elbowAttenuation(48, 1.0, false) == 1.0
+                      && ins::elbowAttenuation(96, 1.0, false) == 5.0
+                      && ins::elbowAttenuation(190, 1.0, false) == 8.0
+                      && ins::elbowAttenuation(380, 1.0, false) == 4.0
+                      && ins::elbowAttenuation(760, 1.0, false) == 3.0,
+                  "insul: the elbow bands start at 48/96/190/380/760 kHz mm");
+        }
         // 拡散音場: Lp = LW + 10log10(4/A)
         check(std::fabs(ins::reverberantLevel(80, 40.0)
                         - (80 + 10.0 * std::log10(4.0 / 40.0))) < 1e-9,
@@ -13778,11 +13856,22 @@ static void testFocusedField()
               "focus: I = p^2/(2 rho c)");
         check(std::fabs(r.fNumber - R / (2.0 * a)) < 1e-15,
               "focus: F# = R/(2a)");
-        // −6 dB (強度) 幅は 1.028·λ·F# (Airy パターン。文献値と 1 % 以内)
+        // −6 dB 幅: その端で Airy パターン 2J1(x)/x が −6 dB になること
+        // (1.028·λ·F# は −3 dB 幅。以前はそれを −6 dB と表示していた)
         const double lambda = water.c / src.frequency_Hz;
-        check(std::fabs(r.beamWidth6dB_m - 1.028 * lambda * r.fNumber)
-                  < 0.01 * 1.028 * lambda * r.fNumber,
-              "focus: -6 dB width is 1.028 lambda F#");
+        {
+            const double x = 3.14159265358979323846
+                           * (0.5 * r.beamWidth6dB_m) / (lambda * r.fNumber);
+            double s = 0.0, term = 1.0;          // 2J1(x)/x の級数
+            for (int m = 0; m < 30; ++m) {
+                s += term;
+                term *= -0.25 * x * x / ((m + 1.0) * (m + 2.0));
+            }
+            check(std::fabs(20.0 * std::log10(s) + 6.0) < 1e-3,
+                  "focus: the Airy pattern is 6 dB down at the -6 dB width");
+            check(r.beamWidth6dB_m > 1.3 * 1.028 * lambda * r.fNumber,
+                  "focus: the -6 dB width is wider than the -3 dB width");
+        }
         // λ を半分にすると幅も半分 (スケーリング)
         FocusedSource hi = src;
         hi.frequency_Hz = 2.0e6;
@@ -19586,6 +19675,34 @@ static void testRayTrace()
               "trace converges to third-order theory, it is not a copy of it)");
     }
 
+    // 4b) 絞りがレンズの後ろにあるとき: EPD は入射瞳そのものの直径
+    {
+        rt::System sys;                 // 凸レンズ (R=50, n=1.5) + 後方に絞り
+        rt::Surface a, b, c;
+        a.R = 50.0; a.thickness = 1e-6; a.nAfter = 1.5;
+        b.R = 0.0;  b.thickness = 20.0; b.nAfter = 1.0;
+        c.R = 0.0;  c.thickness = 80.0; c.nAfter = 1.0; c.stop = true;
+        c.semiD = 5.0;
+        sys.surfaces = { a, b, c };
+        sys.imageDistance = 80.0;
+        const rt::Pupil p1 = rt::entrancePupil(sys, 0.01);
+        // f' = 100、絞りは 20 mm 後ろ → 像は 1/(1 − 0.2) = 1.25 倍・25 mm 後ろ
+        check(p1.valid && std::fabs(p1.z - 25.0) < 1e-4,
+              "raytrace: a rear stop images to a pupil 25 mm behind the lens");
+        check(std::fabs(p1.semiD - 0.005) < 1e-12,
+              "raytrace: the EPD is the entrance pupil diameter as given");
+        const rt::Pupil p2 = rt::entrancePupil(sys, 0.0);
+        check(std::fabs(p2.semiD / 6.25 - 1.0) < 1e-6,
+              "raytrace: a 10 mm rear stop makes a 12.5 mm entrance pupil");
+        // 実光線で確かめる: 瞳の縁を狙った近軸光線は絞りの縁 (0.8 倍) を通る。
+        // 絞りの先は屈折しないので、像面での高さから絞り面での高さを逆算する
+        const rt::RayResult m = rt::traceRay(sys, 0.01, 0.0, 0.0, 1.0);
+        const double yStop = m.y - 80.0 * m.M / m.N;
+        check(m.ok() && std::fabs(yStop / 0.004 - 1.0) < 1e-5,
+              "raytrace: the marginal ray crosses the rear stop at 0.8 of the "
+              "pupil height");
+    }
+
     // 5) 失敗はきちんと失敗として返す
     {
         rt::System bad;
@@ -20485,6 +20602,67 @@ static void testTransmissionLine()
         // 誘電損は f に比例
         check(rel(r4.alphaD_Npm, 4.0 * r2.alphaD_Npm) < 1e-9,
               "tline: the dielectric loss is proportional to frequency");
+        // 導体損の**絶対値**。Wheeler の増分インダクタンス則
+        //   R = (Rs/μ0)·∂L/∂n  (全導体の壁を n だけ後退させたときの真空中の L)
+        // は Z0 の式だけから R を出すので、損失の式と独立な検査になる
+        {
+            const double c0 = 299792458.0, mu0 = 4.0e-7 * 3.14159265358979323846;
+            const double f = 1.0e9, sg = 5.8e7;
+            const double rs = std::sqrt(3.14159265358979323846 * f * mu0 / sg);
+            const auto L0 = [&](tl::Line l) {
+                l.epsr = 1.0; l.tanD = 0.0; l.sigma_Sm = 0.0;
+                return tl::analyze(l, f).z0_ohm / c0;
+            };
+            const double d = 1.0e-5;                       // [mm]
+            const auto alphaW = [&](const tl::Line &lo, const tl::Line &hi,
+                                    double z0) {
+                const double R = rs / mu0 * (L0(hi) - L0(lo)) / (2.0 * d * 1e-3);
+                return R / (2.0 * z0);
+            };
+            tl::Line lo = c2, hi = c2;
+            lo.a_mm += d; lo.b_mm -= d; hi.a_mm -= d; hi.b_mm += d;
+            check(rel(r2.alphaC_Npm, alphaW(lo, hi, r2.z0_ohm)) < 1e-6,
+                  "tline: the coax conductor loss follows Wheeler's rule");
+            // ストリップライン: 上下の隙間がそれぞれ両側から広がるので b + 4n
+            tl::Line s; s.kind = tl::Kind::Stripline;
+            s.w_mm = 200.0; s.h_mm = 1.0; s.epsr = 2.2; s.sigma_Sm = sg;
+            tl::Result rsl = tl::analyze(s, f);
+            lo = s; hi = s; lo.h_mm -= 4.0 * d; hi.h_mm += 4.0 * d;
+            check(rel(rsl.alphaC_Npm, alphaW(lo, hi, rsl.z0_ohm)) < 0.01,
+                  "tline: the wide stripline loss follows Wheeler's rule");
+            // マイクロストリップ: 隙間は 1 つなので h + 2n
+            tl::Line u; u.kind = tl::Kind::Microstrip;
+            u.w_mm = 200.0; u.h_mm = 1.0; u.epsr = 1.0; u.sigma_Sm = sg;
+            tl::Result ru = tl::analyze(u, f);
+            lo = u; hi = u; lo.h_mm -= 2.0 * d; hi.h_mm += 2.0 * d;
+            check(rel(ru.alphaC_Npm, alphaW(lo, hi, ru.z0_ohm)) < 0.05,
+                  "tline: the wide microstrip loss follows Wheeler's rule");
+            // 平行 2 線 (離れた極限): 半径 −n
+            tl::Line t2; t2.kind = tl::Kind::TwoWire;
+            t2.dia_mm = 1.0; t2.d_mm = 50.0; t2.epsr = 1.0; t2.sigma_Sm = sg;
+            tl::Result rt = tl::analyze(t2, f);
+            lo = t2; hi = t2; lo.dia_mm += 2.0 * d; hi.dia_mm -= 2.0 * d;
+            check(rel(rt.alphaC_Npm, alphaW(lo, hi, rt.z0_ohm)) < 0.01,
+                  "tline: the two-wire loss follows Wheeler's rule");
+        }
+        // コプレーナ: 自己双対点 (k = 1/√2) 以外でも K(k')/K(k) の両極限に合うこと
+        {
+            const double pi = 3.14159265358979323846;
+            tl::Line g; g.kind = tl::Kind::Coplanar; g.epsr = 1.0;
+            g.sigma_Sm = 0.0; g.tanD = 0.0;
+            g.w_mm = 0.01; g.slot_mm = 10.0;                  // 細い線・広い溝: k → 0
+            double k = g.w_mm / (g.w_mm + 2.0 * g.slot_mm);
+            check(rel(tl::analyze(g, 1e9).z0_ohm,
+                      60.0 * std::log(4.0 / k)) < 2e-3,
+                  "tline: CPW wide-slot limit 60 ln(4/k)");
+            g.w_mm = 10.0; g.slot_mm = 0.001;                 // 広い線・狭い溝: k → 1
+            k = g.w_mm / (g.w_mm + 2.0 * g.slot_mm);
+            check(rel(tl::analyze(g, 1e9).z0_ohm,
+                      15.0 * pi * pi / std::log(4.0 / std::sqrt(1.0 - k * k)))
+                      < 2e-3,
+                  "tline: CPW narrow-slot limit 15 pi^2 / ln(4/k')");
+        }
+
         // マイクロストリップの導体損は広線路近似であることを申告する
         tl::Line m; m.kind = tl::Kind::Microstrip; m.sigma_Sm = 5.8e7;
         check(tl::analyze(m, 1.0e9).alphaCApprox,
@@ -23129,6 +23307,20 @@ static void testMieSphere()
               "mie: forward scatter grows with ka");
     }
     {   // 不正な入力は valid = false (0 を返して計算済みに見せない)
+        // ka = nπ では j0 = 0 — j0 だけで規格化すると係数が壊れる。前後の値を
+        // 結ぶ線の上に載ること (RCS は ka の滑らかな関数)
+        for (int q : { 1, 2, 3, 10 }) {
+            const double a = 0.05;
+            const double x = 3.14159265358979323846 * q, h = 1e-3;
+            const auto m0 = pecSphereRcs(a, freqFor(a, x));
+            const auto mp = pecSphereRcs(a, freqFor(a, x + h));
+            const auto mm = pecSphereRcs(a, freqFor(a, x - h));
+            const double b = 0.5 * (mp.backward_m2 + mm.backward_m2);
+            const double fw = 0.5 * (mp.forward_m2 + mm.forward_m2);
+            check(std::fabs(m0.backward_m2 / b - 1.0) < 1e-5
+                      && std::fabs(m0.forward_m2 / fw - 1.0) < 1e-5,
+                  "mie: the RCS stays smooth where j0(ka) = 0");
+        }
         check(!pecSphereRcs(0.0, 3e9).valid && !pecSphereRcs(-1.0, 3e9).valid
               && !pecSphereRcs(0.05, 0.0).valid,
               "mie: a non-positive radius or frequency is not computed");

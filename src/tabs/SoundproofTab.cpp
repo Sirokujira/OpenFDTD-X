@@ -512,18 +512,20 @@ const bool s_i18n = [] {
     I18n::reg("sp_duct_note",
               "減衰は ASHRAE Handbook (HVAC Applications, Sound and Vibration "
               "Control) の式: 内貼り = Sabine の式 1.05·α^1.4·P/A [dB/m] "
-              "(α≳0.2・1 kHz 以下で妥当、合計 40 dB で頭打ち)、エルボ = f·w 表、"
-              "分岐 = 10log10(ΣA/A)、開口端反射 = 低周波放射効率 "
-              "(Levine & Schwinger 1948)。室内は拡散音場 Lp = LW + 10log10(4/A)。"
+              "(α≳0.2・1 kHz 以下で妥当、合計 40 dB で頭打ち)、エルボ = f·w 表 [kHz·mm] "
+              "(角形は羽根なし直角、円形は曲がり)、"
+              "分岐 = 10log10(ΣA/A)、開口端反射 = 10log10(1 + 1/(2(ka)²)) "
+              "(壁面納まり、a = 等価半径)。室内は拡散音場 Lp = LW + 10log10(4/A)。"
               "⚠ Sabine の式は吸音率の高い内貼り (α ≳ 0.4) と 1 kHz 超で"
               "過大評価します — 設計値には製造者の実測挿入損失を使ってください。"
               "ファンの自己発生騒音・ダクト壁からの再放射は含みません。",
               "Attenuation follows the ASHRAE Handbook (HVAC Applications, "
               "Sound and Vibration Control): lining = Sabine's equation "
               "1.05·α^1.4·P/A [dB/m] (valid for α≳0.2 below 1 kHz, capped at "
-              "40 dB), elbows = the f·w table, branch = 10log10(ΣA/A), end "
-              "reflection = the low-frequency radiation efficiency "
-              "(Levine & Schwinger 1948). The room is treated as a diffuse "
+              "40 dB), elbows = the f·w table [kHz·mm] (square: mitred "
+              "without vanes, round: bends), branch = 10log10(ΣA/A), end "
+              "reflection = 10log10(1 + 1/(2(ka)²)) (flush with a wall, a = "
+              "equivalent radius). The room is treated as a diffuse "
               "field, Lp = LW + 10log10(4/A). WARNING: the Sabine equation "
               "over-predicts for highly absorptive linings (α > ~0.4) and "
               "above ~1 kHz — use the manufacturer's measured insertion loss "
@@ -2041,7 +2043,7 @@ QWidget *SoundproofTab::buildDuctPage()
             }
             if (geomOk && okElb && nElb > 0)
                 a += nElb * ins::elbowAttenuation(kOctHz[i], width,
-                                                  linChk->isChecked());
+                                                  linChk->isChecked(), !rect);
             if (okBr && brRatio > 0 && brRatio < 1.0)
                 a += ins::branchAttenuation(brRatio, 1.0);
             if (geomOk)

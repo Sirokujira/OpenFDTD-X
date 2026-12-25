@@ -149,8 +149,8 @@ Result fromStatic(const Line &L, double z0, double epsEff, double freq_Hz)
         const double rs = std::sqrt(kPi * freq_Hz * kMu0 / L.sigma_Sm);
         switch (L.kind) {
         case Kind::Coax:
-            // 内外両導体の表面抵抗 — 同軸はこれが厳密
-            r.alphaC_Npm = rs / (2.0 * kPi * z0)
+            // 内外両導体の表面抵抗 R = Rs/2π·(1/a+1/b)、α_c = R/(2Z₀) — 厳密
+            r.alphaC_Npm = rs / (4.0 * kPi * z0)
                          * (1.0 / (L.a_mm * mm) + 1.0 / (L.b_mm * mm));
             r.alphaCApprox = false;
             break;
@@ -160,8 +160,13 @@ Result fromStatic(const Line &L, double z0, double epsEff, double freq_Hz)
         case Kind::Coplanar:
             r.alphaC_Npm = rs / (z0 * (L.w_mm * mm));
             break;
+        case Kind::Stripline:
+            // 広線路近似: 中心導体は両面に、地板は上下 2 枚に電流が分かれるので
+            // R = Rs/2W + Rs/2W = Rs/W (マイクロストリップの半分)、α_c = R/(2Z₀)
+            r.alphaC_Npm = rs / (2.0 * z0 * (L.w_mm * mm));
+            break;
         default:
-            // 広線路近似: 単位長あたり R = Rs/W、α_c = R/(2Z₀)
+            // 広線路近似: 線路の下面と地板で R = 2Rs/W、α_c = R/(2Z₀)
             r.alphaC_Npm = rs / (2.0 * z0 * (L.w_mm * mm)) * 2.0;
             break;
         }

@@ -55,11 +55,15 @@ cplx RingResonator::through(double lambda_nm) const
 {
     const Coupler c1(kappa1), c2(kappa2);
     const double g = ampFromLossDb(couplerLoss_dB);
+    // 全域通過 (κ2 = 0) には 2 個目の結合器が無いので、その過剰損失も無い
+    const double g2 = (kappa2 > 0.0) ? g : 1.0;
     const cplx a = wg.transfer(lambda_nm, circumference_um());
-    // 全域通過 (κ2 = 0):  t_th = (t1 - a) / (1 - t1 a)
-    // アド・ドロップ:      t_th = (t1 - t2 a) / (1 - t1 t2 a)
-    const cplx num = cplx(c1.t, 0.0) - cplx(c2.t * g * g, 0.0) * a;
-    const cplx den = cplx(1.0, 0.0) - cplx(c1.t * c2.t * g * g, 0.0) * a;
+    // 過剰損失なし: 全域通過   t_th = (t1 - a) / (1 - t1 a)
+    //               アド・ドロップ t_th = (t1 - t2 a) / (1 - t1 t2 a)
+    // 結合器 i を g_i 倍 (振幅) にすると、バスを直進する光も結合器 1 を通るので
+    //   t_th = g1 (t1 - g1 g2 t2 a) / (1 - g1 g2 t1 t2 a)
+    const cplx num = g * (cplx(c1.t, 0.0) - cplx(c2.t * g * g2, 0.0) * a);
+    const cplx den = cplx(1.0, 0.0) - cplx(c1.t * c2.t * g * g2, 0.0) * a;
     if (std::abs(den) < 1e-300) return cplx(0.0, 0.0);
     return num / den;
 }

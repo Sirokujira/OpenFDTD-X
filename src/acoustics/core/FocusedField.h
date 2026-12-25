@@ -20,7 +20,8 @@
 //   [4] T. L. Szabo, "Diagnostic Ultrasound Imaging: Inside Out", 2nd ed.,
 //       Academic Press (2014), Ch. 4・6:
 //       べき乗則吸収 α(f) = α0·f^y、
-//       焦点の −6 dB (強度) 横方向幅 ≈ 1.028·λ·F#  (Airy パターンの半値全幅)。
+//       焦点面の Airy パターン 2J1(x)/x。−6 dB 横方向幅 = 1.408·λ·F#
+//       (−3 dB = 強度の半値なら 1.028·λ·F#)。
 //
 // 前提 (UI 側にも明示すること):
 //   - 線形音響 (小振幅) の Rayleigh 積分。非線形飽和は含まない。
@@ -81,7 +82,7 @@ struct FocusedFieldResult {
     double focalPressure_Pa;     // 媒質減衰込みの焦点音圧振幅 (線形)
     double focalIntensity_Wm2;   // I = p²/(2ρc)  (連続波の時間平均)
     double fNumber;              // F# = R/(2a)
-    double beamWidth6dB_m;       // 焦点の −6 dB (強度) 横方向幅 ≈ 1.028 λ F#
+    double beamWidth6dB_m;       // 焦点の −6 dB (強度) 横方向幅 = 1.408 λ F#
     double mechanicalIndex;      // MI (IEC 62359 のデレーティング 0.3 dB/cm/MHz)
     bool   nonlinearValid;       // B/A が既知で非線形指標を出せるか
     double betaNonlinear;        // β = 1 + B/(2A)
