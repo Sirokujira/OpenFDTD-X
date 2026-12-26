@@ -1,4 +1,5 @@
-// test_discontinuity.cpp — マイクロストリップの不連続部 (直角ベンド・幅のステップ)
+// test_discontinuity.cpp — マイクロストリップの不連続部 (直角ベンド・幅のステップ・
+//                           ギャップ・開放端)
 //
 // 参照: 公刊式の手計算値 (式の転記誤りの検出)、T 形回路の入力インピーダンスを
 // 直接たどった S11 (ABCD → S の変換とは別の経路)、無損失回路のエネルギー保存、
@@ -88,6 +89,98 @@ static std::complex<double> s11Direct(const DiscEquiv &e, double f, double r1, d
     return (zin - r1) / (zin + r1);
 }
 
+// ギャップの S を Y 行列から (ABCD とは別の経路): S = (I − zY)(I + zY)⁻¹
+static std::complex<double> gapS21FromY(const GapEquiv &g, double f, double z)
+{
+    using cd = std::complex<double>;
+    const double w = 2.0 * kPi * f;
+    const cd y11(0.0, w * (g.cp_pF + g.cs_pF) * 1e-12), y21(0.0, -w * g.cs_pF * 1e-12);
+    // 2×2 で対称: A = I + zY、S = (I − zY)·A⁻¹。非対角成分だけ要る
+    const cd a = 1.0 + z * y11, b = z * y21;
+    const cd det = a * a - b * b;
+    const cd i11 = a / det, i12 = -b / det;
+    const cd m11 = 1.0 - z * y11, m12 = -z * y21;
+    return m11 * i12 + m12 * i11;          // (I − zY)A⁻¹ の (2,1) = (1,2)
+}
+
+static void testGap()
+{
+    // 開放端: 公刊式の手計算 (W/h = 10、εr = 9.8、εe = 8 を固定して電卓で
+    // Q1 = 0.4353、Q3 = 1.106、Q4 = 1.0968、Q5 ≒ 1 → Δl/h = 0.4389)
+    near(openEndDl_mm(9.8, 10.0, 1.0, 8.0), 0.4389, 0.003, "open end: hand-computed KJK value");
+    // 独立に作られた Hammerstad の式とは、細い線路で 6%、W/h = 10 で 12% 離れる
+    // (それぞれの「誤差」は別の基準に対するもので、互いの差の上限ではない。
+    //  2026-12-26 に 5% で突き合わせて落ち、手計算で式の転記は正しいと確かめた)。
+    // 大きな食い違い (単位や係数の転記誤り) を拾うため 15% で並べる
+    for (double er : { 2.2, 4.4, 9.8 }) {
+        for (double u : { 0.3, 1.0, 3.0, 10.0 }) {
+            Line L;
+            L.kind = Kind::Microstrip;
+            L.epsr = er; L.h_mm = 1.0; L.w_mm = u;
+            const Result r = analyze(L, 1e9);
+            const double kjk = openEndDl_mm(er, u, 1.0, r.epsEff);
+            const double ham = openEndDlHammerstad_mm(er, u, 1.0);
+            check(r.valid && kjk > 0.0 && std::fabs(kjk / ham - 1.0) < 0.15,
+                  QStringLiteral("open end: KJK %1 vs Hammerstad %2 (er %3, W/h %4)")
+                      .arg(kjk).arg(ham).arg(er).arg(u));
+        }
+    }
+    check(openEndDl_mm(4.4, 0.0, 1.0, 3.0) == 0.0 && openEndDl_mm(4.4, 1.0, 1.0, 1.0) > 0.0,
+          "open end: zero width gives zero, air-like line still works");
+
+    // アルミナ 0.635 mm、50 Ω 付近の線路にギャップ
+    Line L;
+    L.kind = Kind::Microstrip;
+    L.epsr = 9.8; L.h_mm = 0.635; L.w_mm = 0.6;
+    const Result r = analyze(L, 5e9);
+    const GapEquiv g = gapEquiv(9.8, 0.6, 0.635, 0.2, r.z0_ohm, r.epsEff, 5e9);
+    check(g.valid && g.inRange, "gap: solved, inside the fitted range");
+    // C_end = Δl·√εe/(c₀Z₀) — 開放端容量が延長長の線路の容量と一致
+    near(g.cend_pF * 1e-12, g.dl_mm * 1e-3 * std::sqrt(r.epsEff) / (299792458.0 * r.z0_ohm),
+         1e-20, "gap: C_end is the capacitance of the extension length");
+    check(g.cs_pF > 0.0 && g.cs_pF < g.cend_pF && g.cp_pF < g.cend_pF,
+          "gap: both capacitances are smaller than an isolated open end's");
+    // 間隔を広げると 2 つの独立した開放端に戻る
+    const GapEquiv far = gapEquiv(9.8, 0.6, 0.635, 6.35, r.z0_ohm, r.epsEff, 5e9);
+    check(far.cs_pF < 1e-6 * g.cs_pF, "gap: a wide gap has no series coupling");
+    near(far.cp_pF / far.cend_pF, 1.0, 1e-3, "gap: and each end becomes a plain open end");
+    double prev = 1e9;
+    bool mono = true;
+    for (double s : { 0.05, 0.1, 0.2, 0.4, 0.8 }) {
+        const GapEquiv gi = gapEquiv(9.8, 0.6, 0.635, s, r.z0_ohm, r.epsEff, 5e9);
+        if (!(gi.cs_pF < prev)) mono = false;
+        prev = gi.cs_pF;
+    }
+    check(mono, "gap: the series capacitance falls as the gap widens");
+
+    // S: Y 行列からの経路と一致、無損失、対称
+    double prevS21 = 0.0;
+    bool rising = true;
+    for (double f : { 1e6, 1e8, 1e9, 5e9, 18e9 }) {
+        const DiscSParam s = gapSParameters(g, f, r.z0_ohm);
+        check(s.valid, "gap: S solved");
+        check(std::abs(s.s21 - gapS21FromY(g, f, r.z0_ohm)) < 1e-12,
+              QStringLiteral("gap: S21 matches the Y-matrix route at %1 Hz").arg(f));
+        near(std::norm(s.s11) + std::norm(s.s21), 1.0, 1e-12, "gap: lossless");
+        near(std::abs(s.s11 - s.s22), 0.0, 1e-12, "gap: symmetric");
+        if (!(std::abs(s.s21) > prevS21)) rising = false;
+        prevS21 = std::abs(s.s21);
+    }
+    check(rising, "gap: transmission rises with frequency (a series capacitor)");
+    // 低周波では |S21| ≒ 2·Z₀·ω·C_S (直列容量だけが効く)
+    const double f = 1e6;
+    near(std::abs(gapSParameters(g, f, r.z0_ohm).s21)
+             / (2.0 * r.z0_ohm * 2.0 * kPi * f * g.cs_pF * 1e-12),
+         1.0, 1e-4, "gap: low-frequency |S21| is set by C_S alone");
+    // 適用範囲の判定
+    check(!gapEquiv(4.4, 3.0, 1.6, 0.2, 50.0, 3.3, 1e9).inRange,
+          "gap: FR4 (er 4.4) is outside the fitted range");
+    check(!gapEquiv(9.8, 0.6, 0.635, 0.2, r.z0_ohm, r.epsEff, 30e9).inRange,
+          "gap: 30 GHz is outside the fitted range");
+    check(!gapEquiv(9.8, 0.6, 0.635, 0.0, r.z0_ohm, r.epsEff, 5e9).valid,
+          "gap: a zero gap is not a gap");
+}
+
 static void testNetwork()
 {
     const DiscEquiv b = bendEquiv(4.4, 3.0, 1.6, false, 1e9);
@@ -166,6 +259,23 @@ static void testTab()
     p.tline().discBend = true;
     emit p.loaded();
     check(bend->isEnabled() && !t->isHidden() && t->rowCount() == 9, "tab: back to microstrip");
+    // ギャップ: 5 行増え、注記にギャップの説明が加わる。既定の FR4 は範囲外の参考値
+    QCheckBox *gap = nullptr;
+    for (QCheckBox *c : tab.findChildren<QCheckBox *>())
+        if (c->text() == I18n::tr("tln_d_gap")) gap = c;
+    check(gap && gap->isEnabled(), "tab: gap offered for microstrip");
+    if (gap) {
+        check(!OfdxIO::serialize(p).contains("gap_s_mm"), "tab: no gap key before the gap is on");
+        gap->setChecked(true);
+        check(p.tline().discGap && t->rowCount() == 14, "tab: gap rows");
+        check(t->item(9, 2) && t->item(9, 2)->text().startsWith(I18n::tr("tln_dc_out").section('%', 0, 0)),
+              "tab: FR4 gap marked as outside the fitted range");
+        check(OfdxIO::serialize(p).contains("gap_s_mm"), "tab: gap stored");
+        bool noted = false;
+        for (QLabel *l : tab.findChildren<QLabel *>())
+            if (l->text().contains(I18n::tr("tln_dc_gnote"))) noted = true;
+        check(noted, "tab: gap note shown");
+    }
     if (qEnvironmentVariableIsSet("OFDX_SHOT")) {
         tab.resize(820, 2600);
         tab.show();
@@ -178,6 +288,7 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     testFormulas();
     testNetwork();
+    testGap();
     testTab();
     printf("discontinuity: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

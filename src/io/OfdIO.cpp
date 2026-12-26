@@ -1263,11 +1263,21 @@ QByteArray OfdxIO::serialize(const Project &p, const QString &baseDir)
                 cur["coupled"] = QJsonObject{ {"show", t.xtalkShow},
                                               {"gap_mm", t.xtalkGap_mm} };
             if (t.discBend != de.discBend || t.discBendMiter != de.discBendMiter
-                || t.discStep != de.discStep || t.discStepW2_mm != de.discStepW2_mm)
+                || t.discStep != de.discStep || t.discStepW2_mm != de.discStepW2_mm
+                || t.discGap != de.discGap || t.discGapS_mm != de.discGapS_mm) {
                 cur["discontinuity"] = QJsonObject{ {"bend", t.discBend},
                                                     {"bend_mitered", t.discBendMiter},
                                                     {"step", t.discStep},
                                                     {"step_w2_mm", t.discStepW2_mm} };
+                // ギャップは追加キー。既定のままなら書かない (ベンド / ステップだけの
+                // ファイルは従来とバイト一致)
+                if (t.discGap != de.discGap || t.discGapS_mm != de.discGapS_mm) {
+                    QJsonObject dj = cur["discontinuity"].toObject();
+                    dj["gap"] = t.discGap;
+                    dj["gap_s_mm"] = t.discGapS_mm;
+                    cur["discontinuity"] = dj;
+                }
+            }
         }
         if (cur != toJson(TransmissionLineOpts{}))
             root["transmission_line"] = cur;
@@ -2218,6 +2228,8 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
         t.discBendMiter = dj.value("bend_mitered").toBool(t.discBendMiter);
         t.discStep = dj.value("step").toBool(t.discStep);
         t.discStepW2_mm = dj.value("step_w2_mm").toDouble(t.discStepW2_mm);
+        t.discGap = dj.value("gap").toBool(t.discGap);
+        t.discGapS_mm = dj.value("gap_s_mm").toDouble(t.discGapS_mm);
         t.kind = qBound(0, tj.value("kind").toInt(t.kind), 4);
         t.w_mm = tj.value("w_mm").toDouble(t.w_mm);
         t.h_mm = tj.value("h_mm").toDouble(t.h_mm);

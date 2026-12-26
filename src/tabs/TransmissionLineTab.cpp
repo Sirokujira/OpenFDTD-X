@@ -118,11 +118,13 @@ const bool s_i18n = [] {
     I18n::reg("tln_disc", "不連続部・整合", "Discontinuities and matching");
     I18n::reg("tln_d_bend", "直角ベンドの反射", "Right-angle bend reflection");
     I18n::reg("tln_d_step", "ステップ不連続", "Step discontinuity");
+    I18n::reg("tln_d_gap", "ギャップ (直列結合)", "Gap (series coupling)");
     // 不連続部 (core/Discontinuity — マイクロストリップのみ)
     I18n::reg("tln_dc_miter", "ベンドの形", "Bend shape");
     I18n::reg("tln_dc_sharp", "直角そのまま", "Plain right angle");
     I18n::reg("tln_dc_mitered", "50% 留め切り", "50% mitred");
     I18n::reg("tln_dc_w2", "ステップ先の線路幅 W2 [mm]", "Line width after the step W2 [mm]");
+    I18n::reg("tln_dc_gs", "ギャップの間隔 s [mm]", "Gap spacing s [mm]");
     I18n::reg("tln_dc_kind",
               "▸ 不連続部の式はマイクロストリップのものです。断面種別をマイクロストリップに"
               "すると計算します。",
@@ -166,15 +168,37 @@ const bool s_i18n = [] {
     I18n::reg("tln_dc_y", "|S11| [dB]", "|S11| [dB]");
     I18n::reg("tln_dc_lb", "ベンド", "Bend");
     I18n::reg("tln_dc_ls", "ステップ", "Step");
+    // ギャップ・開放端 (π 形回路)
+    I18n::reg("tln_dc_gcs", "ギャップ: 直列容量 C_S", "Gap: series capacitance C_S");
+    I18n::reg("tln_dc_gcp", "ギャップ: 各端の並列容量 C_P", "Gap: shunt capacitance C_P at each end");
+    I18n::reg("tln_dc_gend", "開放端: 容量 C_end / 延長長 Δl",
+              "Open end: capacitance C_end / extension Δl");
+    I18n::reg("tln_dc_gs21", "ギャップ: 通過 |S21| (この周波数)", "Gap: transmission |S21| (this frequency)");
+    I18n::reg("tln_dc_gs11", "ギャップ: |S11| (この周波数)", "Gap: |S11| (this frequency)");
+    I18n::reg("tln_dc_rg", "W/h 0.1〜3、εr 6〜13、s/h ≥ 0.2、0.2〜18 GHz",
+              "W/h 0.1 to 3, εr 6 to 13, s/h ≥ 0.2, 0.2 to 18 GHz");
+    I18n::reg("tln_dc_ham", "Hammerstad の式との差 %1 %", "differs from Hammerstad's formula by %1 %");
+    I18n::reg("tln_dc_gpi", "π 形回路の S (ABCD から)", "S of the π circuit (from ABCD)");
+    I18n::reg("tln_dc_lg", "ギャップ |S21|", "Gap |S21|");
+    I18n::reg("tln_dc_gnote",
+              "▸ ギャップは並列 C_P — 直列 C_S — 並列 C_P の π 形回路です (両側とも同じ幅の"
+              "この線路)。図のギャップの線は |S11| ではなく通過 |S21| で、周波数とともに"
+              "上がります。間隔を広げると C_S → 0、C_P → C_end となり、2 つの開放端に戻ります。",
+              "▸ The gap is a π circuit of shunt C_P, series C_S and shunt C_P (this line on "
+              "both sides). Its curve in the plot is the transmission |S21|, not |S11|, and it "
+              "rises with frequency. Widening the gap sends C_S to 0 and C_P to C_end: two "
+              "separate open ends.");
     I18n::reg("tln_d_xtalk", "近端/遠端クロストーク NEXT/FEXT",
               "Near/far-end crosstalk NEXT/FEXT");
     I18n::reg("tln_d_eye", "アイダイアグラム", "Eye diagram");
     I18n::reg("tln_uw_disc",
-              "T 分岐・クロス・ギャップ (分岐の等価回路が要ります)",
-              "T-junctions, crosses and gaps (they need a junction equivalent circuit)");
+              "T 分岐・クロス (3 / 4 ポートの回路網が要ります) と、幅の違う非対称ギャップ",
+              "T-junctions and crosses (they need a 3- or 4-port network) and asymmetric gaps "
+              "between different widths");
     I18n::reg("tln_uw_disc_ok",
-              "直角ベンドと幅のステップ (マイクロストリップ)",
-              "the right-angle bend and the width step (microstrip)");
+              "直角ベンド・幅のステップ・対称ギャップと開放端 (マイクロストリップ)",
+              "the right-angle bend, the width step, the symmetric gap and the open end "
+              "(microstrip)");
     // クロストーク (実装済み)
     I18n::reg("tln_xt_show", "同じ線路をもう 1 本並べたときのクロストークを計算する",
               "Compute the crosstalk to a second identical line");
@@ -306,7 +330,7 @@ const char *const kSKeys[] = { "tln_s_mag", "tln_s_il", "tln_s_rl",
 const char kAccEm[] = "#0078D4";     // Theme.cpp の既定 accent (--acc-em)
 
 // 不連続部のチェック (アイダイアグラムとクロストークは別の節)
-const char *const kDiscKeys[] = { "tln_d_bend", "tln_d_step" };
+const char *const kDiscKeys[] = { "tln_d_bend", "tln_d_step", "tln_d_gap" };
 
 // 書き出しと図の周波数: 指定周波数の 1 桁下から 1 桁上まで (対数等間隔)
 double sweepFreq(double f0, int i, int n)
@@ -467,6 +491,8 @@ TransmissionLineTab::TransmissionLineTab(Project *project, QWidget *parent)
     dForm->addRow(I18n::tr("tln_dc_miter"), m_discMiter);
     m_discW2 = spin(sD, 0.001, 1000.0, 1.0, 3);
     dForm->addRow(I18n::tr("tln_dc_w2"), m_discW2);
+    m_discGapS = spin(sD, 0.001, 100.0, 0.2, 3);
+    dForm->addRow(I18n::tr("tln_dc_gs"), m_discGapS);
     sD->vbox()->addLayout(dForm);
     m_discTable = new QTableWidget(0, 3, sD);
     m_discTable->setHorizontalHeaderLabels({ I18n::tr("tln_c_item"), I18n::tr("tln_c_value"),
@@ -493,6 +519,7 @@ TransmissionLineTab::TransmissionLineTab(Project *project, QWidget *parent)
         connect(c, &QCheckBox::toggled, this, [this](bool) { onEdited(); });
     connect(m_discMiter, &QComboBox::currentIndexChanged, this, [this](int) { onEdited(); });
     connect(m_discW2, &QDoubleSpinBox::valueChanged, this, [this](double) { onEdited(); });
+    connect(m_discGapS, &QDoubleSpinBox::valueChanged, this, [this](double) { onEdited(); });
 
     // ── クロストーク ───────────────────────────────────────────────────────
     auto *sX = new SectionBox(I18n::tr("tln_d_xtalk"), body);
@@ -674,6 +701,8 @@ void TransmissionLineTab::apply()
     t.discStep = m_disc[1]->isChecked();
     t.discBendMiter = m_discMiter->currentIndex() == 1;
     t.discStepW2_mm = m_discW2->value();
+    t.discGap = m_disc[2]->isChecked();
+    t.discGapS_mm = m_discGapS->value();
     m_p->touch();
 }
 
@@ -709,6 +738,8 @@ void TransmissionLineTab::refresh()
     m_disc[1]->setChecked(t.discStep);
     m_discMiter->setCurrentIndex(t.discBendMiter ? 1 : 0);
     m_discW2->setValue(t.discStepW2_mm);
+    m_disc[2]->setChecked(t.discGap);
+    m_discGapS->setValue(t.discGapS_mm);
     m_gamma[0]->setChecked(t.showBeta);
     m_gamma[1]->setChecked(t.showVp);
     m_gamma[2]->setChecked(t.showVg);
@@ -928,10 +959,11 @@ void TransmissionLineTab::updateDiscontinuity()
     for (QCheckBox *c : m_disc) c->setEnabled(kindOk);
     m_discMiter->setEnabled(kindOk && t.discBend);
     m_discW2->setEnabled(kindOk && t.discStep);
+    m_discGapS->setEnabled(kindOk && t.discGap);
     m_discTable->setRowCount(0);
     m_discPlot->setSeries({});
 
-    const bool any = t.discBend || t.discStep;
+    const bool any = t.discBend || t.discStep || t.discGap;
     const tline::Line L = lineOf(t);
     const double f0 = t.freq_GHz * 1.0e9;
     const tline::Result r1 = tline::analyze(L, f0);
@@ -944,14 +976,21 @@ void TransmissionLineTab::updateDiscontinuity()
     if (kindOk && r1.valid && r2.valid && t.discStep)
         step = tline::stepEquiv(t.epsr, t.w_mm, t.discStepW2_mm, t.h_mm,
                                 r1.z0_ohm, r1.epsEff, r2.z0_ohm, r2.epsEff);
+    tline::GapEquiv gap;
+    if (kindOk && r1.valid && t.discGap)
+        gap = tline::gapEquiv(t.epsr, t.w_mm, t.h_mm, t.discGapS_mm,
+                              r1.z0_ohm, r1.epsEff, f0);
     const bool stepBad = kindOk && t.discStep && r1.valid && r2.valid && !step.valid;
-    m_discTable->setVisible(bend.valid || step.valid);
-    m_discPlot->setVisible(bend.valid || step.valid);
-    m_discNote->setVisible(!kindOk ? any : (bend.valid || step.valid || stepBad));
-    m_discNote->setText(!kindOk ? I18n::tr("tln_dc_kind")
-                        : stepBad ? I18n::tr("tln_dc_bad")
-                                  : I18n::tr("tln_dc_note"));
-    if (!bend.valid && !step.valid) return;
+    const bool shown = bend.valid || step.valid || gap.valid;
+    m_discTable->setVisible(shown);
+    m_discPlot->setVisible(shown);
+    m_discNote->setVisible(!kindOk ? any : (shown || stepBad));
+    QString note = !kindOk ? I18n::tr("tln_dc_kind")
+                 : stepBad ? I18n::tr("tln_dc_bad")
+                           : I18n::tr("tln_dc_note");
+    if (kindOk && gap.valid) note += QLatin1Char('\n') + I18n::tr("tln_dc_gnote");
+    m_discNote->setText(note);
+    if (!shown) return;
 
     auto db = [](double m) {
         return m > 1e-10 ? QString::number(20.0 * std::log10(m), 'f', 2) + QStringLiteral(" dB")
@@ -960,6 +999,9 @@ void TransmissionLineTab::updateDiscontinuity()
     auto num = [](double v, int d) { return QString::number(v, 'f', d); };
     auto basis = [](const tline::DiscEquiv &e, const char *src, const char *range) {
         return e.inRange ? I18n::tr(src) : I18n::tr("tln_dc_out").arg(I18n::tr(range));
+    };
+    auto basis2 = [](bool inRange, const char *src, const char *range) {
+        return inRange ? I18n::tr(src) : I18n::tr("tln_dc_out").arg(I18n::tr(range));
     };
     auto add = [this](const QString &a, const QString &b, const QString &c) {
         const int k = m_discTable->rowCount();
@@ -991,8 +1033,29 @@ void TransmissionLineTab::updateDiscontinuity()
                                        + num(step.l2_nH * 1.0e3, 2) + QStringLiteral(" pH"), b);
         add(I18n::tr("tln_dc_ss11"), db(std::abs(s.s11)), circ);
     }
+    if (gap.valid) {
+        const QString b = basis2(gap.inRange, "tln_dc_kjk", "tln_dc_rg");
+        const tline::DiscSParam s = tline::gapSParameters(gap, f0, r1.z0_ohm);
+        // 開放端の Δl は独立に作られた Hammerstad の式と並べ、差を出す
+        const double ham = tline::openEndDlHammerstad_mm(t.epsr, t.w_mm, t.h_mm);
+        const QString hamTxt = ham > 0.0
+            ? I18n::tr("tln_dc_ham").arg(QString::number(100.0 * (gap.dl_mm / ham - 1.0), 'f', 1))
+            : QString();
+        add(I18n::tr("tln_dc_gcs"), num(gap.cs_pF * 1.0e3, 2) + QStringLiteral(" fF"), b);
+        add(I18n::tr("tln_dc_gcp"), num(gap.cp_pF * 1.0e3, 2) + QStringLiteral(" fF"), b);
+        add(I18n::tr("tln_dc_gend"), num(gap.cend_pF * 1.0e3, 2) + QStringLiteral(" fF / ")
+                                         + num(gap.dl_mm * 1.0e3, 1) + QStringLiteral(" µm"),
+            hamTxt);
+        add(I18n::tr("tln_dc_gs21"), db(std::abs(s.s21)), I18n::tr("tln_dc_gpi"));
+        add(I18n::tr("tln_dc_gs11"), db(std::abs(s.s11)), I18n::tr("tln_dc_gpi"));
+    }
 
-    MiniSeries sb, ss;
+    // 行が増えても表の中でスクロールさせない (ベンド + ステップ + ギャップで 14 行)
+    m_discTable->setMinimumHeight(qMax(260, m_discTable->rowCount() * 24 + 32));
+
+    MiniSeries sb, ss, sg;
+    sg.color = QColor("#107C10");
+    sg.label = I18n::tr("tln_dc_lg");
     sb.color = QColor(kAccEm);
     sb.label = I18n::tr("tln_dc_lb");
     ss.color = QColor("#D83B01");
@@ -1013,10 +1076,16 @@ void TransmissionLineTab::updateDiscontinuity()
             ss.pts << QPointF(x, y);
             top = std::max(top, y);
         }
+        if (gap.valid) {
+            const tline::DiscSParam s = tline::gapSParameters(gap, fx, r1.z0_ohm);
+            const double y = 20.0 * std::log10(std::max(std::abs(s.s21), 1e-10));
+            sg.pts << QPointF(x, y);
+            top = std::max(top, y);
+        }
     }
     const double hi = 10.0 * std::ceil(top / 10.0) + 10.0, lo = hi - 80.0;
     QVector<MiniSeries> out;
-    for (MiniSeries *q : { &sb, &ss }) {
+    for (MiniSeries *q : { &sb, &ss, &sg }) {
         if (q->pts.isEmpty()) continue;
         for (QPointF &pt : q->pts) pt.setY(std::max(pt.y(), lo));
         out << *q;

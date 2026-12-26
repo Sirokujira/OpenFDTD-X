@@ -1027,6 +1027,9 @@ struct TransmissionLineOpts {
     bool    discBendMiter = false;    // 50% 留め切り (false = 直角そのまま)
     bool    discStep = false;
     double  discStepW2_mm = 1.0;
+    // 対称ギャップ (間隔 discGapS_mm) — 追加キー gap / gap_s_mm (既定なら書かない)
+    bool    discGap = false;
+    double  discGapS_mm = 0.2;
     // 表示の取捨 (既定はモックのチェック状態そのまま)
     bool    showBeta = true, showVp = false, showVg = false;
     bool    showAlpha = true, showEpsEff = true;

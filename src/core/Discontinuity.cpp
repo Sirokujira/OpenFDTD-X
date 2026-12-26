@@ -85,5 +85,78 @@ DiscSParam discSParameters(const DiscEquiv &e, double freq_Hz,
     return s;
 }
 
+
+double openEndDl_mm(double epsr, double w_mm, double h_mm, double eps_eff)
+{
+    if (!(w_mm > 0.0) || !(h_mm > 0.0) || !(epsr >= 1.0)) return 0.0;
+    const double u = w_mm / h_mm;
+    const double e81 = std::pow(eps_eff, 0.81);
+    if (!(e81 > 0.189)) return 0.0;          // Q1 の分母が 0 以下になる
+    const double u8544 = std::pow(u, 0.8544);
+    const double q1 = 0.434907 * (e81 + 0.26) / (e81 - 0.189)
+                      * (u8544 + 0.236) / (u8544 + 0.87);
+    const double q2 = 1.0 + std::pow(u, 0.371) / (2.358 * epsr + 1.0);
+    const double q3 = 1.0 + 0.5274 * std::atan(0.084 * std::pow(u, 1.9413 / q2))
+                                / std::pow(eps_eff, 0.9236);
+    const double q4 = 1.0 + 0.0377 * std::atan(0.067 * std::pow(u, 1.456))
+                                * (6.0 - 5.0 * std::exp(0.036 * (1.0 - epsr)));
+    const double q5 = 1.0 - 0.218 * std::exp(-7.5 * u);
+    return h_mm * q1 * q3 * q5 / q4;
+}
+
+double openEndDlHammerstad_mm(double epsr, double w_mm, double h_mm)
+{
+    if (!(w_mm > 0.0) || !(h_mm > 0.0) || !(epsr >= 1.0)) return 0.0;
+    const double u = w_mm / h_mm;
+    return h_mm * 0.102 * (u + 0.106) / (u + 0.264)
+           * (1.166 + (epsr + 1.0) / epsr * (0.9 + std::log(u + 2.475)));
+}
+
+GapEquiv gapEquiv(double epsr, double w_mm, double h_mm, double s_mm,
+                  double z0_ohm, double eps_eff, double freq_Hz)
+{
+    GapEquiv g;
+    if (!(w_mm > 0.0) || !(h_mm > 0.0) || !(s_mm > 0.0) || !(z0_ohm > 0.0)
+        || !(eps_eff >= 1.0) || !(epsr >= 1.0))
+        return g;
+    g.dl_mm = openEndDl_mm(epsr, w_mm, h_mm, eps_eff);
+    if (!(g.dl_mm > 0.0)) return g;
+    // C_end = Δl·√εe / (c₀·Z₀)  [F]
+    g.cend_pF = g.dl_mm * 1.0e-3 * std::sqrt(eps_eff) / (kC0 * z0_ohm) * 1.0e12;
+
+    const double u = w_mm / h_mm, sh = s_mm / h_mm;
+    const double q1 = 0.04598 * (0.03 + std::pow(u, 1.23)) * (0.272 + 0.07 * epsr);
+    const double q2 = 0.107 * (u + 9.0) * std::pow(sh, 3.23)
+                      + 2.09 * std::pow(sh, 1.05) * (1.5 + 0.3 * u) / (1.0 + 0.6 * u);
+    const double q3 = std::exp(-0.5978) - 0.55;
+    // 500 pF/m × h [m]
+    g.cs_pF = 500.0 * h_mm * 1.0e-3 * std::exp(-1.86 * sh) * q1
+              * (1.0 + 4.19 * (1.0 - std::exp(-0.785 * std::sqrt(1.0 / u))));
+    g.cp_pF = g.cend_pF * (q2 + q3) / (q2 + 1.0);
+    g.valid = g.cs_pF > 0.0 && g.cp_pF > 0.0;
+    g.inRange = u >= 0.1 && u <= 3.0 && epsr >= 6.0 && epsr <= 13.0 && sh >= 0.2
+                && freq_Hz >= 0.2e9 && freq_Hz <= 18.0e9;
+    return g;
+}
+
+DiscSParam gapSParameters(const GapEquiv &g, double freq_Hz, double zRef_ohm)
+{
+    DiscSParam s;
+    if (!g.valid || !(freq_Hz > 0.0) || !(zRef_ohm > 0.0)) return s;
+    using cd = std::complex<double>;
+    const double w = 2.0 * kPi * freq_Hz;
+    const cd yp(0.0, w * g.cp_pF * 1.0e-12);
+    const cd zs(0.0, -1.0 / (w * g.cs_pF * 1.0e-12));
+    // 並列 yp — 直列 zs — 並列 yp の ABCD (AD − BC = 1)
+    const cd a = 1.0 + zs * yp, b = zs, c = 2.0 * yp + yp * yp * zs, d = 1.0 + zs * yp;
+    const double r = zRef_ohm;
+    const cd den = a * r + b + c * r * r + d * r;
+    s.s11 = (a * r + b - c * r * r - d * r) / den;
+    s.s22 = (-a * r + b - c * r * r + d * r) / den;
+    s.s21 = 2.0 * r / den;
+    s.valid = true;
+    return s;
+}
+
 } // namespace tline
 } // namespace ofd
