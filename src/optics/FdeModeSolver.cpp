@@ -304,7 +304,73 @@ void seedField(const Grid &g, int order, double xc, double yc,
     }
 }
 
+// 縦 1 列の三重対角演算子 (Ly + V) の最大固有値を、Sturm 列の符号数え上げと
+// 二分法で求める。low[k+1]·up[k] > 0 なので固有値は実数。
+double columnTopEigen(const Grid &g, const Coeff &c, int ix, double hi)
+{
+    const auto anyAbove = [&](double x) {
+        double d = 1.0;
+        for (int iy = 0; iy < g.ny; ++iy) {
+            const int i = iy * g.nx + ix;
+            double q = c.yc[i] + c.v[i] - x;
+            if (iy > 0) q -= c.ys[i] * c.yn[i - g.nx] / d;
+            if (q > 0.0) return true;          // x より大きい固有値がある
+            d = (q < 0.0) ? q : -1e-300;
+        }
+        return false;
+    };
+    double lo = 0.0;
+    if (!anyAbove(lo)) return 0.0;
+    for (int it = 0; it < 100 && hi - lo > 1e-14 * hi; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        (anyAbove(mid) ? lo : hi) = mid;
+    }
+    return lo;
+}
+
 } // namespace
+
+double cutoffIndex(const CrossSection &cs, double lambda_um, Polarization pol)
+{
+    const int N = cs.nx * cs.ny;
+    if (cs.nx < 1 || cs.ny < 1 || !(lambda_um > 0.0) || !(cs.dy_um > 0.0)
+        || static_cast<int>(cs.n.size()) != N)
+        return 0.0;
+    const bool hasCore = (static_cast<int>(cs.core.size()) == N);
+    const double k0 = 2.0 * kPi / lambda_um;
+    Grid g;
+    g.nx = cs.nx; g.ny = cs.ny; g.n = N; g.dx = cs.dx_um; g.dy = cs.dy_um;
+    std::vector<double> eps(N);
+    Coeff c;
+    c.v.resize(N);
+    double nMax = 0.0, nMin = 1e30, nCut = -1.0;
+    for (int i = 0; i < N; ++i) {
+        eps[i] = cs.n[i] * cs.n[i];
+        c.v[i] = k0 * k0 * eps[i];
+        nMax = std::max(nMax, cs.n[i]);
+        nMin = std::min(nMin, cs.n[i]);
+        if (!hasCore || cs.core[i] == 0) nCut = std::max(nCut, cs.n[i]);
+    }
+    if (nCut < 0.0) nCut = nMin;               // 全域がコア指定のときの保険
+    // x 方向に一様な断面 (窓いっぱいのスラブ) は横の閉じ込めを初めから持たない
+    // 1 次元の問題。スラブモードそのものを求めているので遮断に使わない
+    bool uniformX = true;
+    for (int i = 0; i < N && uniformX; ++i)
+        uniformX = (cs.n[i] == cs.n[(i / g.nx) * g.nx]);
+    if (hasCore && !uniformX) {
+        buildDirCoeff(g, eps, 1, pol == Polarization::SemiVecTM,
+                      c.ys, c.yc, c.yn);
+        for (int ix : { 0, g.nx - 1 }) {
+            // 端の列にコア (スラブ) が無ければクラッドだけなので調べない
+            bool slab = false;
+            for (int iy = 0; iy < g.ny; ++iy) slab |= (cs.core[iy * g.nx + ix] != 0);
+            if (!slab) continue;
+            nCut = std::max(nCut, std::sqrt(columnTopEigen(
+                                      g, c, ix, k0 * k0 * nMax * nMax)) / k0);
+        }
+    }
+    return nCut;
+}
 
 // ── 本体 ──────────────────────────────────────────────────────────────────
 std::vector<ModeResult> solveModes(const CrossSection &cs, double lambda_um,
@@ -337,6 +403,8 @@ std::vector<ModeResult> solveModes(const CrossSection &cs, double lambda_um,
         if (!hasCore || cs.core[i] == 0) nCladMax = std::max(nCladMax, nv);
     }
     if (nCladMax < 0.0) nCladMax = nMin;      // 全域がコア指定のときの保険
+
+    const double nCut = cutoffIndex(cs, lambda_um, opt.pol);
 
     // 差分係数
     Coeff c;
@@ -516,12 +584,12 @@ std::vector<ModeResult> solveModes(const CrossSection &cs, double lambda_um,
 
         // 収束しなかったモード / 非導波 (窓) モードは返さない。
         // ここで打ち切るのは、以降のモードの順序 (neff 降順) を保証できないため。
-        if (!converged || neff <= nCladMax) break;
+        if (!converged || neff <= nCut) break;
 
         // ── 指標の算出
         ModeResult r;
         r.neff = neff;
-        r.guided = (neff > nCladMax);
+        r.guided = (neff > nCut);
         r.field = phi;                 // 離散 L2 ノルム 1、符号は決定的に固定済み
         r.intensity.resize(N);
         double imaxv = 0.0, sumI = 0.0, sumI2 = 0.0, sumCore = 0.0;

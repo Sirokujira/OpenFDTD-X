@@ -44,7 +44,8 @@ struct DistortionGridResult {
 // 歪曲率 [%]。yIdeal が 0 なら 0 を返す (軸上)。
 double distortionPercent(double yReal_mm, double yIdeal_mm);
 
-// n × n の格子。格子は視野角の正方格子で、隅が最大視野 halfField_deg。
+// n × n の格子。物体面の正方格子 (tanθ で等間隔) で、隅が最大視野
+// halfField_deg (0〜90° の開区間)。理想の像 f'·tanθ も正方格子になる。
 DistortionGridResult distortionGrid(const FieldMapping &realHeight,
                                     double efl_mm, double halfField_deg, int n);
 

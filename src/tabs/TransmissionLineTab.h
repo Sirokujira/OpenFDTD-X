@@ -9,7 +9,8 @@
 //
 // フォームは Project::tline() (.ofdx "transmission_line") の View。
 // 結合線路 2 本のクロストークは core/CoupledLines (マイクロストリップ / ストリップライン)。
-// 未実装のまま残っているのは不連続部 (ベンド・ステップ)
+// 不連続部はマイクロストリップの直角ベンドと幅のステップ (core/Discontinuity)。
+// 未実装のまま残っているのは T 分岐などの分岐
 // と、Z₀ 抽出手法の選択 (準 TEM では 3 定義が一致する)。
 #pragma once
 #include <QScrollArea>
@@ -50,6 +51,7 @@ private slots:
 
 private:
     void updateCrosstalk();    // 結合線路の NEXT / FEXT
+    void updateDiscontinuity(); // ベンド / ステップの等価回路と |S11|
     void recompute();          // 断面 → Z₀ / γ / S の結果表
     void exportTouchstone();   // 周波数掃引して .s2p を書く
 
@@ -73,7 +75,12 @@ private:
     QVector<QCheckBox *> m_gamma;       // β / v_p / v_g / α / ε_eff
     QSpinBox  *m_ports;
     QVector<QCheckBox *> m_spara;       // S 振幅位相 / IL / RL / 群遅延 / .s2p
-    QVector<QCheckBox *> m_disc;        // 不連続部 (未実装)
+    QVector<QCheckBox *> m_disc;        // 不連続部: ベンド / ステップ
+    QComboBox      *m_discMiter = nullptr;   // 直角 / 50% 留め切り
+    QDoubleSpinBox *m_discW2 = nullptr;      // ステップ先の幅
+    QTableWidget   *m_discTable = nullptr;
+    MiniPlot       *m_discPlot = nullptr;
+    QLabel         *m_discNote = nullptr;
     // クロストーク (core/CoupledLines)
     QCheckBox      *m_xtShow = nullptr;
     QDoubleSpinBox *m_xtGap = nullptr;
