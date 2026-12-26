@@ -135,10 +135,10 @@ G = 10log10(∫p²dt/∫p₁₀²dt) を実装。分母は「同じ音源を自�
   実カーネル接続 `OFDX_OFD_BIN` / `OFDX_BELLHOP_BIN` で測定。カーネル無し・
   `USE_HDF5=OFF` の既定ビルドでは 11,258)。
   **現在値 (2026-12-26 実測、`USE_HDF5=ON` / カーネル無し):
-  `ofdx_selftest` = 24 files loaded, 12,591 checks, 0 failures
+  `ofdx_selftest` = 24 files loaded, 12,764 checks, 0 failures
   (`USE_HDF5=OFF` では下記の部品分け +3 と部品の色 +1 の前で、main の #130〜#133 も入る前で 12,151。2026-12-14〜12-22 にここへ書いた 11,794 / 12,146 は
   OFF の値を ON と誤記したもの) /
-  `ctest` = 30 テスト 0 failures (checks 合計 2,598)**。
+  `ctest` = 31 テスト 0 failures (checks 合計 2,698)**。
   内訳の変化は負債 #5 (C API api_version 2) の `test_c_api` +242 (281 checks)、
   負債 #6 (WAV ストリーミング読み) の `test_wav` +14 (66 checks)、
   `ofdx-schema` への追加 +5 (13 checks — 版の更新で未知キーを失わないこと /
@@ -848,7 +848,9 @@ Qt 非依存コアへ切り出し、selftest から公表基準値・恒等式�
 
 `ThinFilmTab` に残っていた 10 個の未実装マーカーのうち 6 個を実装で解消した
 (残る 4 個 — needle / tunneling / GA、層数・材料の探索、成膜法・モニタリング
-方式の誤差モデル、層間の誤差相関 — は別の設計判断が要るため未実装のまま)。
+方式の誤差モデル、層間の誤差相関 — は別の設計判断が要るため未実装のまま。
+その後 GA・層間の誤差相関・ニードル法と層数を実装し、2026-12-26 にモニタリング
+方式も実装した。今の残りは `docs/unwired-inventory.md` を参照)。
 
 - 新規 `src/optics/FilmNotation` (Qt 非依存) — 多層膜の周期記法
   (Macleod 記法) のパーサ。`Air | (H L)^12 H | Sub  H=Si3N4 L=SiO2 @ 1550nm`
