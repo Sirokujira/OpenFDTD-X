@@ -110,6 +110,21 @@ NeedleResult needleOptimize(const NeedleProblem &p,
                             const std::vector<NeedleLayer> &start,
                             const NeedleOptions &opt = NeedleOptions());
 
+// ── 材料の選び直し (層を増やさない離散探索) ────────────────────────────────
+// 1 層ずつ、材料一覧の別の材料に替えて全層の膜厚を追い込み、Merit が最も
+// 下がる入れ替えを 1 つ採用する、を改善しなくなるまで繰り返す。隣と同じ材料に
+// なった層はまとめるので、層数が減ることはあっても増えない。
+//   - 使う options は minThick / maxThick / minGain / tryBest と、入れ替え回数の
+//     上限としての maxInsertions。tryBest は、短い追い込みで順位を付けた後に
+//     最後まで追い込む候補の数
+//   - 結果の insertions は入れ替えた回数。stop は NoGain (どの 1 層を替えても
+//     minGain 以上の改善が無い) か InsertionLimit
+//   - 1 層ずつの貪欲な探索なので、2 層を同時に替えないと良くならない組み合わせは
+//     見つからない。結果が出発点より悪くなることは無く、乱数も使わない
+NeedleResult materialOptimize(const NeedleProblem &p,
+                              const std::vector<NeedleLayer> &start,
+                              const NeedleOptions &opt = NeedleOptions());
+
 } // namespace optics
 } // namespace ofd
 

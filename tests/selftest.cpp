@@ -8551,6 +8551,78 @@ static void testNeedleDesign()
               "needle: layer limit respected and reported");
     }
 
+    // ── (3b) 材料の選び直し ─────────────────────────────────────────────
+    {
+        // 単層 AR: 反射 0 になるのは n = √ns の四分の一波長層だけ
+        const std::vector<double> ix = { 2.35, 1.46, std::sqrt(ns), 1.38, 1.9 };
+        auto pick = [&](const std::vector<double> &idx, double a, double b, double goal,
+                        double tol, int samples) {
+            TargetBand t;
+            t.lam0_nm = a; t.lam1_nm = b; t.goal = goal; t.tol = tol; t.samples = samples;
+            return buildNeedleProblem([idx, ns](double, NeedlePalette &o) {
+                o.n0 = 1.0; o.nsub = ns;
+                o.mats.clear();
+                for (double n : idx) o.mats.push_back({ n, 0.0, 0.0 });
+                return true;
+            }, { t }, 0.0);
+        };
+        const NeedleProblem ar = pick(ix, 550, 550, 0.0, 0.001, 1);
+        const NeedleResult a = materialOptimize(ar, { { 0, 60.0 } });
+        check(a.valid && a.stack.size() == 1 && a.stack[0].mat == 2
+                  && std::fabs(a.stack[0].d_nm - 550.0 / (4 * ix[2])) < 0.05
+                  && a.meritRefined > 1.0 && a.meritEnd < 1e-3,
+              "material: single-layer AR picks n = sqrt(ns)");
+
+        // 反射鏡: 与えた層数で最大の反射率は、最高と最低の屈折率の四分の一波長
+        // 交互層。中間の屈折率だけで始めて、そこへ行き着くこと
+        const std::vector<double> im = { 1.7, 1.9, 2.35, 1.46 };
+        const NeedleProblem hr = pick(im, 550, 550, 1.0, 0.01, 1);
+        std::vector<NeedleLayer> s;
+        for (int i = 0; i < 7; ++i)
+            s.push_back(i % 2 ? NeedleLayer{ 0, 550.0 / (4 * 1.7) }
+                              : NeedleLayer{ 1, 550.0 / (4 * 1.9) });
+        const NeedleResult b = materialOptimize(hr, s);
+        const double y = std::pow(2.35, 8) / (std::pow(1.46, 6) * ns);
+        const double Rmax = std::pow((1 - y) / (1 + y), 2);      // 四分の一波長積層の閉形式
+        bool alt = b.stack.size() == 7;
+        for (std::size_t i = 0; alt && i < 7; ++i) alt = b.stack[i].mat == (i % 2 ? 3 : 2);
+        check(alt && b.insertions == 7
+                  && std::fabs(b.meritEnd - (1.0 - Rmax) / 0.01) < 1e-6,
+              "material: the mirror ends at the highest-contrast quarter-wave stack");
+        check(b.history.size() == 8 && b.stop == NeedleStop::NoGain,
+              "material: one accepted replacement per step");
+        NeedleOptions one;
+        one.maxInsertions = 1;
+        const NeedleResult b1 = materialOptimize(hr, s, one);
+        check(b1.insertions == 1 && b1.stop == NeedleStop::InsertionLimit
+                  && b1.meritEnd < b1.meritRefined,
+              "material: the replacement limit is respected and reported");
+
+        // 広帯域 AR 3 層: 全 4^3 通りを追い込んだ中の最良に届く。層数は増えない
+        const std::vector<double> iw = { 1.46, 1.75, 2.0, 2.35 };
+        const NeedleProblem bb = pick(iw, 400, 700, 0.0, 0.005, 31);
+        const NeedleResult w = materialOptimize(bb, { { 0, 94.0 }, { 2, 137.0 }, { 0, 94.0 } });
+        double fAll = 1e9;
+        NeedleOptions none;
+        none.maxInsertions = 0;                    // 膜厚の追い込みだけ
+        for (int q = 0; q < 64; ++q) {
+            std::vector<NeedleLayer> e;
+            for (int m : { q % 4, q / 4 % 4, q / 16 }) {
+                const double d = (e.size() == 1 ? 550.0 / 2 : 550.0 / 4) / iw[std::size_t(m)];
+                e.push_back({ m, d });
+            }
+            fAll = std::min(fAll, materialOptimize(bb, e, none).meritEnd);
+        }
+        check(w.valid && w.stack.size() <= 3 && w.meritEnd <= fAll * 1.02,
+              qPrintable(QString("material: 3-layer AR reaches the best of all 64 "
+                                 "combinations (%1 vs %2, from %3)")
+                             .arg(w.meritEnd).arg(fAll).arg(w.meritRefined)));
+        const NeedleResult w2 = materialOptimize(bb, { { 0, 94.0 }, { 2, 137.0 }, { 0, 94.0 } });
+        check(w2.meritEnd == w.meritEnd, "material: deterministic");
+        check(!materialOptimize(bb, {}).valid && !materialOptimize(bb, { { 9, 10.0 } }).valid,
+              "material: bad input rejected");
+    }
+
     // ── (4) 不正入力 ───────────────────────────────────────────────────
     {
         const NeedleProblem p = prob(400, 700, 0.0, 0.005, 5, 2);

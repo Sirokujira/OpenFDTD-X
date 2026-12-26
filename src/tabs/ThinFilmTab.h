@@ -58,6 +58,7 @@ private:
     void runNeedle();                   // ニードル法 (層の挿入) を別スレッドで回す
     // ニードル法が読む入力をすべて並べた文字列。実行中に変わったかの判定に使う
     QString needleInputKey() const;
+    QVector<QCheckBox *> m_matCandidates;   // 材料選択の候補 (材料 id を文言に持つ)
     // 編集対象の層 1 枚 (表と 1:1)
     struct StackLayer {
         QString mat;                    // MaterialDispersion の材料 id
