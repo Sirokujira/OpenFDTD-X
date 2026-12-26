@@ -6,6 +6,7 @@
 // 選択ソルバと共有パラメータ (RCWA次数/周期, BPM方式/入射, FMM Li則) は
 // OpticalOpts (.ofdx) に永続化。光ドメイン選択時のみ表示される。
 #pragma once
+#include "../kernel/WorkDirLock.h"
 #include <QFrame>
 #include <QScrollArea>
 #include <QVector>
@@ -102,6 +103,7 @@ private:
     QVector<int>  m_crossQueue;             // 残りのソルバ (m_method と同じ番号)
     int           m_crossCurrent = -1;
     QString       m_crossDir;
+    WorkDirLock   m_crossLock;   // 相互検証のフォルダーを占有する
     void startNextCrossRun();
     // 全ソルバ実行のあと、回折効率を出したものどうしを突き合わせる
     void compareCrossResults();

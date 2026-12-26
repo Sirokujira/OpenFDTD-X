@@ -13,6 +13,7 @@
 // バイナリ探索順: cfg.binaryDir → $OPENFDTD_HOME (orcwa は $OPENRCWA_HOME,
 // obpm は $OPENBPM_HOME) → アプリ実行ディレクトリ → PATH。
 #pragma once
+#include "WorkDirLock.h"
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -158,6 +159,11 @@ public:
     static bool producesActivationCurve(const Project &project,
                                         const RunConfig &cfg);
 
+    // start() の前に前回の結果を消す呼び出し側が、先に計算フォルダーを占有する。
+    // 別の実行が使用中なら false で、busyDir() がその場所。start() も自分で行う。
+    bool reserve(const Project *project, const RunConfig &cfg);
+    QString busyDir() const { return m_dirLock.busyDir(); }
+
 signals:
     void started();
     void logLine(const QString &line);     // forwarded stdout/stderr
@@ -170,12 +176,14 @@ private slots:
 
 private:
     void launch(bool solverPhase);
+    void finish(bool ok);      // finished を出して計算フォルダーを放す
 
     QProcess  *m_proc = nullptr;
     RunConfig  m_cfg;
     QString    m_ofdPath;
     bool       m_postPending = false;   // Both mode: post runs after solver
     int        m_totalSteps = 1000;
+    WorkDirLock m_dirLock;
 };
 
 } // namespace ofd

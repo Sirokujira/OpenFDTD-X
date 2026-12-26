@@ -109,6 +109,7 @@ private:
     void buildDocks();
     void buildStatusBar();
     RunConfig currentRunConfig() const;
+    bool reserveRunDir(const RunConfig &cfg);
     void updateWindowTitle();
     void reportSaved(const QString &path);   // 保存できたことを画面に出す
     void syncTabRunConfig();                 // 実行設定を自前実行のタブへ配る

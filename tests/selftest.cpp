@@ -63,6 +63,7 @@
 #include "optics/FdeModeSolver.h"
 #include "kernel/Runner.h"
 #include "kernel/ScratchDir.h"
+#include "../src/kernel/WorkDirLock.h"
 #include "kernel/SweepRunner.h"
 #include "kernel/OptimizeFom.h"
 #include "io/EvReader.h"
@@ -9695,6 +9696,64 @@ static void testRunGating()
         lock.close();
         check(ScratchSlot(dead.path()).dir("openfdtd-x") == dead.path() + "/openfdtd-x",
               "wd: a lock left by a crash does not block the folder");
+    }
+    {
+        // 保存済みのプロジェクト: 別の実行が使用中のフォルダーでは始めず、
+        // 前回の結果も入力も触らない
+        QTemporaryDir root;
+        const QDir d(root.path());
+        auto put = [&](const char *n) {
+            QFile f(d.filePath(QLatin1String(n)));
+            return f.open(QIODevice::WriteOnly) && f.write("old") == 3;
+        };
+        auto left = [&] { return d.entryList(QDir::Files | QDir::Hidden, QDir::Name); };
+        check(put("a.ofd") && put("activation_curve.csv"), "lock: old files written");
+        Project q;
+        q.setFilePath(d.filePath("a.ofd"));
+        auto other = std::make_unique<WorkDirLock>();
+        check(other->acquire(root.path()) && other->acquire(root.path()),
+              "lock: a free folder is taken, again by the same owner");
+        const QStringList before = left();
+        Runner r;
+        int done = 0, okRuns = 0;
+        QObject::connect(&r, &Runner::finished, [&](bool ok) { ++done; okRuns += ok; });
+        check(!r.reserve(&q, RunConfig()) && r.busyDir() == d.absolutePath(),
+              "lock: a busy folder is refused and named");
+        r.start(&q, RunConfig());
+        QFile in(d.filePath("a.ofd"));
+        check(done == 1 && okRuns == 0 && left() == before
+                  && in.open(QIODevice::ReadOnly) && in.readAll() == "old",
+              "lock: a refused run changes no file");
+        WorkDirLock tagged;
+        check(tagged.acquire(root.path(), "-spice"), "lock: tags are independent");
+        tagged.release();
+
+        SweepRunner sw;
+        SweepConfig sc;
+        sc.kind = SweepKind::PlaneWaveTheta;
+        sc.from = 0;
+        sc.to = 10;
+        sc.points = 2;
+        sc.baseDir = root.path();
+        check(!sw.start(q, sc) && sw.busyDir() == d.absolutePath() && left() == before
+                  && !d.exists("base"),
+              "lock: a sweep is refused before it writes");
+
+        // 空けば使え、終わった (ここでは入力エラーの) 実行は受け手の後で放す
+        other.reset();
+        RunConfig post;
+        post.kernel = Kernel::Bellhop;
+        post.mode = RunMode::Post;
+        bool heldInSlot = false;
+        QObject::connect(&r, &Runner::finished, [&] {
+            WorkDirLock l;
+            heldInSlot = !l.acquire(root.path());
+        });
+        check(r.reserve(&q, post), "lock: the folder is free again");
+        r.start(&q, post);
+        WorkDirLock after;
+        check(done == 2 && heldInSlot && after.acquire(root.path()),
+              "lock: a run holds the folder until its results are read");
     }
     check(Runner::resolveWorkingDir(nullptr, autoWd).isEmpty(),
           "wd: no project and no explicit dir -> empty");

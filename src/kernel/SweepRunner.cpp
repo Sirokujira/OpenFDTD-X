@@ -5,6 +5,7 @@
 #include "../core/MeshAxis.h"
 #include "../core/Material.h"
 
+#include <QPointer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -198,6 +199,7 @@ QString SweepRunner::toCsv(const QVector<SweepResult> &results)
 
 bool SweepRunner::start(const Project &base, const SweepConfig &cfg)
 {
+    m_busyDir.clear();
     if (m_running) return false;
     m_cfg = cfg;
     // モンテカルロ (samples) が指定されていれば点数はその行数
@@ -238,6 +240,13 @@ bool SweepRunner::start(const Project &base, const SweepConfig &cfg)
         return false;
     }
 
+    if (!m_dirLock.acquire(root)) {
+        m_busyDir = m_dirLock.busyDir();
+        emit logLine(QStringLiteral(
+            "sweep: another calculation is using %1 — not started").arg(root));
+        return false;
+    }
+
     // 走らせる元を 1 度だけ書き出す。各点はこれを読み直してから 1 値だけ
     // 差し替える (前の点の変更が積み上がらない)。base 自身は変更しない
     // ので const 参照のまま OfdIO へ渡す。
@@ -251,6 +260,7 @@ bool SweepRunner::start(const Project &base, const SweepConfig &cfg)
     if (!OfdIO::save(basePath, base, &err)) {
         emit logLine(QStringLiteral("sweep: cannot write %1: %2")
                          .arg(basePath, err));
+        m_dirLock.release();
         return false;
     }
     OfdxIO::save(QDir(baseDir).filePath(baseName + ".ofdx"), base, nullptr);
@@ -272,12 +282,20 @@ bool SweepRunner::start(const Project &base, const SweepConfig &cfg)
     return true;
 }
 
+void SweepRunner::finish(bool ok)
+{
+    // 受け手が結果を読み終えるまで占有を続ける。受け手が次の計算を始めていれば残す
+    const QPointer<SweepRunner> self(this);
+    emit finished(ok);
+    if (self && !isRunning()) m_dirLock.release();
+}
+
 void SweepRunner::launchNext()
 {
     ++m_index;
     if (m_index >= m_values.size()) {
         m_running = false;
-        emit finished(m_allOk);
+        finish(m_allOk);
         return;
     }
 
@@ -295,7 +313,7 @@ void SweepRunner::launchNext()
                          .arg(err));
         m_allOk = false;
         m_running = false;
-        emit finished(false);
+        finish(false);
         return;
     }
     if (!m_cfg.samples.isEmpty())
@@ -334,5 +352,5 @@ void SweepRunner::stop()
     m_running = false;
     m_allOk = false;
     m_runner->stop();
-    emit finished(false);
+    finish(false);
 }

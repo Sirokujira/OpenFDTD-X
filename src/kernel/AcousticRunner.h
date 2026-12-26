@@ -13,6 +13,7 @@
 // → $OPENFDTD_ACOUSTICS_HOME 配下 → アプリ実行ディレクトリ kernel/
 // → PATH。見つからなければ起動せず finished(false)。
 #pragma once
+#include "WorkDirLock.h"
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -53,6 +54,10 @@ public:
     // ソルバーを解決して起動する。失敗は logLine + finished(false) で通知。
     void start(const AcousticRunConfig &cfg);
     void stop();
+    // 入力を書く前に計算フォルダーを占有する (使用中なら false)。start() は
+    // 占有済みならそのまま使う。ハイブリッドは 2 段を通して親フォルダーを持つ。
+    bool reserve(const QString &dir) { return !isRunning() && m_dirLock.acquire(dir); }
+    void unreserve() { if (!isRunning()) m_dirLock.release(); }
 
     // 探索順どおりに実在するバイナリの絶対パスを返す。見つからなければ空。
     static QString resolveSolver(const AcousticRunConfig &cfg);
@@ -86,6 +91,9 @@ private slots:
 private:
     void fail(const QString &reason);      // logLine + finished(false)
 
+    void finish(bool ok);                  // finished を出して計算フォルダーを放す
+
+    WorkDirLock       m_dirLock;
     QProcess         *m_proc = nullptr;
     AcousticRunConfig m_cfg;
 };

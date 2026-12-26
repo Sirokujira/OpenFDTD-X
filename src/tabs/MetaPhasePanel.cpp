@@ -295,7 +295,9 @@ void MetaPhasePanel::startOrStop()
     m_result->setVisible(false);
     emit libraryChanged(MetaPhaseLibrary(), MetaLibraryContext());
     if (!m_sweeper->start(*m_p, cfg)) {
-        setStatus(I18n::tr("mpl_start_err"), true);
+        setStatus(m_sweeper->busyDir().isEmpty()
+            ? I18n::tr("mpl_start_err")
+            : I18n::tr("run_dir_busy").arg(m_sweeper->busyDir()), true);
         return;
     }
     if (m_sweeper->isRunning()) m_run->setText(I18n::tr("mpl_stop"));

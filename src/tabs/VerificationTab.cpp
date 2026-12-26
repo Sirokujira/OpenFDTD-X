@@ -927,7 +927,9 @@ void VerificationTab::startMeshConvergence()
             if (m_meshTbl->item(r, c)) m_meshTbl->item(r, c)->setText(dash);
 
     if (!m_meshSweep->start(*m_p, cfg)) {
-        m_meshStatus->setText(I18n::tr("ver_mesh_run_failed"));
+        m_meshStatus->setText(m_meshSweep->busyDir().isEmpty()
+            ? I18n::tr("ver_mesh_run_failed")
+            : I18n::tr("run_dir_busy").arg(m_meshSweep->busyDir()));
         styleBadge(m_meshStatus, "err");
         return;
     }

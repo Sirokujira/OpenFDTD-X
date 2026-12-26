@@ -14,6 +14,7 @@
 //     |Z(f)| を解析式 (em/LumpedRlc) で表示する (プロジェクトに .ofd の
 //     load 行があれば、その値でフォームを初期化する)。
 #pragma once
+#include "../kernel/WorkDirLock.h"
 #include <QFont>
 #include <QMap>
 #include <QScrollArea>
@@ -185,6 +186,8 @@ private:
     QStringList     m_spQueue, m_spDone;     // 解く入力 / 解けた入力 (拡張子なし)
     QStringList     m_spProbes;              // 実行したときの節点
     QString         m_spDir;
+    WorkDirLock     m_spLock;      // ngspice と抽出は並べて動かしてよい
+    WorkDirLock     m_runLock;
     QString         m_runDir;
 
     QTableWidget   *m_portTable;

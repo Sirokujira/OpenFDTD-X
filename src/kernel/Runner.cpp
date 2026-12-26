@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QPointer>
 #include <QStandardPaths>
 
 using namespace ofd;
@@ -339,6 +340,20 @@ bool Runner::producesActivationCurve(const Project &project,
     return project.optical().powerSweepEnabled;
 }
 
+void Runner::finish(bool ok)
+{
+    // 受け手が結果を読み終えるまで占有を続ける。受け手が次の計算を始めていれば残す
+    const QPointer<Runner> self(this);
+    emit finished(ok);
+    if (self && !isRunning()) m_dirLock.release();
+}
+
+bool Runner::reserve(const Project *project, const RunConfig &cfg)
+{
+    if (isRunning() || !project) return false;
+    return m_dirLock.acquire(resolveWorkingDir(project, cfg));
+}
+
 void Runner::start(Project *project, const RunConfig &cfg)
 {
     if (isRunning() || !project) return;
@@ -351,6 +366,16 @@ void Runner::start(Project *project, const RunConfig &cfg)
     // ここで絶対化して m_ofdPath 以降を全て絶対パスにする。
     m_cfg.workingDir = QDir(resolveWorkingDir(project, m_cfg)).absolutePath();
     QDir().mkpath(m_cfg.workingDir);
+    if (!m_dirLock.acquire(m_cfg.workingDir)) {
+        emit logLine(QStringLiteral(
+            "error: another calculation is using %1 — not started").arg(busyDir()));
+        finish(false);
+        return;
+    }
+    // 前回の activation_curve.csv を今回の結果と取り違えない
+    if (m_cfg.mode != RunMode::Post)
+        QFile::remove(QDir(m_cfg.workingDir).filePath(
+            QStringLiteral("activation_curve.csv")));
 
     const QString baseName = project->filePath().isEmpty()
         ? QStringLiteral("project")
@@ -363,14 +388,14 @@ void Runner::start(Project *project, const RunConfig &cfg)
             emit logLine(QStringLiteral(
                 "bellhopcxx: post-only mode is not applicable "
                 "(results are written directly to .prt / .shd)"));
-            emit finished(false);
+            finish(false);
             return;
         }
         m_ofdPath = QDir(m_cfg.workingDir).filePath(baseName + ".env");
         QFile env(m_ofdPath);
         if (!env.open(QIODevice::WriteOnly | QIODevice::Text)) {
             emit logLine("error: cannot write .env: " + env.errorString());
-            emit finished(false);
+            finish(false);
             return;
         }
         env.write(BellhopIO::envText(*project).toUtf8());
@@ -387,7 +412,7 @@ void Runner::start(Project *project, const RunConfig &cfg)
             QFile f(btyPath);
             if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
                 emit logLine("error: cannot write .bty: " + f.errorString());
-                emit finished(false);
+                finish(false);
                 return;
             }
             f.write(bty.toUtf8());
@@ -407,7 +432,7 @@ void Runner::start(Project *project, const RunConfig &cfg)
             QFile f(sbpPath);
             if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
                 emit logLine("error: cannot write .sbp: " + f.errorString());
-                emit finished(false);
+                finish(false);
                 return;
             }
             f.write(sbp.toUtf8());
@@ -427,7 +452,7 @@ void Runner::start(Project *project, const RunConfig &cfg)
     QString err;
     if (!project->save(m_ofdPath, &err)) {
         emit logLine("error: cannot write .ofd: " + err);
-        emit finished(false);
+        finish(false);
         return;
     }
 
@@ -538,7 +563,7 @@ void Runner::launch(bool solverPhase)
                          orUnset(qEnvironmentVariable("MSMPI_BIN"))));
             }
             emit logLine(QStringLiteral("=== failed (kernel not found) ==="));
-            emit finished(false);
+            finish(false);
         }
     });
 
@@ -589,5 +614,5 @@ void Runner::onFinished(int exitCode, QProcess::ExitStatus status)
     m_postPending = false;
     emit logLine(ok ? "=== normal end ==="
                     : QStringLiteral("=== failed (exit %1) ===").arg(exitCode));
-    emit finished(ok);
+    finish(ok);
 }

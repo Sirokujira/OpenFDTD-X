@@ -132,6 +132,8 @@ public:
     // 開始できなければ false (点数不足 / 既に実行中)。
     bool start(const Project &base, const SweepConfig &cfg);
     void stop();
+    // 直前の start() が、別の実行が使用中で断られた場所 (それ以外は空)
+    QString busyDir() const { return m_busyDir; }
 
 signals:
     void logLine(const QString &line);
@@ -141,6 +143,7 @@ signals:
 
 private:
     void launchNext();
+    void finish(bool ok);      // finished を出して掃引フォルダーを放す
     void onPointFinished(bool ok);
 
     Runner              *m_runner = nullptr;
@@ -152,6 +155,8 @@ private:
     int                  m_index = -1;
     bool                 m_running = false;
     bool                 m_allOk = true;
+    WorkDirLock          m_dirLock;          // 掃引の親フォルダー
+    QString              m_busyDir;
 };
 
 } // namespace ofd

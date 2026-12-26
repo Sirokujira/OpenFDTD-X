@@ -584,7 +584,9 @@ void ScatteringTab::startSweep()
     m_sweepProgress->setValue(0);
     if (!m_sweeper->start(*m_p, cfg)) {
         m_sweepProgress->setVisible(false);
-        m_sweepStatus->setText(I18n::tr("sct_sweep_need"));
+        m_sweepStatus->setText(m_sweeper->busyDir().isEmpty()
+            ? I18n::tr("sct_sweep_need")
+            : I18n::tr("run_dir_busy").arg(m_sweeper->busyDir()));
         return;
     }
     m_sweepRun->setText(I18n::tr("sct_sweep_stop"));

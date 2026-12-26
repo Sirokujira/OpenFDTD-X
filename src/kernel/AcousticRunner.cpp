@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QPointer>
 #include <QStandardPaths>
 
 using namespace ofd;
@@ -136,10 +137,18 @@ QString AcousticRunner::resolveSolverForHybrid(AcousticBackend backend)
     return resolveSolverByName(backend);
 }
 
+void AcousticRunner::finish(bool ok)
+{
+    // 受け手が結果を読み終えるまで占有を続ける。受け手が次の計算を始めていれば残す
+    const QPointer<AcousticRunner> self(this);
+    emit finished(ok);
+    if (self && !isRunning()) m_dirLock.release();
+}
+
 void AcousticRunner::fail(const QString &reason)
 {
     emit logLine("error: " + reason);
-    emit finished(false);
+    finish(false);
 }
 
 void AcousticRunner::start(const AcousticRunConfig &cfg)
@@ -159,6 +168,11 @@ void AcousticRunner::start(const AcousticRunConfig &cfg)
         m_cfg.workingDir = scratchDir(QStringLiteral("openfdtd-x-acoustics"));
     }
     QDir().mkpath(m_cfg.workingDir);
+    if (!m_dirLock.held() && !m_dirLock.acquire(m_cfg.workingDir)) {
+        fail(QStringLiteral("another calculation is using %1 — not started")
+                 .arg(m_dirLock.busyDir()));
+        return;
+    }
 
     const QString solver = resolveSolver(m_cfg);
     if (solver.isEmpty()) {
@@ -198,7 +212,7 @@ void AcousticRunner::start(const AcousticRunConfig &cfg)
         if (m_proc->state() == QProcess::NotRunning) {
             m_proc->deleteLater();
             m_proc = nullptr;
-            emit finished(false);
+            finish(false);
         }
     });
 
@@ -242,7 +256,7 @@ void AcousticRunner::onFinished(int exitCode, QProcess::ExitStatus status)
 
     if (!ok) {
         emit logLine(QStringLiteral("=== failed (exit %1) ===").arg(exitCode));
-        emit finished(false);
+        finish(false);
         return;
     }
 
@@ -266,5 +280,5 @@ void AcousticRunner::onFinished(int exitCode, QProcess::ExitStatus status)
 
     emit rirReady(rirPath);
     emit logLine(QStringLiteral("=== normal end ==="));
-    emit finished(true);
+    finish(true);
 }
