@@ -91,21 +91,44 @@ SchroederResult computeSchroederDecay(ArrayView<const double> rir,
     if (maxSmooth <= 0.0) maxSmooth = kEnergyFloor;
     res.noiseFloorDb = energyDb((noisePower + kEnergyFloor) / maxSmooth);
 
-    // 分析終了点: 平滑化包絡線が noisePower * 10^(margin/10) を下回る最初の点
+    // 分析終了点: 平滑化包絡線が noisePower * 10^(margin/10) を下回る最初の点。
+    // ただし、その後で包絡線が基準の rearm dB 上まで戻ったら、その点は
+    // 「減衰がノイズに届いた点」ではなく雑音の無い RIR (合成・幾何音響) の
+    // 直接音と最初の反射の間の完全な無音 (ITDG) なので、捨てて次の交差を
+    // 探す。捨てないと高い帯域の T30 が無効になる (白色雑音の減衰に 20 ms の
+    // 隙間で 2k/4k、40 ms で 1k〜4k — 2026-11-01 実測)。
+    //
+    // 「下回った後しばらく下回り続けた点」(保持時間) にしてはいけない:
+    // ノイズフロアの近くで揺らぐ減衰の終了点が奥へずれて、ノイズで寝た
+    // 減衰が有効になる (−45 dB の雑音で T20 が全帯域で有効になり 125 Hz で
+    // +18%、−28 dB で EDT が +24% — 2026-12-14 実測)。減衰している信号が
+    // 基準の 20 dB 上まで戻ることは無いので、雑音のある RIR の終了点は
+    // 従来と同じになる (既存の検証の出力がバイト一致することで確認)。
     res.analysisEndIndex = n;
     if (noisePower > 0.0) {
         const double limit =
             noisePower * std::pow(10.0, options.analysisEndMarginDb / 10.0);
+        const bool rearm = options.analysisEndRearmDb > 0.0;
+        const double rearmLimit =
+            limit * std::pow(10.0, options.analysisEndRearmDb / 10.0);
         double s = winSum;
+        std::size_t found = n;   // 交差した点 (n = まだ無い)
         // 窓 [i, i+w) を前進させ、包絡線値は窓の先頭 i に割り当てる
         for (std::size_t i = 0; i + w <= n; ++i) {
             if (i > 0) s += rir[i + w - 1] * rir[i + w - 1] -
                             rir[i - 1] * rir[i - 1];
-            if (i > maxSmoothIdx && s / static_cast<double>(w) <= limit) {
-                res.analysisEndIndex = i;
-                break;
+            if (i <= maxSmoothIdx) continue;
+            const double env = s / static_cast<double>(w);
+            if (found == n) {
+                if (env <= limit) {
+                    found = i;
+                    if (!rearm) break;
+                }
+            } else if (env > rearmLimit) {
+                found = n;       // 無音の隙間だった。次の交差を探す
             }
         }
+        res.analysisEndIndex = found;
     }
 
     res.valid = true;

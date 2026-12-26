@@ -4,6 +4,7 @@
 #include "../core/Project.h"
 #include "../widgets/MiniPlot.h"
 #include "../widgets/SectionBox.h"
+#include "../widgets/TabReport.h"
 #include "../I18n.h"
 #include "TabHelpers.h"
 
@@ -511,18 +512,20 @@ const bool s_i18n = [] {
     I18n::reg("sp_duct_note",
               "減衰は ASHRAE Handbook (HVAC Applications, Sound and Vibration "
               "Control) の式: 内貼り = Sabine の式 1.05·α^1.4·P/A [dB/m] "
-              "(α≳0.2・1 kHz 以下で妥当、合計 40 dB で頭打ち)、エルボ = f·w 表、"
-              "分岐 = 10log10(ΣA/A)、開口端反射 = 低周波放射効率 "
-              "(Levine & Schwinger 1948)。室内は拡散音場 Lp = LW + 10log10(4/A)。"
+              "(α≳0.2・1 kHz 以下で妥当、合計 40 dB で頭打ち)、エルボ = f·w 表 [kHz·mm] "
+              "(角形は羽根なし直角、円形は曲がり)、"
+              "分岐 = 10log10(ΣA/A)、開口端反射 = 10log10(1 + 1/(2(ka)²)) "
+              "(壁面納まり、a = 等価半径)。室内は拡散音場 Lp = LW + 10log10(4/A)。"
               "⚠ Sabine の式は吸音率の高い内貼り (α ≳ 0.4) と 1 kHz 超で"
               "過大評価します — 設計値には製造者の実測挿入損失を使ってください。"
               "ファンの自己発生騒音・ダクト壁からの再放射は含みません。",
               "Attenuation follows the ASHRAE Handbook (HVAC Applications, "
               "Sound and Vibration Control): lining = Sabine's equation "
               "1.05·α^1.4·P/A [dB/m] (valid for α≳0.2 below 1 kHz, capped at "
-              "40 dB), elbows = the f·w table, branch = 10log10(ΣA/A), end "
-              "reflection = the low-frequency radiation efficiency "
-              "(Levine & Schwinger 1948). The room is treated as a diffuse "
+              "40 dB), elbows = the f·w table [kHz·mm] (square: mitred "
+              "without vanes, round: bends), branch = 10log10(ΣA/A), end "
+              "reflection = 10log10(1 + 1/(2(ka)²)) (flush with a wall, a = "
+              "equivalent radius). The room is treated as a diffuse "
               "field, Lp = LW + 10log10(4/A). WARNING: the Sabine equation "
               "over-predicts for highly absorptive linings (α > ~0.4) and "
               "above ~1 kHz — use the manufacturer's measured insertion loss "
@@ -670,8 +673,14 @@ const bool s_i18n = [] {
     I18n::reg("sp_v_conf", "機密保持", "Confidential");
     // 出力
     I18n::reg("sp_export_section", "出力", "Export");
-    I18n::reg("sp_exp_report", "📄 遮音設計レポート (PDF)",
-              "📄 Soundproofing report (PDF)");
+    I18n::reg("sp_rep_title", "遮音設計の計算書",
+              "Soundproofing calculation sheet");
+    I18n::reg("sp_rep_tip",
+              "表示中のシナリオの入力・計算結果・図を PDF または HTML に書き出します",
+              "Writes the inputs, results and plots of the scenario on screen to "
+              "PDF or HTML");
+    I18n::reg("sp_exp_report", "📄 遮音設計の計算書",
+              "📄 Soundproofing calculation sheet");
     // シナリオによって出る量が違う (間仕切壁は R、機器囲いは IL) ので
     // 「R(f)」と言い切らない
     I18n::reg("sp_exp_csv", "📊 帯域スペクトル (CSV)", "📊 Band spectrum (CSV)");
@@ -1085,7 +1094,7 @@ SoundproofTab::SoundproofTab(Project *project, QWidget *parent)
     m_stack->addWidget(buildSpeechPage());      // 7 speech
     v->addWidget(m_stack);
 
-    // 出力 (全シナリオ共通)。**押せない理由は 3 つとも別**なので、まとめて
+    // 出力 (全シナリオ共通)。**押せない理由は 2 つとも別**なので、まとめて
     // 同じ理由にしない (「同梱データが無い」で括ると、実際には帯域スペクトル
     // という出せるものがあることが見えなくなる)
     auto *se = new SectionBox(I18n::tr("sp_export_section"), body);
@@ -1094,9 +1103,11 @@ SoundproofTab::SoundproofTab(Project *project, QWidget *parent)
     auto *csvBtn   = new QPushButton(I18n::tr("sp_exp_csv"), se);
     auto *auralBtn = new QPushButton(I18n::tr("sp_exp_aural"), se);
     auto *stdBtn   = new QPushButton(I18n::tr("sp_exp_std"), se);
-    // PDF の作図には Qt PrintSupport が要る (依存を増やさない方針) うえ、
-    // 設計レポートの様式そのものも決まっていない
-    tabhelp::markNotImplemented(repBtn, I18n::tr(tabhelp::notimpl::kReport));
+    repBtn->setToolTip(I18n::tr("sp_rep_tip"));
+    connect(repBtn, &QPushButton::clicked, this, [this] {
+        tabreport::exportTab(this, *m_p, I18n::tr("sp_rep_title"),
+                             QStringLiteral("soundproof"));
+    });
     // 試聴は音声出力を持たない方針 (QtMultimedia 不使用)
     tabhelp::markNotImplemented(auralBtn, I18n::tr(tabhelp::notimpl::kAudio));
     // ISO/ASTM の報告書式は有償規格の書式そのもので、参照できる公開仕様が無い
@@ -2032,7 +2043,7 @@ QWidget *SoundproofTab::buildDuctPage()
             }
             if (geomOk && okElb && nElb > 0)
                 a += nElb * ins::elbowAttenuation(kOctHz[i], width,
-                                                  linChk->isChecked());
+                                                  linChk->isChecked(), !rect);
             if (okBr && brRatio > 0 && brRatio < 1.0)
                 a += ins::branchAttenuation(brRatio, 1.0);
             if (geomOk)

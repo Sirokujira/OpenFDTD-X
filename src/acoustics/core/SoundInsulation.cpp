@@ -409,23 +409,25 @@ double linedDuctAttenuation(double alpha, double perimeterM, double areaM2)
     return 1.05 * std::pow(a, 1.4) * perimeterM / areaM2;
 }
 
-double elbowAttenuation(double freqHz, double widthM, bool lined)
+double elbowAttenuation(double freqHz, double widthM, bool lined, bool round)
 {
     if (freqHz <= 0 || widthM <= 0) return 0.0;
-    // ASHRAE の表は f·w (w はインチ) を引数に取る
-    const double fw = freqHz * widthM / 0.0254;
-    if (lined) {
+    // 表の引数は f·w [kHz·mm] = f[Hz]·w[m]。区切り 48 は w/λ = 0.14 に当たる
+    // (幅が波長よりずっと小さい低域ではエルボは音を反射しない)。インチの表は
+    // kHz·in で 1.9 / 3.8 / 7.5 / 15 / 30 — 単位を混ぜないこと。
+    const double fw = freqHz * widthM;
+    if (round) {                      // 円形 (内貼りの表は無いので素の値)
         if (fw < 48)  return 0.0;
         if (fw < 96)  return 1.0;
-        if (fw < 190) return 6.0;
-        if (fw < 380) return 11.0;
-        return 10.0;
+        if (fw < 190) return 2.0;
+        return 3.0;
     }
     if (fw < 48)  return 0.0;
     if (fw < 96)  return 1.0;
-    if (fw < 190) return 5.0;
-    if (fw < 380) return 8.0;
-    return 4.0;
+    if (fw < 190) return lined ? 6.0 : 5.0;
+    if (fw < 380) return lined ? 11.0 : 8.0;
+    if (lined)    return 10.0;
+    return (fw < 760) ? 4.0 : 3.0;
 }
 
 double branchAttenuation(double branchAreaM2, double totalAreaM2)
@@ -440,10 +442,11 @@ double endReflectionLoss(double freqHz, double areaM2, bool flanged)
     if (freqHz <= 0 || areaM2 <= 0) return 0.0;
     const double a = std::sqrt(areaM2 / kPi);            // 等価半径 [m]
     const double ka = 2.0 * kPi * freqHz / kSoundSpeed * a;
-    double t = ka * ka;                                  // フランジ付き
-    if (!flanged) t *= 0.5;                              // 自由端
-    if (t >= 1.0) return 0.0;
-    return -10.0 * std::log10(t);
+    // 低周波の放射抵抗 Rr/ρc = (ka)²/2 (フランジ付き) / (ka)²/4 (自由端) と
+    // 1 − |Γ|² → 4·Rr/ρc から t = 2(ka)² / (ka)²。1 + 1/t の形にすると低域は
+    // その極限に一致し、高域では 0 へ連続に落ちる (ASHRAE の式も同じ形)
+    const double t = (flanged ? 2.0 : 1.0) * ka * ka;
+    return 10.0 * std::log10(1.0 + 1.0 / t);
 }
 
 double reverberantLevel(double pwl, double absorptionA)

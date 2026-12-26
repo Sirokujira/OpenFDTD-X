@@ -3,6 +3,7 @@
 #include "TabHelpers.h"
 #include "../core/Project.h"
 #include "../widgets/SectionBox.h"
+#include "../widgets/TabReport.h"
 #include "../I18n.h"
 #include "../acoustics/core/EnvironmentalNoise.h"
 
@@ -288,8 +289,15 @@ const bool s_i18n = [] {
     I18n::reg("onz_cv_recv", "受音点", "Receiver");
     I18n::reg("onz_cv_none", "未計算", "Not computed");
     I18n::reg("onz_cv_axis", "音源からの距離 [m]", "Distance from source [m]");
-    I18n::reg("onz_assess_btn", "📄 環境アセス報告書",
-              "📄 Environmental assessment report");
+    I18n::reg("onz_rep_title", "屋外騒音予測の計算書",
+              "Outdoor noise prediction sheet");
+    I18n::reg("onz_rep_tip",
+              "表示中の入力・予測結果・図を PDF または HTML に書き出します。"
+              "環境影響評価の所定の様式ではありません",
+              "Writes the inputs, predictions and plots on screen to PDF or HTML. "
+              "This is not a statutory environmental assessment form");
+    I18n::reg("onz_assess_btn", "📄 騒音予測の計算書",
+              "📄 Noise prediction sheet");
     return true;
 }();
 
@@ -645,7 +653,11 @@ OutdoorNoiseTab::OutdoorNoiseTab(Project *project, QWidget *parent)
     m_judge = makeBadge(QString(), kOk, sc);
     hm->addWidget(m_judge);
     auto *assessBtn = new QPushButton(I18n::tr("onz_assess_btn"), sc);
-    tabhelp::markNotImplemented(assessBtn, I18n::tr(tabhelp::notimpl::kReport));   // 報告書出力は未配線
+    assessBtn->setToolTip(I18n::tr("onz_rep_tip"));
+    connect(assessBtn, &QPushButton::clicked, this, [this] {
+        tabreport::exportTab(this, *m_p, I18n::tr("onz_rep_title"),
+                             QStringLiteral("outdoor_noise"));
+    });
     hm->addWidget(assessBtn);
     hm->addStretch(1);
     sc->vbox()->addLayout(hm);

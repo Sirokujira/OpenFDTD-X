@@ -13,9 +13,10 @@ namespace {
 const double kPi = 3.14159265358979323846;
 // dB ↔ Np の換算 (20/ln10)
 const double kDbPerNp = 8.685889638065035;
-// Airy パターン (jinc²) の半値全幅係数 — 2J1(x)/x = 1/√2 の根 x = 1.61634 より
-// FWHM = 2·x·λ·F#/π = 1.028·λ·F#  ([4] Ch.6)
-const double kAiryFwhm = 1.0288;
+// Airy パターン (jinc²) の −6 dB 全幅係数 — 2J1(x)/x = 10^(−6/20) の根 x = 2.21178
+// より 幅 = 2·x·λ·F#/π = 1.408·λ·F#。よく引かれる 1.028·λ·F# は 2J1(x)/x = 1/√2、
+// すなわち **−3 dB** (強度の半値) の全幅なので混同しないこと。
+const double kAiryWidth6dB = 1.40807;
 
 // sin(x)/x の数値的に安全な評価 (x → 0 で 1)
 double sinc(double x)
@@ -146,7 +147,7 @@ FocusedFieldResult evaluateFocus(const FocusedSource &src, const Medium &med)
         r.focalPressure_Pa * r.focalPressure_Pa / (2.0 * med.rho * med.c);
 
     r.fNumber = R / (2.0 * a);
-    r.beamWidth6dB_m = kAiryFwhm * lambda * r.fNumber;
+    r.beamWidth6dB_m = kAiryWidth6dB * lambda * r.fNumber;
 
     // MI ([3]): 0.3 dB/cm/MHz で焦点までデレーティングした最大希薄音圧 [MPa]
     // を √f_awf [MHz] で割る。正弦波を仮定し p_r = |p| とする。

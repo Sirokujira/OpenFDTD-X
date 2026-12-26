@@ -12,14 +12,15 @@
 //            頂点は x,y,z プロパティを名前で拾い、他のプロパティは
 //            型のサイズぶん読み飛ばす。面はリストプロパティを扇状に三角形化
 //
-// **3MF / STEP / IGES は未対応。** 3MF は ZIP (deflate) の展開が要り、
-// STEP / IGES は CAD カーネルが要る — どちらも依存を増やすので入れていない。
+// **3MF は未対応** (ZIP の展開が要る)。STEP / IGES / BREP は CAD カーネルが
+// 要るので、外部ツールで OBJ に変換してからここで読む (io/CadConverter)。
 // 形状タブのバッジがこの対応状況を色分けして示す (対応済み = アクセント色)。
 //
 // 出力はどの形式でも同じ `ImportedMesh` (三角形ごとに 9 float)。下流の
 // Voxelizer / MeshDiagnostics / MeshRepair / MeshAxes は形式を意識しない。
 #pragma once
 #include <QString>
+#include <QRgb>
 #include <QStringList>
 #include <QVector>
 
@@ -40,6 +41,10 @@ struct ImportedMesh {
     QStringList      groupNames;   // 空 = 部品分けなし
     QVector<int>     triGroup;     // 三角形ごとのグループ添字 (空 = 同上)
 
+    // 部品の色 (0 = 色なし)。CAD (STEP / IGES) から来たときだけ埋まり、
+    // 埋まっていれば groupNames と同じ長さ
+    QVector<QRgb>    groupColors;
+
     bool hasGroups() const
     {
         return groupNames.size() >= 2 && triGroup.size() == numTriangles;
@@ -49,6 +54,11 @@ struct ImportedMesh {
 // group 番目のグループだけを取り出した新しいメッシュ (bbox / 面積は再計算)。
 // 範囲外や部品分けの無いメッシュには空メッシュ (numTriangles = 0) を返す。
 ImportedMesh subMeshOfGroup(const ImportedMesh &mesh, int group);
+
+// 部品ごとの大きさ = 外接直方体の対角線 [mesh と同じ単位]。向きに依らず、
+// 部品の中のどの 2 点の距離よりも小さくならない (「小さい部品」の判定用)。
+// 三角形の無い部品は 0、部品分けの無いメッシュでは空。
+QVector<double> groupDiagonals(const ImportedMesh &mesh);
 
 class MeshImporter {
 public:

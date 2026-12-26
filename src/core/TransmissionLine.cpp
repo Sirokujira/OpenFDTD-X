@@ -17,13 +17,7 @@ constexpr double kEta0 = 376.730313668;        // 自由空間インピーダン
 // 完全楕円積分 K(k) を AGM で。K = π/(2·AGM(1, k'))
 double ellipticK(double k)
 {
-    double a = 1.0, b = std::sqrt(std::max(0.0, 1.0 - k * k));
-    for (int i = 0; i < 60 && std::fabs(a - b) > 1e-16 * a; ++i) {
-        const double an = 0.5 * (a + b);
-        b = std::sqrt(a * b);
-        a = an;
-    }
-    return kPi / (2.0 * a);
+    return kPi / (2.0 * agm(1.0, std::sqrt(std::max(0.0, 1.0 - k * k))));
 }
 
 // Hammerstad & Jensen (1980) の実効誘電率
@@ -50,6 +44,16 @@ double hjZ01(double u)
 
 } // namespace
 
+double agm(double a, double b)
+{
+    for (int i = 0; i < 60 && std::fabs(a - b) > 1e-16 * a; ++i) {
+        const double an = 0.5 * (a + b);
+        b = std::sqrt(a * b);
+        a = an;
+    }
+    return a;
+}
+
 double ellipticRatio(double k)
 {
     if (!(k > 0.0) || !(k < 1.0)) return 0.0;
@@ -63,9 +67,7 @@ Result analyze(const Line &L, double freq_Hz)
     Result r;
     if (!(freq_Hz > 0.0) || !(L.epsr >= 1.0)) return r;
 
-    const double mm = 1.0e-3;
     double z0 = 0.0, epsEff = 0.0;
-    bool homogeneous = true;   // 断面が一様媒質か (ε_eff = εr)
 
     switch (L.kind) {
     case Kind::Microstrip: {
@@ -73,15 +75,17 @@ Result analyze(const Line &L, double freq_Hz)
         const double u = L.w_mm / L.h_mm;
         epsEff = hjEpsEff(u, L.epsr);
         z0 = hjZ01(u) / std::sqrt(epsEff);
-        homogeneous = false;
         break;
     }
     case Kind::Stripline: {
         // 厚みゼロの厳密解 (Cohn)。h_mm を地板間隔 B として使う。
         if (!(L.w_mm > 0.0) || !(L.h_mm > 0.0)) return r;
-        const double k = 1.0 / std::cosh(kPi * L.w_mm / (2.0 * L.h_mm));
-        const double ratio = ellipticRatio(k);
-        if (!(ratio > 0.0)) return r;
+        // k = tanh(πW/2b)、k' = sech(πW/2b)。K(k')/K(k) = agm(1, k')/agm(1, k)。
+        // k' を直に作る (広い線路では k → 1 になり、1 − k² の引き算で桁が落ちる)
+        const double kp = 1.0 / std::cosh(kPi * L.w_mm / (2.0 * L.h_mm));
+        const double k = std::tanh(kPi * L.w_mm / (2.0 * L.h_mm));
+        const double ratio = agm(1.0, kp) / agm(1.0, k);
+        if (!(kp > 0.0) || !(ratio > 0.0)) return r;
         epsEff = L.epsr;                       // 断面が一様に誘電体で満たされる
         z0 = (kEta0 / 4.0) * ratio / std::sqrt(epsEff);
         break;
@@ -109,11 +113,19 @@ Result analyze(const Line &L, double freq_Hz)
         if (!(ratio > 0.0)) return r;
         epsEff = 0.5 * (L.epsr + 1.0);
         z0 = 30.0 * kPi * ratio / std::sqrt(epsEff);
-        homogeneous = false;
         break;
     }
     }
-    if (!(z0 > 0.0) || !(epsEff > 0.0)) return r;
+    return fromStatic(L, z0, epsEff, freq_Hz);
+}
+
+Result fromStatic(const Line &L, double z0, double epsEff, double freq_Hz)
+{
+    Result r;
+    if (!(z0 > 0.0) || !(epsEff > 0.0) || !(freq_Hz > 0.0)) return r;
+    const double mm = 1.0e-3;
+    // 断面が一様媒質か (ε_eff = εr)
+    const bool homogeneous = L.kind != Kind::Microstrip && L.kind != Kind::Coplanar;
 
     r.z0_ohm = z0;
     r.epsEff = epsEff;
@@ -137,8 +149,8 @@ Result analyze(const Line &L, double freq_Hz)
         const double rs = std::sqrt(kPi * freq_Hz * kMu0 / L.sigma_Sm);
         switch (L.kind) {
         case Kind::Coax:
-            // 内外両導体の表面抵抗 — 同軸はこれが厳密
-            r.alphaC_Npm = rs / (2.0 * kPi * z0)
+            // 内外両導体の表面抵抗 R = Rs/2π·(1/a+1/b)、α_c = R/(2Z₀) — 厳密
+            r.alphaC_Npm = rs / (4.0 * kPi * z0)
                          * (1.0 / (L.a_mm * mm) + 1.0 / (L.b_mm * mm));
             r.alphaCApprox = false;
             break;
@@ -148,8 +160,13 @@ Result analyze(const Line &L, double freq_Hz)
         case Kind::Coplanar:
             r.alphaC_Npm = rs / (z0 * (L.w_mm * mm));
             break;
+        case Kind::Stripline:
+            // 広線路近似: 中心導体は両面に、地板は上下 2 枚に電流が分かれるので
+            // R = Rs/2W + Rs/2W = Rs/W (マイクロストリップの半分)、α_c = R/(2Z₀)
+            r.alphaC_Npm = rs / (2.0 * z0 * (L.w_mm * mm));
+            break;
         default:
-            // 広線路近似: 単位長あたり R = Rs/W、α_c = R/(2Z₀)
+            // 広線路近似: 線路の下面と地板で R = 2Rs/W、α_c = R/(2Z₀)
             r.alphaC_Npm = rs / (2.0 * z0 * (L.w_mm * mm)) * 2.0;
             break;
         }
