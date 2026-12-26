@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "audio/AudioEditEngine.h"
+#include "core/Bessel.h"
 #include "core/ComponentCatalog.h"
 #include "core/NavCatalog.h"
 // 外部音響ソルバー起動前の入力点検 (室外の音源など)
@@ -25384,6 +25385,108 @@ static void testEncircledEnergy()
     }
 }
 
+// ── ベッセル関数 (core/Bessel) ─────────────────────────────────────────────
+// 台形則の結果を**別の計算法**と突き合わせる: 小さな引数は冪級数 (long double)、
+// 大きな引数は Neumann の和 J₀² + 2ΣJₙ² = 1・漸化式・Hankel の漸近形。
+static void testBessel()
+{
+    g_file = "bessel";
+    using namespace ofd;
+    // 冪級数 Jₙ(x) = Σ (−1)^k (x/2)^(2k+n) / (k!(k+n)!) — x ≤ 6 なら long double で十分
+    auto series = [](int n, double x) {
+        long double term = 1.0L;
+        for (int k = 1; k <= n; ++k) term *= (long double)x / 2.0L / k;
+        long double s = term;
+        for (int k = 1; k < 60; ++k) {
+            term *= -((long double)x * x / 4.0L) / ((long double)k * (k + n));
+            s += term;
+        }
+        return (double)s;
+    };
+    double worst = 0.0;
+    for (int n = 0; n <= 3; ++n)
+        for (double x = 0.0; x <= 6.0; x += 0.125)
+            worst = std::max(worst, std::fabs(bessel::jn(n, x) - series(n, x)));
+    check(worst < 1e-14, "bessel: matches the power series for x <= 6, n = 0..3");
+    check(bessel::j0(0.0) == 1.0 && std::fabs(bessel::j1(0.0)) < 1e-17,
+          "bessel: J0(0) = 1, J1(0) = 0");
+    check(std::fabs(bessel::jn(-3, 7.5) + bessel::jn(3, 7.5)) < 1e-15,
+          "bessel: J(-n) = (-1)^n J(n)");
+
+    // 大きな引数 (θ₃ = 1° の円形ピストンで u ≒ 185 まで伸びる)
+    for (double x : { 37.3, 185.0, 640.5 }) {
+        double s = bessel::j0(x) * bessel::j0(x);
+        for (int n = 1; n < int(x) + 80; ++n) s += 2.0 * bessel::jn(n, x) * bessel::jn(n, x);
+        check(std::fabs(s - 1.0) < 1e-12, "bessel: Neumann sum J0^2 + 2 sum Jn^2 = 1");
+        double rec = 0.0;
+        for (int n = 1; n <= 5; ++n)
+            rec = std::max(rec, std::fabs(bessel::jn(n - 1, x) + bessel::jn(n + 1, x)
+                                          - 2.0 * n / x * bessel::jn(n, x)));
+        check(rec < 1e-13, "bessel: recurrence J(n-1) + J(n+1) = (2n/x) J(n)");
+    }
+    {
+        // Hankel の漸近形 (x = 1000、次の項は x^-3 で 1e-11 級)
+        const double x = 1000.0, kPi = 3.14159265358979323846, c = x - kPi / 4.0;
+        const double a = std::sqrt(2.0 / (kPi * x))
+                         * (std::cos(c) * (1.0 - 9.0 / (128.0 * x * x)) + std::sin(c) / (8.0 * x));
+        check(std::fabs(bessel::j0(x) - a) < 1e-10, "bessel: Hankel asymptotic form at x = 1000");
+    }
+    {
+        // J0' = −J1 (中心差分)
+        const double h = 1e-5;
+        double w = 0.0;
+        for (double x : { 0.7, 3.1, 12.0, 90.0 })
+            w = std::max(w, std::fabs((bessel::j0(x + h) - bessel::j0(x - h)) / (2 * h)
+                                      + bessel::j1(x)));
+        check(w < 1e-9, "bessel: J0' = -J1");
+    }
+    // 零点 (よく知られた値) と、零点で符号が変わること
+    const double z0 = bessel::jnZero(0, 2.0, 3.0), z1 = bessel::jnZero(1, 3.0, 4.5);
+    check(std::fabs(z0 - 2.404825557695773) < 1e-12, "bessel: first zero of J0 = 2.4048...");
+    check(std::fabs(z1 - 3.831705970207512) < 1e-12, "bessel: first zero of J1 = 3.8317...");
+    check(std::isnan(bessel::jnZero(1, 0.5, 1.0)), "bessel: no sign change gives NaN");
+    // jinc: 原点で 1、級数と台形則の切り替えで段差が無い
+    check(bessel::jinc(0.0) == 1.0, "bessel: jinc(0) = 1");
+    check(std::fabs(bessel::jinc(0.0099999) - 2.0 * bessel::j1(0.0100001) / 0.0100001) < 1e-9,
+          "bessel: jinc is continuous across the series switch");
+    check(std::fabs(bessel::jinc(z1)) < 1e-13, "bessel: jinc vanishes at the first zero of J1");
+
+    // ── 回折限界の包絡エネルギー (optics/EncircledEnergy) ──
+    // 閉形式 1 − J0² − J1² を、導関数 2J1²/x の数値積分 (Simpson) と突き合わせる
+    {
+        using namespace ofd::optics;
+        const double lam = 587.6, F = 4.0, kPi = 3.14159265358979323846;
+        const double unit = lam * 1e-6 * F / kPi;       // x = 1 に当たる半径 [mm]
+        for (double X : { 1.5, z1, 7.0, 10.17 }) {
+            const int n = 4000;
+            const double h = X / n;
+            double s = 0.0;
+            for (int i = 0; i <= n; ++i) {
+                const double t = i * h;
+                const double f = (t == 0.0) ? 0.0 : 2.0 * bessel::j1(t) * bessel::j1(t) / t;
+                s += f * ((i == 0 || i == n) ? 1.0 : (i % 2 ? 4.0 : 2.0));
+            }
+            s *= h / 3.0;
+            check(std::fabs(airyEncircledEnergy(X * unit, lam, F) - s) < 1e-10,
+                  "airy-ee: 1 - J0^2 - J1^2 equals the integral of 2 J1^2 / x");
+        }
+        const double ring = airyEncircledEnergy(z1 * unit, lam, F);
+        check(ring > 0.837 && ring < 0.839, "airy-ee: about 83.8 % inside the first dark ring");
+        for (double f : { 0.5, 0.8, 0.9, 0.99 }) {
+            const double r = airyRadiusForFraction(f, lam, F);
+            check(std::fabs(airyEncircledEnergy(r, lam, F) - f) < 1e-10,
+                  "airy-ee: radius-for-fraction inverts the curve");
+        }
+        // 半径は λ·F に比例する
+        check(std::fabs(airyRadiusForFraction(0.8, lam, 2 * F)
+                        - 2 * airyRadiusForFraction(0.8, lam, F)) < 1e-15,
+              "airy-ee: radius scales with the F-number");
+        check(airyEncircledEnergy(1.0, 0.0, F) == 0.0 && airyRadiusForFraction(1.0, lam, F) == 0.0
+                  && airyRadiusForFraction(0.5, lam, -1.0) == 0.0,
+              "airy-ee: invalid arguments give 0");
+    }
+}
+
 // ── MTF (optics/Mtf) ──────────────────────────────────────────────────────
 // 回折限界は「2 つの円の重なり面積」の閉形式なので、**面積を数値積分で
 // 独立に出して**突き合わせる。幾何 MTF は等間隔に並べた光線なら
@@ -30770,6 +30873,7 @@ int main(int argc, char *argv[])
     testMtf();
     testWavefront();
     testEncircledEnergy();
+    testBessel();
     testDistortionGrid();
     testFieldCurvature();
     testDampedLeastSquares();

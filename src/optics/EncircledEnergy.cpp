@@ -1,5 +1,6 @@
 // EncircledEnergy.cpp
 #include "EncircledEnergy.h"
+#include "../core/Bessel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -68,6 +69,41 @@ double radiusForFraction(const std::vector<double> &x_mm,
     if (k < 1) k = 1;
     if (k > r.size()) k = r.size();
     return r[k - 1];
+}
+
+namespace {
+const double kPi = 3.14159265358979323846;
+
+// 規格化した半径 x = π r / (λ F#) での回折限界の包絡エネルギー
+double airyEeAt(double x)
+{
+    const double a = bessel::j0(x), b = bessel::j1(x);
+    return 1.0 - a * a - b * b;
+}
+} // namespace
+
+double airyEncircledEnergy(double r_mm, double lambda_nm, double fnumber)
+{
+    if (!(lambda_nm > 0.0) || !(fnumber > 0.0) || !(r_mm > 0.0)) return 0.0;
+    return airyEeAt(kPi * r_mm / (lambda_nm * 1.0e-6 * fnumber));
+}
+
+double airyRadiusForFraction(double f, double lambda_nm, double fnumber)
+{
+    if (!(lambda_nm > 0.0) || !(fnumber > 0.0) || !(f > 0.0) || !(f < 1.0)) return 0.0;
+    // 単調非減少なので、f を超える上端を倍々で見つけてから二分法
+    double lo = 0.0, hi = 4.0;
+    while (airyEeAt(hi) < f) {
+        lo = hi;
+        hi *= 2.0;
+        if (hi > 1.0e6) return 0.0;      // 1 − EE ≈ 2/(πx) — f が 1 に近すぎる
+    }
+    for (int it = 0; it < 100; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        if (airyEeAt(mid) < f) lo = mid;
+        else                   hi = mid;
+    }
+    return 0.5 * (lo + hi) * lambda_nm * 1.0e-6 * fnumber / kPi;
 }
 
 } // namespace optics

@@ -138,6 +138,9 @@ set(CORE_SOURCES
     # 系列どうしの突き合わせ (共通の軸・共通の単位へ揃える) — Qt 非依存
     src/core/SeriesCompare.cpp
     src/core/SeriesCompare.h
+    # 整数次の第 1 種ベッセル関数 (円形開口: エアリー / 円形ピストン) — Qt 非依存
+    src/core/Bessel.cpp
+    src/core/Bessel.h
     # 送波器の指向パターン (BELLHOP .sbp の元) — Qt 非依存
     src/core/SourceDirectivity.cpp
     src/core/SourceDirectivity.h
