@@ -330,7 +330,27 @@ QtAcousticAdapter::readSolverMetadata(const QString &metadataPath)
         m.validBandLoHz = band.at(0).toDouble(0.0);
         m.validBandHiHz = band.at(1).toDouble(0.0);
     }
+    const QJsonValue ang = o.value(QStringLiteral("angle_dependent_absorption"));
+    if (ang.isBool()) m.angleDependent = ang.toBool() ? 1 : 0;
+    const QJsonArray al = o.value(QStringLiteral("boundary_alpha")).toArray();
+    m.rigidWalls = !al.isEmpty();
+    for (const QJsonValue &v : al)
+        if (v.toDouble(1.0) != 0.0) m.rigidWalls = false;
     return m;
+}
+
+QtAcousticAdapter::AbsorptionMatch
+QtAcousticAdapter::hybridAbsorptionMatch(const SolverMetadata &fdtd,
+                                         const SolverMetadata &ga)
+{
+    if (!fdtd.valid || !ga.valid || fdtd.angleDependent < 0 ||
+        ga.angleDependent < 0)
+        return AbsorptionMatch::Unknown;
+    if (fdtd.rigidWalls && ga.rigidWalls) return AbsorptionMatch::Consistent;
+    if (fdtd.angleDependent != ga.angleDependent)
+        return AbsorptionMatch::Mismatched;
+    return fdtd.angleDependent ? AbsorptionMatch::Consistent
+                               : AbsorptionMatch::BothOff;
 }
 
 QtAcousticAdapter::SolverMetadata

@@ -5868,6 +5868,50 @@ static void testSolverMetadata()
               "ga metadata has no source pulse (sigma = t0 = 0)");
     }
 
+    // 吸音率の意味が 2 本で揃っているか (ハイブリッド合成の注意表示)
+    {
+        typedef QtAcousticAdapter::AbsorptionMatch AM;
+        check(m.angleDependent == -1 && !m.rigidWalls,
+              "metadata without angle_dependent_absorption is unknown");
+        const auto meta = [&](const char *solver, const char *angle,
+                              const char *alpha) {
+            const QString path = tmp.filePath("angle.json");
+            QFile f(path);
+            if (f.open(QIODevice::WriteOnly))
+                f.write(QStringLiteral("{ \"solver\": \"%1\", "
+                                       "\"sample_rate\": 48000, "
+                                       "\"boundary_alpha\": [%3] %2 }")
+                            .arg(QLatin1String(solver), QLatin1String(angle),
+                                 QLatin1String(alpha)).toUtf8());
+            f.close();
+            return QtAcousticAdapter::readSolverMetadata(path);
+        };
+        const char *on = ", \"angle_dependent_absorption\": true";
+        const char *off = ", \"angle_dependent_absorption\": false";
+        const char *walls = "0.1, 0.1, 0.1, 0.1, 0, 0";
+        const auto low = [&](const char *a, const char *w) {
+            return meta("ofdx_acoustic_fdtd", a, w);
+        };
+        const auto high = [&](const char *a, const char *w) {
+            return meta("ofdx_acoustic_ga", a, w);
+        };
+        const auto match = &QtAcousticAdapter::hybridAbsorptionMatch;
+        check(match(low(on, walls), high(on, walls)) == AM::Consistent,
+              "hybrid absorption: both on is consistent");
+        check(match(low(off, walls), high(off, walls)) == AM::BothOff,
+              "hybrid absorption: both off is reported");
+        check(match(low(on, walls), high(off, walls)) == AM::Mismatched &&
+              match(low(off, walls), high(on, walls)) == AM::Mismatched,
+              "hybrid absorption: different settings are reported");
+        check(match(low(off, "0, 0, 0, 0, 0, 0"),
+                    high(off, "0, 0, 0, 0, 0, 0")) == AM::Consistent,
+              "hybrid absorption: rigid walls need no notice");
+        check(match(low("", walls), high(off, walls)) == AM::Unknown &&
+              match(QtAcousticAdapter::SolverMetadata(), high(off, walls))
+                  == AM::Unknown,
+              "hybrid absorption: a missing declaration stays silent");
+    }
+
     // rir.wav の隣を自動で探す
     {
         QFile f(tmp.filePath("rir.wav"));
