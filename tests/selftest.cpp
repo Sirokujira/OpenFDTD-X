@@ -30985,6 +30985,85 @@ static void testTouchstone()
 
 // GUI が知らないキーの行番号 — プレビューの強調が正しい行を指すか。
 // 誤った行を強調すると「保持されている」という主張が嘘になるので判定する。
+// ── 形状の名前の 2 つの書き方 (name = 行 / 行末の # 名前) ─────────────────
+// 本家サンプルは geometry の次の行に "name = 反射器" と書き、GUI は行末に
+// " # 名前" と書く。どちらで読んでも同じ形で書き戻す (GUI が書いたファイルは
+// 従来とバイト一致のまま)。
+static void testGeometryNameLines()
+{
+    g_file = "geometry-names";
+    const QString head = QStringLiteral(
+        "OpenFDTD 4 6\n"
+        "title = names\n"
+        "xmesh = 0 10 1\nymesh = 0 10 1\nzmesh = 0 10 1\n"
+        "material = 1 2 0 1 0\n");
+    // (1) name = 行: 名前が付き、同じ形で戻る
+    {
+        const QString in = head
+            + "geometry = 1 1 0 1 0 1 0 1\nname = 反射器\n"
+              "geometry = 1 1 0 1 0 1 0 1\n"
+              "geometry = 1 1 0 1 0 1 0 1\nname = 導波器\n"
+              "end\n";
+        Project p;
+        QString err;
+        check(OfdIO::parse(in, p, &err) && p.geometries().size() == 3,
+              "names: parsed");
+        check(p.geometries()[0].name == QStringLiteral("反射器")
+                  && p.geometries()[0].nameLine
+                  && p.geometries()[1].name.isEmpty()
+                  && p.geometries()[2].name == QStringLiteral("導波器"),
+              "names: each 'name =' line goes to the geometry just above it");
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("geometry = 1 1 0 1 0 1 0 1\nname = 反射器\n")
+                  && out.contains("geometry = 1 1 0 1 0 1 0 1\nname = 導波器\n")
+                  && !out.contains(" # "),
+              "names: written back as 'name =' lines right after their geometry");
+        check(p.extraLines().isEmpty(), "names: nothing left over");
+    }
+    // (2) GUI の行末 # 名前: 従来どおり (バイト一致)
+    {
+        Project p;
+        Geometry g;
+        g.name = QStringLiteral("放射器");
+        p.geometries().push_back(g);
+        const QString out = OfdIO::serialize(p);
+        check(out.contains(" # 放射器\n") && !out.contains("name = "),
+              "names: a name typed in the GUI keeps the trailing comment form");
+        Project q;
+        QString err;
+        check(OfdIO::parse(out, q, &err) && OfdIO::serialize(q) == out,
+              "names: and round-trips byte for byte");
+    }
+    // (3) 付け先の無い name = 行は捨てずに残す
+    {
+        const QString in = head
+            + "name = 迷子\n"
+              "geometry = 1 1 0 1 0 1 0 1 # 既に名前\nname = 二つ目\n"
+              "end\n";
+        Project p;
+        QString err;
+        check(OfdIO::parse(in, p, &err), "names: parsed (orphans)");
+        check(p.geometries().size() == 1
+                  && p.geometries()[0].name == QStringLiteral("既に名前")
+                  && !p.geometries()[0].nameLine,
+              "names: a comment name is not overwritten by a following line");
+        check(p.extraLines().contains(QStringLiteral("name = 迷子"))
+                  && p.extraLines().contains(QStringLiteral("name = 二つ目")),
+              "names: lines with nowhere to go are kept, not dropped");
+    }
+    // (4) 読めなかった geometry 行の後の name = は前の形状に付けない
+    {
+        const QString in = head
+            + "geometry = 1 1 0 1 0 1 0 1\n"
+              "material = 1 3 0 1 0\nname = 材料の後\n"
+              "end\n";
+        Project p;
+        QString err;
+        check(OfdIO::parse(in, p, &err) && p.geometries()[0].name.isEmpty(),
+              "names: a name after a non-geometry line is not attached");
+    }
+}
+
 static void testOfdPreviewExtraLines()
 {
     const QString src =
@@ -31406,6 +31485,29 @@ int main(int argc, char *argv[])
         }
         compareProjects(p1, p2);
 
+        // 形状の名前 (geometry の次の name = 行) が保存で消えないこと。
+        // 2026-12-26 まで読み飛ばしていて、GUI から実行すると .ofd の名前が
+        // 全部消えていた (yagi.ofd で発覚)。元ファイルの name = 行の並びが
+        // 書き出しにそのまま現れることを見る。
+        {
+            QFile src(path);
+            QStringList want, got;
+            if (src.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                for (const QString &l : QString::fromUtf8(src.readAll()).split('\n')) {
+                    const QString s = l.trimmed();
+                    if (s.startsWith(QLatin1String("end"))) break;
+                    if (s.startsWith(QLatin1String("name")) && s.contains('='))
+                        want << s.mid(s.indexOf('=') + 1).trimmed();
+                }
+            }
+            for (const QString &l : text.split('\n'))
+                if (l.startsWith(QLatin1String("name = ")))
+                    got << l.mid(7).trimmed();
+            check(want == got, "names: every 'name =' line survives a save");
+            check(OfdIO::serialize(p2) == text,
+                  "names: a second save is byte-identical to the first");
+        }
+
         // プレビューが「保存されるもの」と一致するか (画面の主張の裏取り)。
         // ファイルへ実際に書いて読み戻し、改行だけ揃えて突き合わせる
         // (save は QIODevice::Text なので Windows では CRLF になる)。
@@ -31438,6 +31540,7 @@ int main(int argc, char *argv[])
     }
 
     testOfdPreviewExtraLines();
+    testGeometryNameLines();
     testOfdxUnknownKeys();
     testRefractiveIndexDb(dir);
     testVoxelizer();

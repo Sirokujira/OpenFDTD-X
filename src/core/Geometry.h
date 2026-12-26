@@ -19,7 +19,11 @@ struct Geometry {
     int     materialId = 2;   // index into the material table (0=air, 1=PEC)
     int     shape = 1;        // 本家 shape code
     double  g[8] = {0,0,0,0,0,0,0,0};
-    QString name;             // GUI only (emitted as "name = " line, kernel ignores it)
+    QString name;             // 表示名 (カーネルは使わない)
+    // 名前を本家サンプルと同じ「geometry の次の行の name = 」で読んだか。
+    // true なら同じ形で書き戻す (false = GUI が書く行末の " # 名前")。
+    // 2026-12-26 まで name = 行は読み飛ばしていて、保存で名前が消えていた。
+    bool    nameLine = false;
 
     static int paramCount(int shape) {
         switch (shape) {
