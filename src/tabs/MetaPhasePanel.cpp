@@ -379,16 +379,18 @@ void MetaPhasePanel::rebuild()
     // 出射側 = 最後の層。分散があれば波長ごとに屈折率が違う
     const int last = m_opts.rcwaLayerList.size();
     m_ctx.exitIndex = rcwaLosslessIndex(m_opts, last, m_ctx.freqHz);
-    // 入射光の x 方向の傾き n_i sinθ_i。垂直入射なら入射側の屈折率は要らない
+    // 入射光の傾き n_i sinθ_i (cosφ, sinφ)。垂直入射なら入射側の屈折率は要らない
+    const double deg = 3.14159265358979323846 / 180.0;
     const bool oblique = m_ctx.theta_deg != 0.0;
-    const double cp = std::cos(m_phi * 3.14159265358979323846 / 180.0);
-    m_ctx.inPlane = !oblique || std::fabs(cp) > 1.0 - 1e-12;
-    const double sn = oblique ? (cp < 0.0 ? -1.0 : 1.0)
-                                    * std::sin(m_ctx.theta_deg * 3.14159265358979323846 / 180.0)
-                              : 0.0;
+    auto part = [&](double v) {       // cos 90° などの丸め誤差は 0 とみなす
+        return !oblique || std::fabs(v) < 1e-12 ? 0.0 : std::sin(m_ctx.theta_deg * deg) * v;
+    };
+    const double sx = part(std::cos(m_phi * deg)), sy = part(std::sin(m_phi * deg));
     const double inIndex = rcwaLosslessIndex(m_opts, 1, m_ctx.freqHz);
+    m_ctx.phi_deg = m_phi;
     m_ctx.incidentOk = !oblique || inIndex > 0.0;
-    m_ctx.incident = inIndex * sn;
+    m_ctx.incident = inIndex * sx;
+    m_ctx.incidentY = inIndex * sy;
     m_ctx.spectrum.clear();
     for (int i = 0; i < m_freq->count(); ++i) {
         const double fHz = m_freq->itemData(i).toDouble();
@@ -397,7 +399,7 @@ void MetaPhasePanel::rebuild()
                                             ? 0.0 : rcwaLosslessIndex(m_opts, last, fHz),
                                    buildMetaPhaseLibrary(m_runs, fHz, m_ctx.te,
                                                          m_ctx.theta_deg, m_phi),
-                                   ni * sn });
+                                   ni * sx, ni * sy });
     }
     emit libraryChanged(m_lib, m_ctx);
     if (good == 0) {

@@ -29,7 +29,7 @@ QVector<Pick> candidates(const MetaPhaseLibrary &lib)
     for (int i = 0; i < lib.points.size(); ++i) {
         const MetaPhasePoint &a = lib.points[i];
         if (!a.ok) continue;
-        out.push_back({ a.size_nm, a.phase_deg, a.t0 });
+        out.push_back({ a.size_nm, a.phase_deg, a.t0 * a.copol });
         if (i + 1 >= lib.points.size()) continue;
         const MetaPhasePoint &b = lib.points[i + 1];
         if (!b.ok || std::fabs(b.phase_deg - a.phase_deg) > 120.0) continue;
@@ -38,7 +38,7 @@ QVector<Pick> candidates(const MetaPhaseLibrary &lib)
             const double w = double(k) / n;
             out.push_back({ a.size_nm + w * (b.size_nm - a.size_nm),
                             a.phase_deg + w * (b.phase_deg - a.phase_deg),
-                            a.t0 + w * (b.t0 - a.t0) });
+                            a.t0 * a.copol + w * (b.t0 * b.copol - a.t0 * a.copol) });
         }
     }
     return out;
@@ -104,14 +104,16 @@ bool specOk(const MetaDesignSpec &s)
     // NaN は比較がすべて偽になるので、正の条件の否定で弾く
     if (!(s.period_nm > 0.0 && s.lambda_nm > 0.0 && s.exitIndex > 0.0)) return false;
     if (!std::isfinite(s.period_nm) || !std::isfinite(s.lambda_nm)
-        || !std::isfinite(s.exitIndex) || !std::isfinite(s.incident)) return false;
+        || !std::isfinite(s.exitIndex) || !std::isfinite(s.incident)
+        || !std::isfinite(s.incidentY)) return false;
     switch (s.kind) {
     case MetaPhaseKind::Lens:
         return s.focal_um > 0.0 && std::isfinite(s.focal_um);
     case MetaPhaseKind::Steering:
         // 入射光の向きのままなら曲げるものが無い
         return std::fabs(s.angle_deg) < 90.0
-               && std::fabs(s.exitIndex * std::sin(s.angle_deg * kDeg) - s.incident) > 1e-9;
+               && std::hypot(s.exitIndex * std::sin(s.angle_deg * kDeg) - s.incident,
+                             s.incidentY) > 1e-9;
     case MetaPhaseKind::Vortex:
         return s.charge != 0 && std::abs(s.charge) <= 20;
     }
@@ -136,9 +138,9 @@ double metaTargetPhase_deg(const MetaDesignSpec &s, double x, double y)
     return 0.0;
 }
 
-double metaIncidentPhase_deg(const MetaDesignSpec &s, double x)
+double metaIncidentPhase_deg(const MetaDesignSpec &s, double x, double y)
 {
-    return 360.0 * s.incident / s.lambda_nm * x;
+    return 360.0 / s.lambda_nm * (s.incident * x + s.incidentY * y);
 }
 
 MetaDesign designMetasurface(const MetaDesignSpec &s, const MetaPhaseLibrary &lib)
@@ -155,13 +157,14 @@ MetaDesign designMetasurface(const MetaDesignSpec &s, const MetaPhaseLibrary &li
         return d;
     }
     const double kp = 360.0 * s.exitIndex / s.lambda_nm * s.period_nm;
-    const double ki = std::fabs(metaIncidentPhase_deg(s, s.period_nm));
+    const double kx = metaIncidentPhase_deg(s, s.period_nm, 0.0);
+    const double ky = std::fabs(metaIncidentPhase_deg(s, 0.0, s.period_nm));
+    const double ki = std::max(std::fabs(kx), ky);
     if (s.kind == MetaPhaseKind::Lens)
         d.step_deg = kp * (0.5 * ap) / std::hypot(0.5 * ap, s.focal_um * 1e3) + ki;
     else if (s.kind == MetaPhaseKind::Steering)      // 波面と、構造の位相の両方
-        d.step_deg = std::max(kp * std::fabs(std::sin(s.angle_deg * kDeg)),
-                              std::fabs(kp * std::sin(s.angle_deg * kDeg)
-                                        - metaIncidentPhase_deg(s, s.period_nm)));
+        d.step_deg = std::max({ kp * std::fabs(std::sin(s.angle_deg * kDeg)),
+                                std::fabs(kp * std::sin(s.angle_deg * kDeg) - kx), ky });
     else
         d.step_deg = ki;
     if (d.step_deg >= 180.0) {
@@ -182,7 +185,7 @@ MetaDesign designMetasurface(const MetaDesignSpec &s, const MetaPhaseLibrary &li
             q.y_nm = (j - 0.5 * (n - 1)) * s.period_nm;
             if (std::hypot(q.x_nm, q.y_nm) > 0.5 * ap) continue;
             q.target_deg = metaTargetPhase_deg(s, q.x_nm, q.y_nm)
-                           - metaIncidentPhase_deg(s, q.x_nm);
+                           - metaIncidentPhase_deg(s, q.x_nm, q.y_nm);
             targets.push_back(q.target_deg);
             d.sites.push_back(q);
         }
@@ -241,14 +244,15 @@ int peakIndex(const QVector<QPointF> &c)
 using cplx = std::complex<double>;
 struct Src { double x, y; cplx real, ideal; };
 
-// 点の集まりが作る (x, z) の強度 (y = 0)。
+// 点の集まりが作る (x, y, z) の強度。
 // first = 選んだ寸法、second = 理想 (透過率 1・位相誤差 0)
-std::pair<double, double> pointSum(const QVector<Src> &src, double k, double x, double z)
+std::pair<double, double> pointSum(const QVector<Src> &src, double k, double x, double z,
+                                   double y = 0.0)
 {
     double ur = 0.0, ui = 0.0, vr = 0.0, vi = 0.0;
     for (const Src &q : src) {
-        const double dx = q.x - x;
-        const double r2 = dx * dx + q.y * q.y + z * z;
+        const double dx = q.x - x, dy = q.y - y;
+        const double r2 = dx * dx + dy * dy + z * z;
         const double ph = k * std::sqrt(r2), a = z / r2;
         const double c = a * std::cos(ph), s = a * std::sin(ph);
         ur += q.real.real() * c - q.real.imag() * s;
@@ -262,7 +266,7 @@ std::pair<double, double> pointSum(const QVector<Src> &src, double k, double x, 
 // 構造を出た光 (入射光の位相を含む)
 Src source(const MetaDesignSpec &s, const MetaSite &q)
 {
-    const double in = metaIncidentPhase_deg(s, q.x_nm);
+    const double in = metaIncidentPhase_deg(s, q.x_nm, q.y_nm);
     return { q.x_nm, q.y_nm,
              std::polar(std::sqrt(std::max(q.t0, 0.0)), (q.phase_deg + in) * kDeg),
              std::polar(1.0, (q.target_deg + in) * kDeg) };
@@ -290,16 +294,19 @@ QVector<Src> pairedSources(const MetaDesignSpec &s, const MetaDesign &d)
     return all;
 }
 
-struct Focus { double x = 0.0, z = 0.0, peak = 0.0; };
+struct Focus { double x = 0.0, y = 0.0, z = 0.0, peak = 0.0; };
 
-// 光が全体に sinα = sx だけ傾いて出るレンズの、最も強い位置 (規格化前の強度)。
+// 光が全体に方向余弦 (sx, sy) だけ傾いて出るレンズの、最も強い位置 (規格化前の強度)。
 // 中心を通る光線に沿って探し、続けて横に探す。
-Focus tiltedFocus(const MetaDesignSpec &s, const MetaDesign &d, double sx)
+Focus tiltedFocus(const MetaDesignSpec &s, const MetaDesign &d, double sx, double sy)
 {
-    const QVector<Src> src = pairedSources(s, d);
+    QVector<Src> src;
+    if (sy == 0.0) src = pairedSources(s, d);
+    else for (const MetaSite &q : d.sites) src.push_back(source(s, q));
     const double k = 2.0 * kPi * s.exitIndex / s.lambda_nm;
     const double a = 0.5 * s.aperture_um * 1e3, z0 = s.focal_um * 1e3;
-    const double hyp = std::hypot(a, z0), slope = sx / std::sqrt(1.0 - sx * sx);
+    const double hyp = std::hypot(a, z0), cosA = std::sqrt(1.0 - sx * sx - sy * sy);
+    const double slope = sx / cosA, slopeY = sy / cosA;
     const double depth = s.lambda_nm / (s.exitIndex * (1.0 - z0 / hyp));
     const double spot = s.lambda_nm * hyp / (s.exitIndex * a);
     auto search = [](double lo, double hi, int n, auto &&f) {
@@ -318,10 +325,13 @@ Focus tiltedFocus(const MetaDesignSpec &s, const MetaDesign &d, double sx)
     };
     Focus r;
     r.z = search(std::max(z0 - 1.5 * depth, 0.2 * z0), z0 + 1.5 * depth, 24,
-                 [&](double z) { return pointSum(src, k, slope * z, z).first; });
+                 [&](double z) { return pointSum(src, k, slope * z, z, slopeY * z).first; });
     r.x = search(slope * r.z - spot, slope * r.z + spot, 12,
-                 [&](double x) { return pointSum(src, k, x, r.z).first; });
-    r.peak = pointSum(src, k, r.x, r.z).first;
+                 [&](double x) { return pointSum(src, k, x, r.z, slopeY * r.z).first; });
+    if (sy != 0.0)
+        r.y = search(slopeY * r.z - spot, slopeY * r.z + spot, 12,
+                     [&](double y) { return pointSum(src, k, r.x, r.z, y).first; });
+    r.peak = pointSum(src, k, r.x, r.z, r.y).first;
     return r;
 }
 
@@ -369,7 +379,7 @@ MetaField metaDesignField(const MetaDesignSpec &s, const MetaDesign &d, bool lat
             const double x = 3.0 * spot * i / m;
             auto v = pointSum(all, k, -x, z0);
             for (const int g : { -1, 1 }) {
-                if (g > 0 && s.incident != 0.0) v = pointSum(all, k, x, z0);
+                if (g > 0 && s.oblique()) v = pointSum(all, k, x, z0);
                 f.cut[m + g * i] = { g * x * 1e-3, v.first / norm };
                 f.ideal[m + g * i] = { g * x * 1e-3, v.second / norm };
             }
@@ -471,16 +481,21 @@ QVector<MetaSpectralPoint> metaDesignSpectrum(const MetaDesignSpec &s, const Met
         q.focal_um = s.focal_um * kr;
         // 構造の位相の傾きは変わらず、入射光の傾きだけが波長で変わる
         const double same = s.incident * r.lambda_nm / s.lambda_nm;
+        const double sameY = s.incidentY * r.lambda_nm / s.lambda_nm;
         const double tilt = (e.incident - same) / e.exitIndex;
+        const double tiltY = (e.incidentY - sameY) / e.exitIndex;
         const double sn = std::sin(s.angle_deg * kDeg) / kr + tilt;
         q.angle_deg = std::fabs(sn) < 1.0 ? std::asin(sn) / kDeg : 90.0;
-        // レンズと渦光は、全体の傾き tilt を除いた形で調べて後から向きを足す
+        // レンズと渦光は、全体の傾き tilt を除いた形で調べて後から向きを足す。y 方向の
+        // 傾きは偏向でも除く (残りは xz 面内の断面で調べられる)
         q.incident = s.kind == MetaPhaseKind::Steering ? e.incident : same;
+        q.incidentY = sameY;
         bool ok = r.lambda_nm > 0.0 && e.exitIndex > 0.0 && specOk(q)
-                  && std::fabs(tilt) < 0.9;
+                  && std::hypot(tilt, tiltY) < 0.9;
         // 遠方の計算で区別できる角度の外へ出たら求められない
         if (s.kind == MetaPhaseKind::Steering)
-            ok = ok && std::fabs(sn) < 0.5 * q.lambda_nm / (q.exitIndex * q.period_nm);
+            ok = ok && std::fabs(sn) < 0.5 * q.lambda_nm / (q.exitIndex * q.period_nm)
+                 && std::hypot(sn, tiltY) < 1.0;
 
         // その波長での寸法 → 透過 (候補と同じ補間。信用できない区間は使わない)
         MetaDesign m = d;
@@ -495,13 +510,13 @@ QVector<MetaSpectralPoint> metaDesignSpectrum(const MetaDesignSpec &s, const Met
                 while (k < pts.size() && pts[k].size_nm < t.size_nm - 1e-6) ++k;
                 Pick p;
                 if (k < pts.size() && pts[k].ok && std::fabs(pts[k].size_nm - t.size_nm) <= 1e-6) {
-                    p = { t.size_nm, pts[k].phase_deg, pts[k].t0 };
+                    p = { t.size_nm, pts[k].phase_deg, pts[k].t0 * pts[k].copol };
                 } else if (k > 0 && k < pts.size() && pts[k].ok && pts[k - 1].ok
                            && std::fabs(pts[k].phase_deg - pts[k - 1].phase_deg) <= 120.0) {
                     const MetaPhasePoint &a = pts[k - 1], &b = pts[k];
                     const double w = (t.size_nm - a.size_nm) / (b.size_nm - a.size_nm);
                     p = { t.size_nm, a.phase_deg + w * (b.phase_deg - a.phase_deg),
-                          a.t0 + w * (b.t0 - a.t0) };
+                          a.t0 * a.copol + w * (b.t0 * b.copol - a.t0 * a.copol) };
                 } else {
                     ok = false;
                     break;
@@ -512,23 +527,26 @@ QVector<MetaSpectralPoint> metaDesignSpectrum(const MetaDesignSpec &s, const Met
             t.phase_deg = picks[it.value()].phase;
             t.t0 = picks[it.value()].t0;
             t.target_deg = metaTargetPhase_deg(q, t.x_nm, t.y_nm)
-                           - metaIncidentPhase_deg(q, t.x_nm);
+                           - metaIncidentPhase_deg(q, t.x_nm, t.y_nm);
         }
         if (ok) {
             const MetaField f = metaDesignField(q, m, false);
             r.ok = f.valid;
-            if (s.kind == MetaPhaseKind::Lens && std::fabs(tilt) > 1e-9) {
+            if (s.kind == MetaPhaseKind::Lens && std::hypot(tilt, tiltY) > 1e-9) {
                 MetaDesignSpec t = q;
                 t.incident = e.incident;
-                const Focus g = tiltedFocus(t, m, tilt);
+                t.incidentY = e.incidentY;
+                const Focus g = tiltedFocus(t, m, tilt, std::fabs(tiltY) > 1e-9 ? tiltY : 0.0);
                 r.position = g.z * 1e-3;
                 r.shift = g.x * 1e-3;
+                r.shiftY = g.y * 1e-3;
                 r.peak = g.peak / (f.unit * f.axialIdealPeak);
             } else if (s.kind == MetaPhaseKind::Lens) {
                 r.position = f.focus_um;
                 r.peak = f.axial[peakIndex(f.axial)].y() / f.axialIdealPeak;
             } else {
                 r.position = f.peakPos;
+                if (std::fabs(tiltY) > 1e-9) r.shiftY = std::asin(tiltY) / kDeg;
                 if (s.kind == MetaPhaseKind::Vortex) {
                     r.position = std::fabs(f.peakPos);
                     if (std::fabs(tilt) > 1e-9) {
@@ -549,7 +567,7 @@ QVector<MetaSpectralPoint> metaDesignSpectrum(const MetaDesignSpec &s, const Met
 MetaSteeringCell designSteeringCell(const MetaDesignSpec &s, const MetaPhaseLibrary &lib)
 {
     MetaSteeringCell c;
-    if (s.kind != MetaPhaseKind::Steering || !specOk(s)) {
+    if (s.kind != MetaPhaseKind::Steering || !specOk(s) || s.incidentY != 0.0) {
         c.error = MetaDesignError::BadSpec;
         return c;
     }
@@ -593,7 +611,7 @@ QVector<MetaSteeringCell> metaLensCells(const MetaDesignSpec &s, const MetaPhase
 {
     QVector<MetaSteeringCell> out;
     if (s.kind != MetaPhaseKind::Lens || !specOk(s) || !(s.aperture_um > 0.0)
-        || s.incident != 0.0) return out;
+        || s.oblique()) return out;
     const double ratio = s.lambda_nm / (s.exitIndex * s.period_nm);   // = N sinθ
     // 縁より急 (N が小さい) な側から。3 未満は向きを選べない
     int first = std::max(3, int(std::floor(std::min(ratio / metaLensEdgeSin(s), 1e6) + 1e-9)));
@@ -651,7 +669,7 @@ QVector<MetaSteeringCell> metaVortexCells(const MetaDesignSpec &s, const MetaPha
 {
     QVector<MetaSteeringCell> out;
     if (s.kind != MetaPhaseKind::Vortex || !specOk(s) || !(s.aperture_um > 0.0)
-        || s.incident != 0.0) return out;
+        || s.oblique()) return out;
     const double ratio = s.lambda_nm / (s.exitIndex * s.period_nm);   // = N sinθ
     int first = 3;                          // 最も急な側。3 未満は向きを選べない
     while (ratio / first >= 1.0 && first <= maxCells) ++first;

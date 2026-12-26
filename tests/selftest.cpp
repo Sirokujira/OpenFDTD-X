@@ -7163,6 +7163,14 @@ static void testMetaPhase()
               && nearlyEq(buildMetaPhaseLibrary({ run(1, 70, c, s, 0.5, false) }, f0, false, 20, 30)
                               .points[0].phase_deg, 70.0),
           "meta-phase: oblique incidence projects onto the incident polarization");
+    // 入射面が対称面でないと別の偏波が混ざる: TE で s 成分 3 : p 成分 4 → 9/25
+    const double mx = -3 * s + 4 * c, my = 3 * c + 4 * s;
+    const double coTe = buildMetaPhaseLibrary({ run(1, 0, mx, my, 0.5, true) }, f0, true, 20, 30)
+                            .points[0].copol;
+    const double coTm = buildMetaPhaseLibrary({ run(1, 0, mx, my, 0.5, false) }, f0, false, 20, 30)
+                            .points[0].copol;
+    check(nearlyEq(coTe, 9.0 / 25.0) && nearlyEq(coTm, 16.0 / 25.0) && lib.points[0].copol == 1.0,
+          "meta-phase: the share kept in the incident polarization");
     check(MetaPhaseLibrary().coverage_deg() == 0.0 && MetaPhaseLibrary().minT0() == 0.0,
           "meta-phase: an empty library reports zero");
 
@@ -7438,6 +7446,51 @@ static void testMetaDesign()
         ol1.incident = 1.2;                      // 隣どうしの位相差 = 192°
         check(designMetasurface(ol1, full).error == MetaDesignError::Undersampled,
               "meta-design: too steep an incidence for the period is refused");
+
+        // 入射面が斜め (φ = 60°): x と y の傾きを両方差し引く
+        const double tx = ob.incident * 0.5, ty = ob.incident * std::sqrt(0.75);
+        MetaDesignSpec ph = w;
+        ph.incident = tx;
+        ph.incidentY = ty;
+        ph.angle_deg = 10.0;
+        const MetaDesign pd = designMetasurface(ph, full);
+        of = metaDesignField(ph, pd);
+        bool both = !pd.sites.isEmpty();
+        for (const MetaSite &q : pd.sites)
+            both = both && std::fabs(q.target_deg - metaTargetPhase_deg(ph, q.x_nm, q.y_nm)
+                                     + 360.0 / 900.0 * (tx * q.x_nm + ty * q.y_nm)) < 1e-6;
+        check(both && std::fabs(of.peakPos - 10.0) < 0.05 && of.peak > 0.99
+                  && designSteeringCell(ph, full).error == MetaDesignError::BadSpec,
+              "meta-design: both components of the incident tilt are compensated");
+        // 別の波長: 方向余弦は x、y それぞれ回折格子の式に従う
+        const double g = 900.0 / 850.0;
+        ol = { { fr / 850.0, 1.5, full, tx, ty }, { fr / 900.0, 1.5, full, tx, ty } };
+        sp = metaDesignSpectrum(ph, pd, ol);
+        const double px = (1.5 * std::sin(10.0 * pi / 180.0) - tx) / g / 1.5 + tx / 1.5;
+        const double py = ty * (1.0 - 1.0 / g) / 1.5;
+        check(sp[0].ok && std::fabs(sp[0].position - std::asin(px) * 180 / pi) < 0.1
+                  && std::fabs(sp[0].shiftY - std::asin(py) * 180 / pi) < 1e-9
+                  && sp[1].shiftY == 0.0 && sp[0].peak > 0.95,
+              "meta-design: a conical beam follows the grating equation in x and y");
+        MetaDesignSpec pl = lens2;
+        pl.incident = tx;
+        pl.incidentY = ty;
+        sp = metaDesignSpectrum(pl, designMetasurface(pl, full), ol);
+        const double qx = tx * (1.0 - 1.0 / g) / 1.5, qz = std::sqrt(1.0 - qx * qx - py * py);
+        check(sp[0].ok && std::fabs(sp[0].shift - sp[0].position * qx / qz) < 0.1
+                  && std::fabs(sp[0].shiftY - sp[0].position * py / qz) < 0.1
+                  && sp[0].shiftY > 1.0 && sp[0].peak > 0.95 && sp[0].peak < 1.02,
+              "meta-design: the focus moves along the plane of incidence");
+        pl.incident = 0.0;
+        pl.incidentY = 1.2;
+        check(designMetasurface(pl, full).error == MetaDesignError::Undersampled,
+              "meta-design: the tilt along y is also limited by the period");
+        // 別の偏波へ変わった分は効率に入らない
+        MetaPhaseLibrary part = full;
+        for (MetaPhasePoint &q : part.points) q.copol = 0.64;
+        check(std::fabs(designMetasurface(w, part).efficiency
+                        / designMetasurface(w, full).efficiency - 0.64) < 1e-9,
+              "meta-design: cross-polarized light does not count as efficiency");
 
         // レンズの厳密検証: 縁より急な角度から選び、面積で平均する
         MetaDesignSpec lz = s;                   // λ/(np) = 1.5
@@ -12649,6 +12702,36 @@ static void testOrcwaIntegration()
                   "orcwa: the supercell conserves energy");
             check(want > 0.5 && want > 5.0 * rest,
                   "orcwa: the light goes to the designed diffraction order");
+        }
+
+        // 入射面が斜め (20°, φ = 60°): 0 次光の向きが、設計で使う傾き
+        // n_i sinθ_i (cosφ, sinφ) と一致する (E・k = 0。x と y の符号の確認)
+        {
+            Project cone;
+            setup(cone, 6.0, 1.0);
+            cone.optical().rcwaTheta_deg = 20.0;
+            cone.optical().rcwaPhi_deg = 60.0;
+            const QVector<MetaPhaseRun> cr = sweep(cone, 200.0, 220.0, 2);
+            const double dg = 3.14159265358979323846 / 180.0;
+            const double kx = std::sin(20 * dg) * std::cos(60 * dg);
+            const double ky = std::sin(20 * dg) * std::sin(60 * dg);
+            const double kz = std::sqrt(2.25 - kx * kx - ky * ky);
+            double off = cr.isEmpty() ? 1.0 : 0.0, ez = 1e9;
+            int seenPol = 0;
+            for (const MetaPhaseRun &q : cr)
+                for (const rcwa::AmplitudePoint &a : q.amps.points) {
+                    if (a.m != 0 || a.n != 0) continue;
+                    ++seenPol;
+                    off = std::max(off, std::abs(a.t[0] * kx + a.t[1] * ky + a.t[2] * kz));
+                    if (!a.te) ez = std::min(ez, std::abs(a.t[2]));
+                }
+            const MetaPhaseLibrary cl = buildMetaPhaseLibrary(cr, f0, true, 20.0, 60.0);
+            std::printf("  conical 20/60 deg: max |E.k| %.1e, co-polarized %.5f %.5f\n", off,
+                        cl.points.value(0).copol, cl.points.value(1).copol);
+            check(seenPol == 4 && off < 1e-4 && ez > 0.05,
+                  "orcwa: the zero order leaves along the tilt used by the design");
+            check(cl.validCount() == 2 && cl.points[0].copol > 0.9 && cl.points[0].copol <= 1.0,
+                  "orcwa: the co-polarized share is computed for conical incidence");
         }
 
         // 斜め入射 (20°): 設計した次数へ行き、その TM の電場の向きから求めた
