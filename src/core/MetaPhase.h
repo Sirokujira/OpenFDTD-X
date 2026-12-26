@@ -19,6 +19,8 @@ struct MetaPhasePoint {
     bool   ok = false;         // false = 解けていない / 0 次が透過しない
     double t0 = 0.0;           // 0 次の透過率 (電力)
     double phase_deg = 0.0;    // 展開済み (寸法の順に連続)
+    // t0 のうち入射と同じ偏波の割合。入射面が構造の対称面でないと 1 未満になる
+    double copol = 1.0;
 };
 
 struct MetaPhaseLibrary {

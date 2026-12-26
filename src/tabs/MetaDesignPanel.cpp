@@ -102,11 +102,11 @@ void registerStrings()
     I18n::reg("mdg_stop", "検証を中止", "Stop the check");
     I18n::reg("mdg_need_lib", "先に位相ライブラリを計算してください",
               "Compute the phase library first");
-    I18n::reg("mdg_need_plane",
-              "斜め入射の設計は、入射面が x 方向 (φ = 0° または 180°) のときだけできます。φ を"
-              "直して位相ライブラリを計算し直してください。",
-              "Oblique-incidence designs need the plane of incidence along x (φ = 0° or 180°). "
-              "Change φ and recompute the phase library.");
+    I18n::reg("mdg_steer_plane",
+              "偏向の検証は入射面が x 方向 (φ = 0° または 180°) のときだけできます。それ以外では "
+              "y 方向にも長い周期が要り、厳密計算が重すぎます。",
+              "The steering check needs the plane of incidence along x (φ = 0° or 180°). "
+              "Otherwise the period is long in y as well and the rigorous run is too heavy.");
     I18n::reg("mdg_need_incident",
               "入射側 (最初の層) がこの波長で無損失の誘電体 (ε > 0) ではないため、斜め入射の"
               "設計はできません。",
@@ -195,10 +195,19 @@ void registerStrings()
     I18n::reg("mdg_spec_r", "輪の角度 [°]", "Ring angle [deg]");
     I18n::reg("mdg_spec_p", "ピーク強度 [%]", "Peak intensity [%]");
     I18n::reg("mdg_spec_x", "焦点の横ずれ x [µm]", "Focus shift x [µm]");
-    I18n::reg("mdg_spec_c", "輪の中心の方向 [°]", "Ring center direction [deg]");
+    I18n::reg("mdg_spec_c", "輪の中心の方向 x [°]", "Ring center direction x [deg]");
+    I18n::reg("mdg_spec_y", "焦点の横ずれ y [µm]", "Focus shift y [µm]");
+    I18n::reg("mdg_spec_cy", "輪の中心の方向 y [°]", "Ring center direction y [deg]");
+    I18n::reg("mdg_spec_ay", "y 方向の角度 [°]", "Angle along y [deg]");
     I18n::reg("mdg_oblique",
-              "入射角 %1° の光の傾きを差し引いて割り当てました。",
-              "The tilt of the light incident at %1° is compensated in the layout.");
+              "入射角 %1° (φ = %2°) の光の傾きを差し引いて割り当てました。",
+              "The tilt of the light incident at %1° (φ = %2°) is compensated in the layout.");
+    I18n::reg("mdg_cross",
+              "この向きの入射では、0 次の透過光の一部が別の偏波に変わる寸法があります (最大 %1 %)。"
+              "その分は波面を作らないので、効率の見積りから除いています。",
+              "At this incidence some sizes convert part of the zero-order light to the other "
+              "polarization (up to %1 %). That part does not form the wavefront and is left out "
+              "of the estimated efficiency.");
     I18n::reg("mdg_spec_no", "求められません", "not available");
     I18n::reg("mdg_intensity", "強度 (理想 = 1)", "Intensity (ideal = 1)");
     I18n::reg("mdg_angle_axis", "角度 [°]", "Angle [deg]");
@@ -289,7 +298,7 @@ MetaDesignPanel::MetaDesignPanel(Project *project, QWidget *parent)
     m_specNote = new QLabel(I18n::tr("mdg_spec_note"), this);
     m_specNote->setWordWrap(true);
     v->addWidget(m_specNote);
-    m_specTable = new QTableWidget(0, 4, this);
+    m_specTable = new QTableWidget(0, 5, this);
     m_specTable->setObjectName(QStringLiteral("metaSpectrumTable"));
     m_specTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_specTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
@@ -381,7 +390,6 @@ void MetaDesignPanel::invalidate()
     setStatus(m_verifyStatus, QString(), false);
     QString why;
     if (!m_ctx.valid || m_lib.validCount() == 0) why = I18n::tr("mdg_need_lib");
-    else if (!m_ctx.inPlane)                     why = I18n::tr("mdg_need_plane");
     else if (!m_ctx.incidentOk)                  why = I18n::tr("mdg_need_incident");
     else if (!(m_ctx.exitIndex > 0.0))           why = I18n::tr("mdg_need_exit");
     m_run->setEnabled(why.isEmpty());
@@ -394,10 +402,13 @@ void MetaDesignPanel::updateButtons()
     const bool have = !m_design.sites.isEmpty();
     m_csv->setEnabled(have);
     m_gds->setEnabled(have);
-    // レンズと渦光の検証は方位によらないことが前提なので、垂直入射だけ
-    const bool can = have && !(m_kind != 1 && m_ctx.incident != 0.0);
+    // レンズと渦光の検証は方位によらないことが前提なので、垂直入射だけ。偏向は
+    // 1 周期が x 方向に並ぶ形なので、入射光が y 方向に傾いているとできない
+    const bool can = have && (m_kind == 1 ? m_ctx.incidentY == 0.0 : !spec().oblique());
     m_verify->setEnabled(can || m_busy);
-    m_verify->setToolTip(have && !can ? I18n::tr("mdg_lens_normal") : QString());
+    m_verify->setToolTip(have && !can ? I18n::tr(m_kind == 1 ? "mdg_steer_plane"
+                                                                : "mdg_lens_normal")
+                                    : QString());
     m_verify->setText(I18n::tr(m_busy ? "mdg_stop"
                                : m_kind == 0 ? "mdg_verify_lens"
                                : m_kind == 1 ? "mdg_verify" : "mdg_verify_vortex"));
@@ -415,6 +426,7 @@ MetaDesignSpec MetaDesignPanel::spec() const
     s.angle_deg = m_angle->text().toDouble();
     s.charge = m_charge->value();
     s.incident = m_ctx.incident;
+    s.incidentY = m_ctx.incidentY;
     return s;
 }
 
@@ -445,8 +457,13 @@ void MetaDesignPanel::compute()
         hi = std::max(hi, s.size_nm);
         row = std::min(row, std::fabs(s.y_nm));
     }
-    const QString oblique = m_ctx.incident == 0.0 ? QString()
-        : QLatin1Char('\n') + I18n::tr("mdg_oblique").arg(m_ctx.theta_deg, 0, 'f', 1);
+    QString oblique = !spec().oblique() ? QString()
+        : QLatin1Char('\n') + I18n::tr("mdg_oblique").arg(m_ctx.theta_deg, 0, 'f', 1)
+                                                     .arg(m_ctx.phi_deg, 0, 'f', 1);
+    double cross = 0.0;
+    for (const MetaPhasePoint &p : m_lib.points) if (p.ok) cross = std::max(cross, 1.0 - p.copol);
+    if (cross >= 5e-3)
+        oblique += QLatin1Char('\n') + I18n::tr("mdg_cross").arg(100.0 * cross, 0, 'f', 1);
     setStatus(m_status, I18n::tr("mdg_done").arg(d.sites.size())
                   .arg(lo, 0, 'f', 0).arg(hi, 0, 'f', 0)
                   .arg(100.0 * d.efficiency, 0, 'f', 1).arg(d.rmsError_deg, 0, 'f', 1) + oblique, false);
@@ -523,9 +540,12 @@ void MetaDesignPanel::showField(const MetaDesignSpec &s)
         I18n::tr("mdg_spec_l"), I18n::tr(!f.angular ? "mdg_spec_f"
                  : s.kind == MetaPhaseKind::Vortex ? "mdg_spec_r" : "mdg_spec_a"),
         I18n::tr("mdg_spec_p"),
-        I18n::tr(f.angular ? "mdg_spec_c" : "mdg_spec_x") });
+        I18n::tr(f.angular ? "mdg_spec_c" : "mdg_spec_x"),
+        I18n::tr(!f.angular ? "mdg_spec_y"
+                 : s.kind == MetaPhaseKind::Vortex ? "mdg_spec_cy" : "mdg_spec_ay") });
     // 斜め入射では波長で焦点・輪の向きも動く (偏向は方向そのものに含まれる)
-    m_specTable->setColumnHidden(3, m_ctx.incident == 0.0 || s.kind == MetaPhaseKind::Steering);
+    m_specTable->setColumnHidden(3, !s.oblique() || s.kind == MetaPhaseKind::Steering);
+    m_specTable->setColumnHidden(4, s.incidentY == 0.0);
     m_specTable->setRowCount(sp.size());
     for (int i = 0; i < sp.size(); ++i) {
         const MetaSpectralPoint &q = sp[i];
@@ -535,6 +555,8 @@ void MetaDesignPanel::showField(const MetaDesignSpec &s)
         m_specTable->setItem(i, 2, tabhelp::roItem(q.ok ? num(100.0 * q.peak, 1)
                                                         : QStringLiteral("—")));
         m_specTable->setItem(i, 3, tabhelp::roItem(q.ok ? num(q.shift, 2)
+                                                        : QStringLiteral("—")));
+        m_specTable->setItem(i, 4, tabhelp::roItem(q.ok ? num(q.shiftY, 2)
                                                         : QStringLiteral("—")));
     }
     m_specNote->setVisible(!sp.isEmpty());

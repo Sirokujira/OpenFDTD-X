@@ -28,9 +28,10 @@ struct MetaLibraryContext {
     double  exitIndex = 0.0;       // 表示中の波長での値。0 = 決められない
     QVector<MetaSpectralLibrary> spectrum;   // 計算した全波長 (表示中の偏波)
     double  theta_deg = 0.0;
-    bool    inPlane = true;        // 入射面が xz (垂直入射を含む)
+    double  phi_deg = 0.0;
     bool    incidentOk = true;     // 入射側が無損失の誘電体
-    double  incident = 0.0;        // 表示中の波長での n_i sinθ_i
+    double  incident = 0.0;        // 表示中の波長での n_i sinθ_i cosφ_i
+    double  incidentY = 0.0;       // 同 n_i sinθ_i sinφ_i
     int     shape = 0;
     double  crossW_nm = 0.0;
     int     layer = 2;

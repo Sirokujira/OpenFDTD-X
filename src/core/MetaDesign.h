@@ -7,8 +7,8 @@
 //   偏向   : φ = k sinθ · x              (出射側の媒質中で +x へ角度 θ)
 //   渦光   : φ = ℓ · atan2(y, x)
 //
-// 斜め入射 (入射面 = xz) では、入射光がすでに位相 k0 n_i sinθ_i · x を持つので、
-// 構造が与える位相は φ − k0 n_i sinθ_i x とする。
+// 斜め入射 (θ_i, φ_i) では、入射光がすでに位相 k0 n_i sinθ_i (x cosφ_i + y sinφ_i)
+// を持つので、構造が与える位相は φ からそれを引いたものとする。
 //
 // **局所周期近似**: 各点の透過を「同じ構造が並ぶ周期配列」の値で代用する。隣と
 // 寸法が大きく違う所では隣接の結合が効くので、効率は見積りである。
@@ -34,7 +34,10 @@ struct MetaDesignSpec {
     double focal_um = 50.0;        // レンズ
     double angle_deg = 15.0;       // 偏向 (負 = −x 側)
     int    charge = 1;             // 渦光 ℓ
-    double incident = 0.0;         // 入射光の x 方向の傾き n_i sinθ_i (φ = 180° なら負)
+    // 入射光の傾き n_i sinθ_i cosφ_i と n_i sinθ_i sinφ_i
+    double incident = 0.0;
+    double incidentY = 0.0;
+    bool   oblique() const { return incident != 0.0 || incidentY != 0.0; }
 };
 
 struct MetaSite {
@@ -42,7 +45,7 @@ struct MetaSite {
     double size_nm = 0.0;
     double target_deg = 0.0;       // 構造が与えるべき位相 = 目標 − 入射光の位相 (一様なずれ offset を含まない)
     double phase_deg = 0.0;        // 選んだ寸法の透過位相 − offset
-    double t0 = 0.0;
+    double t0 = 0.0;               // 入射と同じ偏波の透過率
 };
 
 enum class MetaDesignError {
@@ -68,7 +71,7 @@ struct MetaDesign {
 // 出射側の波面の目標位相 (入射光の位相を含んだ全体)
 double metaTargetPhase_deg(const MetaDesignSpec &s, double x_nm, double y_nm);
 // 構造に入る光がすでに持つ位相 (垂直入射では 0)
-double metaIncidentPhase_deg(const MetaDesignSpec &s, double x_nm);
+double metaIncidentPhase_deg(const MetaDesignSpec &s, double x_nm, double y_nm);
 
 MetaDesign designMetasurface(const MetaDesignSpec &s, const MetaPhaseLibrary &lib);
 
@@ -100,18 +103,22 @@ struct MetaSpectralLibrary {
     double           freqHz = 0.0;
     double           exitIndex = 0.0;  // その波長での出射側の屈折率 (0 = 決められない)
     MetaPhaseLibrary lib;
-    double           incident = 0.0;   // その波長での n_i sinθ_i
+    double           incident = 0.0;   // その波長での n_i sinθ_i cosφ_i
+    double           incidentY = 0.0;  // 同 n_i sinθ_i sinφ_i
 };
 
 // 配置を変えずに別の波長で使ったときの性能
 struct MetaSpectralPoint {
     double lambda_nm = 0.0;
     bool   ok = false;         // false = その波長で位相を決められない寸法がある等
-    double position = 0.0;     // レンズ: 光軸上で最も強い位置 [µm]、偏向: 最も強い方向 [°]、
+    double position = 0.0;     // レンズ: 光軸上で最も強い位置 [µm]、偏向: 最も強い方向 [°]
+                               // (x 方向の角度。sin = 方向余弦)、
                                // 渦光: 輪の角度 [°] (軸から、正)
     // 斜め入射では波長が変わると全体の向きも変わる。レンズ: 焦点の横ずれ [µm]、
     // 渦光: 輪の中心の方向 [°]、偏向: 0 (position に含まれる)
     double shift = 0.0;
+    // y 方向の同じずれ (入射面が x 方向なら 0)。偏向は y 方向の角度 [°]
+    double shiftY = 0.0;
     double peak = 0.0;         // そこの強度 (その波長で理想的に設計した場合 = 1)
 };
 QVector<MetaSpectralPoint> metaDesignSpectrum(const MetaDesignSpec &s, const MetaDesign &d,
@@ -123,6 +130,7 @@ double rcwaLosslessIndex(const OpticalOpts &o, int layer, double freqHz);
 
 // 偏向の 1 周期分 (x 方向に N 個並ぶスーパーセル)。角度は周期 N·p に収まる値
 // (n sinθ = n_i sinθ_i ± λ/(N p)) へ丸める。order = 光を送る回折次数 (+1 / −1)。
+// 入射光が y 方向にも傾いていると y 方向にも長い周期が要るので BadSpec にする。
 struct MetaSteeringCell {
     MetaDesignError error = MetaDesignError::None;
     QVector<double> sizes_nm;
