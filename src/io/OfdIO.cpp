@@ -1202,6 +1202,12 @@ QByteArray OfdxIO::serialize(const Project &p, const QString &baseDir)
             if (t.xtalkShow != de.xtalkShow || t.xtalkGap_mm != de.xtalkGap_mm)
                 cur["coupled"] = QJsonObject{ {"show", t.xtalkShow},
                                               {"gap_mm", t.xtalkGap_mm} };
+            if (t.discBend != de.discBend || t.discBendMiter != de.discBendMiter
+                || t.discStep != de.discStep || t.discStepW2_mm != de.discStepW2_mm)
+                cur["discontinuity"] = QJsonObject{ {"bend", t.discBend},
+                                                    {"bend_mitered", t.discBendMiter},
+                                                    {"step", t.discStep},
+                                                    {"step_w2_mm", t.discStepW2_mm} };
         }
         if (cur != toJson(TransmissionLineOpts{}))
             root["transmission_line"] = cur;
@@ -2034,6 +2040,11 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
         const QJsonObject xj = tj["coupled"].toObject();
         t.xtalkShow = xj.value("show").toBool(t.xtalkShow);
         t.xtalkGap_mm = xj.value("gap_mm").toDouble(t.xtalkGap_mm);
+        const QJsonObject dj = tj["discontinuity"].toObject();
+        t.discBend = dj.value("bend").toBool(t.discBend);
+        t.discBendMiter = dj.value("bend_mitered").toBool(t.discBendMiter);
+        t.discStep = dj.value("step").toBool(t.discStep);
+        t.discStepW2_mm = dj.value("step_w2_mm").toDouble(t.discStepW2_mm);
         t.kind = qBound(0, tj.value("kind").toInt(t.kind), 4);
         t.w_mm = tj.value("w_mm").toDouble(t.w_mm);
         t.h_mm = tj.value("h_mm").toDouble(t.h_mm);

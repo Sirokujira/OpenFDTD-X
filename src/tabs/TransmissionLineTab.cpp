@@ -3,6 +3,7 @@
 #include "TabHelpers.h"
 #include "../core/Project.h"
 #include "../core/CoupledLines.h"
+#include "../core/Discontinuity.h"
 #include "../core/EyeDiagram.h"
 #include "../core/TransmissionLine.h"
 #include "../io/Touchstone.h"
@@ -115,14 +116,65 @@ const bool s_i18n = [] {
 
     // 不連続部・整合
     I18n::reg("tln_disc", "不連続部・整合", "Discontinuities and matching");
-    I18n::reg("tln_d_bend", "ベンド/分岐の反射", "Bend / branch reflection");
+    I18n::reg("tln_d_bend", "直角ベンドの反射", "Right-angle bend reflection");
     I18n::reg("tln_d_step", "ステップ不連続", "Step discontinuity");
+    // 不連続部 (core/Discontinuity — マイクロストリップのみ)
+    I18n::reg("tln_dc_miter", "ベンドの形", "Bend shape");
+    I18n::reg("tln_dc_sharp", "直角そのまま", "Plain right angle");
+    I18n::reg("tln_dc_mitered", "50% 留め切り", "50% mitred");
+    I18n::reg("tln_dc_w2", "ステップ先の線路幅 W2 [mm]", "Line width after the step W2 [mm]");
+    I18n::reg("tln_dc_kind",
+              "▸ 不連続部の式はマイクロストリップのものです。断面種別をマイクロストリップに"
+              "すると計算します。",
+              "▸ The discontinuity formulas are for microstrip. Switch the cross-section to "
+              "microstrip to compute them.");
+    I18n::reg("tln_dc_note",
+              "▸ 直列 L — 並列 C — 直列 L の等価回路です (無損失・導体厚ゼロ)。ベンドは両側とも"
+              "この線路の Z₀、ステップは各側の線路の Z₀ を基準にした S なので、ステップの S11 は"
+              "段差そのものの反射に寄生分を足したものです。ベンドの L が負になるのは細い線路で"
+              "起きる基準面の補正で、誤りではありません。適用範囲外の値は参考値です。",
+              "▸ Equivalent circuit of series L, shunt C, series L (lossless, zero conductor "
+              "thickness). The bend's S uses this line's Z₀ on both sides and the step's uses "
+              "each side's own Z₀, so the step's S11 is the reflection of the step itself plus "
+              "the parasitics. A negative bend L on narrow lines is a reference-plane "
+              "correction, not an error. Values outside the fitted range are for reference only.");
+    I18n::reg("tln_dc_bad",
+              "▸ ステップ: 幅の比が 1 に近すぎて式の外挿が破綻します (並列容量が負になる)。"
+              "W2 をこの線路の幅から離してください。",
+              "▸ Step: the width ratio is too close to 1 and the formula breaks down (the shunt "
+              "capacitance comes out negative). Move W2 further from this line's width.");
+    I18n::reg("tln_dc_bc", "ベンド: 並列容量 C", "Bend: shunt capacitance C");
+    I18n::reg("tln_dc_bl", "ベンド: 腕ごとの直列 L", "Bend: series L per arm");
+    I18n::reg("tln_dc_bs11", "ベンド: |S11| (この周波数)", "Bend: |S11| (this frequency)");
+    I18n::reg("tln_dc_bs21", "ベンド: 挿入損失", "Bend: insertion loss");
+    I18n::reg("tln_dc_z2", "ステップ: W2 側の Z₀", "Step: Z₀ on the W2 side");
+    I18n::reg("tln_dc_ideal", "ステップ: 段差だけの反射 |Γ|", "Step: reflection of the step alone |Γ|");
+    I18n::reg("tln_dc_sc", "ステップ: 並列容量 C", "Step: shunt capacitance C");
+    I18n::reg("tln_dc_sl", "ステップ: 直列 L (この線路側 / W2 側)",
+              "Step: series L (this side / W2 side)");
+    I18n::reg("tln_dc_ss11", "ステップ: |S11| (この周波数)", "Step: |S11| (this frequency)");
+    I18n::reg("tln_dc_kjk", "Kirschning, Jansen, Koster (1983) の実測合わせ式",
+              "Kirschning, Jansen & Koster (1983), fitted to measurements");
+    I18n::reg("tln_dc_gup", "Gupta, Garg, Bahl (1979) の近似式",
+              "Gupta, Garg & Bahl (1979) approximation");
+    I18n::reg("tln_dc_out", "参考値 — 適用範囲外 (%1)", "Reference only — outside the fitted range (%1)");
+    I18n::reg("tln_dc_rb", "W/h 0.2〜6、εr 2.36〜10.4、f·h ≤ 12 GHz·mm",
+              "W/h 0.2 to 6, εr 2.36 to 10.4, f·h ≤ 12 GHz·mm");
+    I18n::reg("tln_dc_rs", "εr ≤ 10、幅の比 1.5〜3.5", "εr ≤ 10, width ratio 1.5 to 3.5");
+    I18n::reg("tln_dc_gam", "Z₀ の段差 |Z₂ − Z₁| / (Z₂ + Z₁)", "Step in Z₀ |Z₂ − Z₁| / (Z₂ + Z₁)");
+    I18n::reg("tln_dc_circ", "等価回路の S (ABCD から)", "S of the equivalent circuit (from ABCD)");
+    I18n::reg("tln_dc_y", "|S11| [dB]", "|S11| [dB]");
+    I18n::reg("tln_dc_lb", "ベンド", "Bend");
+    I18n::reg("tln_dc_ls", "ステップ", "Step");
     I18n::reg("tln_d_xtalk", "近端/遠端クロストーク NEXT/FEXT",
               "Near/far-end crosstalk NEXT/FEXT");
     I18n::reg("tln_d_eye", "アイダイアグラム", "Eye diagram");
     I18n::reg("tln_uw_disc",
-              "ベンド・ステップの 2 項目 (等価容量 / インダクタンスのモデルが未実装)",
-              "the bend and step items (no equivalent C/L model yet)");
+              "T 分岐・クロス・ギャップ (分岐の等価回路が要ります)",
+              "T-junctions, crosses and gaps (they need a junction equivalent circuit)");
+    I18n::reg("tln_uw_disc_ok",
+              "直角ベンドと幅のステップ (マイクロストリップ)",
+              "the right-angle bend and the width step (microstrip)");
     // クロストーク (実装済み)
     I18n::reg("tln_xt_show", "同じ線路をもう 1 本並べたときのクロストークを計算する",
               "Compute the crosstalk to a second identical line");
@@ -253,7 +305,7 @@ const char *const kSKeys[] = { "tln_s_mag", "tln_s_il", "tln_s_rl",
                                "tln_s_delay", "tln_s_touchstone" };
 const char kAccEm[] = "#0078D4";     // Theme.cpp の既定 accent (--acc-em)
 
-// アイダイアグラムとクロストークは実装済みなので、ここ (未実装の一覧) には残さない
+// 不連続部のチェック (アイダイアグラムとクロストークは別の節)
 const char *const kDiscKeys[] = { "tln_d_bend", "tln_d_step" };
 
 // 書き出しと図の周波数: 指定周波数の 1 桁下から 1 桁上まで (対数等間隔)
@@ -399,16 +451,48 @@ TransmissionLineTab::TransmissionLineTab(Project *project, QWidget *parent)
     sS->vbox()->addWidget(tabhelp::unwiredNote(sS, I18n::tr("tln_uw_ports")));
     v->addWidget(sS);
 
-    // ── 不連続部・整合 (未実装) ────────────────────────────────────────────
+    // ── 不連続部 (core/Discontinuity — マイクロストリップのみ) ─────────────
     auto *sD = new SectionBox(I18n::tr("tln_disc"), body);
     for (const char *k : kDiscKeys) {
         auto *ck = new QCheckBox(I18n::tr(k), sD);
-        ck->setEnabled(false);
         sD->vbox()->addWidget(ck);
         m_disc.push_back(ck);
     }
-    sD->vbox()->addWidget(tabhelp::unwiredNote(sD, I18n::tr("tln_uw_disc")));
+    auto *dForm = new QFormLayout();
+    m_discMiter = new QComboBox(sD);
+    m_discMiter->addItem(I18n::tr("tln_dc_sharp"));
+    m_discMiter->addItem(I18n::tr("tln_dc_mitered"));
+    m_discMiter->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_discMiter->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    dForm->addRow(I18n::tr("tln_dc_miter"), m_discMiter);
+    m_discW2 = spin(sD, 0.001, 1000.0, 1.0, 3);
+    dForm->addRow(I18n::tr("tln_dc_w2"), m_discW2);
+    sD->vbox()->addLayout(dForm);
+    m_discTable = new QTableWidget(0, 3, sD);
+    m_discTable->setHorizontalHeaderLabels({ I18n::tr("tln_c_item"), I18n::tr("tln_c_value"),
+                                             I18n::tr("tln_c_basis") });
+    m_discTable->verticalHeader()->setVisible(false);
+    m_discTable->verticalHeader()->setDefaultSectionSize(24);
+    m_discTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_discTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    m_discTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_discTable->setMinimumHeight(260);
+    sD->vbox()->addWidget(m_discTable);
+    m_discPlot = new MiniPlot(sD);
+    m_discPlot->setMinimumHeight(190);
+    m_discPlot->setXTickPow10(true);
+    m_discPlot->setLabels(I18n::tr("tln_xt_f"), I18n::tr("tln_dc_y"));
+    sD->vbox()->addWidget(m_discPlot);
+    m_discNote = new QLabel(sD);
+    m_discNote->setWordWrap(true);
+    sD->vbox()->addWidget(m_discNote);
+    sD->vbox()->addWidget(tabhelp::unwiredNote(sD, I18n::tr("tln_uw_disc"),
+                                               I18n::tr("tln_uw_disc_ok")));
     v->addWidget(sD);
+    for (QCheckBox *c : m_disc)
+        connect(c, &QCheckBox::toggled, this, [this](bool) { onEdited(); });
+    connect(m_discMiter, &QComboBox::currentIndexChanged, this, [this](int) { onEdited(); });
+    connect(m_discW2, &QDoubleSpinBox::valueChanged, this, [this](double) { onEdited(); });
 
     // ── クロストーク ───────────────────────────────────────────────────────
     auto *sX = new SectionBox(I18n::tr("tln_d_xtalk"), body);
@@ -586,6 +670,10 @@ void TransmissionLineTab::apply()
     t.eyeRise_ps = m_eyeRise->value();
     t.xtalkShow = m_xtShow->isChecked();
     t.xtalkGap_mm = m_xtGap->value();
+    t.discBend = m_disc[0]->isChecked();
+    t.discStep = m_disc[1]->isChecked();
+    t.discBendMiter = m_discMiter->currentIndex() == 1;
+    t.discStepW2_mm = m_discW2->value();
     m_p->touch();
 }
 
@@ -617,6 +705,10 @@ void TransmissionLineTab::refresh()
     m_eyeRise->setValue(t.eyeRise_ps);
     m_xtShow->setChecked(t.xtalkShow);
     m_xtGap->setValue(t.xtalkGap_mm);
+    m_disc[0]->setChecked(t.discBend);
+    m_disc[1]->setChecked(t.discStep);
+    m_discMiter->setCurrentIndex(t.discBendMiter ? 1 : 0);
+    m_discW2->setValue(t.discStepW2_mm);
     m_gamma[0]->setChecked(t.showBeta);
     m_gamma[1]->setChecked(t.showVp);
     m_gamma[2]->setChecked(t.showVg);
@@ -650,6 +742,7 @@ void TransmissionLineTab::recompute()
     const tline::Result r = tline::analyze(L, f);
 
     updateCrosstalk();
+    updateDiscontinuity();
     m_s2pBtn->setEnabled(r.valid && t.showTouchstone);
     m_table->clearContents();
     if (!r.valid) {
@@ -824,6 +917,112 @@ void TransmissionLineTab::updateCrosstalk()
         for (QPointF &pt : q->pts) pt.setY(std::max(pt.y(), lo));
     m_xtPlot->setYRange(lo, hi);
     m_xtPlot->setSeries({ next, fext });
+}
+
+// 不連続部 — ベンドはこの線路の Z₀ を両側の基準に、ステップは各側の線路の
+// Z₀ を基準にした S (core/Discontinuity のヘッダ参照)
+void TransmissionLineTab::updateDiscontinuity()
+{
+    const TransmissionLineOpts &t = m_p->tline();
+    const bool kindOk = t.kind == 0;
+    for (QCheckBox *c : m_disc) c->setEnabled(kindOk);
+    m_discMiter->setEnabled(kindOk && t.discBend);
+    m_discW2->setEnabled(kindOk && t.discStep);
+    m_discTable->setRowCount(0);
+    m_discPlot->setSeries({});
+
+    const bool any = t.discBend || t.discStep;
+    const tline::Line L = lineOf(t);
+    const double f0 = t.freq_GHz * 1.0e9;
+    const tline::Result r1 = tline::analyze(L, f0);
+    tline::Line L2 = L;
+    L2.w_mm = t.discStepW2_mm;
+    const tline::Result r2 = tline::analyze(L2, f0);
+    tline::DiscEquiv bend, step;
+    if (kindOk && r1.valid && t.discBend)
+        bend = tline::bendEquiv(t.epsr, t.w_mm, t.h_mm, t.discBendMiter, f0);
+    if (kindOk && r1.valid && r2.valid && t.discStep)
+        step = tline::stepEquiv(t.epsr, t.w_mm, t.discStepW2_mm, t.h_mm,
+                                r1.z0_ohm, r1.epsEff, r2.z0_ohm, r2.epsEff);
+    const bool stepBad = kindOk && t.discStep && r1.valid && r2.valid && !step.valid;
+    m_discTable->setVisible(bend.valid || step.valid);
+    m_discPlot->setVisible(bend.valid || step.valid);
+    m_discNote->setVisible(!kindOk ? any : (bend.valid || step.valid || stepBad));
+    m_discNote->setText(!kindOk ? I18n::tr("tln_dc_kind")
+                        : stepBad ? I18n::tr("tln_dc_bad")
+                                  : I18n::tr("tln_dc_note"));
+    if (!bend.valid && !step.valid) return;
+
+    auto db = [](double m) {
+        return m > 1e-10 ? QString::number(20.0 * std::log10(m), 'f', 2) + QStringLiteral(" dB")
+                         : QStringLiteral("< −200 dB");
+    };
+    auto num = [](double v, int d) { return QString::number(v, 'f', d); };
+    auto basis = [](const tline::DiscEquiv &e, const char *src, const char *range) {
+        return e.inRange ? I18n::tr(src) : I18n::tr("tln_dc_out").arg(I18n::tr(range));
+    };
+    auto add = [this](const QString &a, const QString &b, const QString &c) {
+        const int k = m_discTable->rowCount();
+        m_discTable->insertRow(k);
+        m_discTable->setItem(k, 0, cell(a));
+        m_discTable->setItem(k, 1, cell(b));
+        m_discTable->setItem(k, 2, cell(c));
+    };
+    const QString circ = I18n::tr("tln_dc_circ");
+    if (bend.valid) {
+        const QString b = basis(bend, "tln_dc_kjk", "tln_dc_rb");
+        const tline::DiscSParam s = tline::discSParameters(bend, f0, r1.z0_ohm, r1.z0_ohm);
+        add(I18n::tr("tln_dc_bc"), num(bend.c_pF * 1.0e3, 2) + QStringLiteral(" fF"), b);
+        add(I18n::tr("tln_dc_bl"), num(bend.l1_nH * 1.0e3, 2) + QStringLiteral(" pH"), b);
+        add(I18n::tr("tln_dc_bs11"), db(std::abs(s.s11)), circ);
+        add(I18n::tr("tln_dc_bs21"), num(-20.0 * std::log10(std::abs(s.s21)), 4)
+                                         + QStringLiteral(" dB"), circ);
+    }
+    if (step.valid) {
+        const QString b = basis(step, "tln_dc_gup", "tln_dc_rs");
+        const tline::DiscSParam s = tline::discSParameters(step, f0, r1.z0_ohm, r2.z0_ohm);
+        const double gam = std::fabs(r2.z0_ohm - r1.z0_ohm) / (r2.z0_ohm + r1.z0_ohm);
+        add(I18n::tr("tln_dc_z2"), num(r2.z0_ohm, 2) + QStringLiteral(" Ω"),
+            I18n::tr("tln_b_hj"));
+        add(I18n::tr("tln_dc_ideal"), num(gam, 4) + QStringLiteral(" (") + db(gam)
+                                          + QStringLiteral(")"), I18n::tr("tln_dc_gam"));
+        add(I18n::tr("tln_dc_sc"), num(step.c_pF * 1.0e3, 2) + QStringLiteral(" fF"), b);
+        add(I18n::tr("tln_dc_sl"), num(step.l1_nH * 1.0e3, 2) + QStringLiteral(" / ")
+                                       + num(step.l2_nH * 1.0e3, 2) + QStringLiteral(" pH"), b);
+        add(I18n::tr("tln_dc_ss11"), db(std::abs(s.s11)), circ);
+    }
+
+    MiniSeries sb, ss;
+    sb.color = QColor(kAccEm);
+    sb.label = I18n::tr("tln_dc_lb");
+    ss.color = QColor("#D83B01");
+    ss.label = I18n::tr("tln_dc_ls");
+    double top = -200.0;
+    for (int i = 0; i < 401; ++i) {
+        const double fx = sweepFreq(f0, i, 401);
+        const double x = std::log10(fx * 1.0e-9);
+        if (bend.valid) {
+            const tline::DiscSParam s = tline::discSParameters(bend, fx, r1.z0_ohm, r1.z0_ohm);
+            const double y = 20.0 * std::log10(std::max(std::abs(s.s11), 1e-10));
+            sb.pts << QPointF(x, y);
+            top = std::max(top, y);
+        }
+        if (step.valid) {
+            const tline::DiscSParam s = tline::discSParameters(step, fx, r1.z0_ohm, r2.z0_ohm);
+            const double y = 20.0 * std::log10(std::max(std::abs(s.s11), 1e-10));
+            ss.pts << QPointF(x, y);
+            top = std::max(top, y);
+        }
+    }
+    const double hi = 10.0 * std::ceil(top / 10.0) + 10.0, lo = hi - 80.0;
+    QVector<MiniSeries> out;
+    for (MiniSeries *q : { &sb, &ss }) {
+        if (q->pts.isEmpty()) continue;
+        for (QPointF &pt : q->pts) pt.setY(std::max(pt.y(), lo));
+        out << *q;
+    }
+    m_discPlot->setYRange(lo, hi);
+    m_discPlot->setSeries(out);
 }
 
 int TransmissionLineTab::writeCoupledTouchstone(const QString &path, QString *err)

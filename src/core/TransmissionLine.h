@@ -39,7 +39,8 @@
 //
 // - 導体厚 t の補正 (すべて厚みゼロとして扱う)。
 // - 高次モード・導波管モード (準 TEM の範囲のみ)。
-// - 不連続部 (ベンド・ステップ)。結合線路 (クロストーク) は core/CoupledLines。
+// - 不連続部 (ベンド・ステップ) は core/Discontinuity、結合線路 (クロストーク) は
+//   core/CoupledLines。
 // - 任意断面 — そこは数値解 (OpenFEM / OpenPEEC) の領分。
 #ifndef OFD_CORE_TRANSMISSIONLINE_H
 #define OFD_CORE_TRANSMISSIONLINE_H

@@ -157,6 +157,8 @@ set(CORE_SOURCES
     src/core/TransmissionLine.cpp
     src/core/CoupledLines.cpp
     src/core/CoupledLines.h
+    src/core/Discontinuity.cpp
+    src/core/Discontinuity.h
     src/core/TransmissionLine.h
 
     # 受光器 (フォトダイオード) の雑音収支 (ショット / 熱 / RIN) — Qt 非依存。
@@ -1023,6 +1025,20 @@ if(BUILD_TESTS)
     add_test(NAME circuit.coupled_lines COMMAND ofdx_test_coupled_lines)
     if(UNIX)
         set_tests_properties(circuit.coupled_lines PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # 不連続部 (core/Discontinuity — マイクロストリップの直角ベンド / ステップ)
+    qt_add_executable(ofdx_test_discontinuity tests/test_discontinuity.cpp)
+    target_include_directories(ofdx_test_discontinuity PRIVATE src)
+    target_link_libraries(ofdx_test_discontinuity PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_discontinuity PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME circuit.discontinuity COMMAND ofdx_test_discontinuity)
+    if(UNIX)
+        set_tests_properties(circuit.discontinuity PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 
