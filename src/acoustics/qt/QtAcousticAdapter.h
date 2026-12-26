@@ -128,12 +128,31 @@ public:
         double  validBandHiHz;
         QString method;         // "method" (幾何音響のみ。FDTD は空)
         QString solver;         // "solver"
+        // "angle_dependent_absorption" (両ソルバーが出す — ADR-0011)。
+        // -1 = キーが無い (古いソルバー・他のソルバー) / 0 = オフ / 1 = オン
+        int     angleDependent;
+        // "boundary_alpha" が全て 0 (剛壁だけ)。このとき吸音率の読み方の
+        // 違いは結果に出ない
+        bool    rigidWalls;
         SolverMetadata()
             : valid(false), sampleRateHz(0.0), sourceFmaxHz(0.0),
               sourceSigmaS(0.0), sourceT0S(0.0), gridDxM(0.0),
               tSabineS(0.0), validBandLoHz(0.0), validBandHiHz(0.0),
-              method(), solver() {}
+              method(), solver(), angleDependent(-1), rigidWalls(false) {}
     };
+
+    // ハイブリッド合成する 2 本で、吸音率の意味が揃っているか (ADR-0011)。
+    // 角度依存吸音がオフだと、同じ表の α を FDTD は「垂直入射の値」(斜めは
+    // それより吸う)、幾何音響は「全ての角度で同じ値」として使うので、同じ
+    // 室でも減衰が食い違う。
+    enum class AbsorptionMatch {
+        Consistent,   // 両方オン、または剛壁だけ
+        BothOff,      // 両方オフ — α の意味が 2 本で違う
+        Mismatched,   // 片方だけオン — 別々の設定で計算した RIR
+        Unknown       // どちらかが申告していない (実測 RIR など)
+    };
+    static AbsorptionMatch hybridAbsorptionMatch(const SolverMetadata &fdtd,
+                                                 const SolverMetadata &ga);
 
     // metadata.json を直接読む
     static SolverMetadata readSolverMetadata(const QString &metadataPath);

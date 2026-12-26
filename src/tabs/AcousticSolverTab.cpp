@@ -167,6 +167,24 @@ const bool s_i18n = [] {
     I18n::reg("acs_hy_deconv_yes", "実施", "applied");
     I18n::reg("acs_hy_deconv_no", "なし (metadata なし)",
               "not applied (no metadata)");
+    I18n::reg("acs_hy_absorb_off",
+        "⚠ 角度依存吸音がオフです。同じ吸音率を、FDTD は垂直入射の値 (斜めは"
+        "それより吸う)、幾何音響は全ての角度で同じ値として使うため、低域と"
+        "高域で残響の減り方が揃いません (例: 吸音率 0.1 の 10 × 8 × 5 m の室で"
+        "残響時間 1.2 秒と 2.0 秒)。上の「角度依存吸音」をオンにして 2 本とも"
+        "計算し直すと揃います。",
+        "⚠ Angle-dependent absorption is off. FDTD uses the absorption "
+        "coefficient as the normal-incidence value (absorbing more at oblique "
+        "angles) while the geometric solver uses it at every angle, so the low "
+        "and high bands decay differently (e.g. 1.2 s vs 2.0 s in a "
+        "10 x 8 x 5 m room with alpha = 0.1). Turn on \"Angle-dependent "
+        "absorption\" above and rerun both solvers to make them consistent.");
+    I18n::reg("acs_hy_absorb_mixed",
+        "⚠ 2 本の RIR で角度依存吸音の設定が違います (低域と高域で壁の吸音が"
+        "食い違います)。同じ設定で計算し直してください。",
+        "⚠ The two RIRs were computed with different angle-dependent absorption "
+        "settings, so the walls differ between the low and high bands. Rerun "
+        "them with the same setting.");
     I18n::reg("acs_hy_failed", "合成に失敗しました: %1",
               "Combining failed: %1");
 
@@ -1854,6 +1872,19 @@ void AcousticSolverTab::buildHybrid()
                       QString::number(qulonglong(info.filterLength)));
     for (const std::string &s : info.warnings)
         lines << QStringLiteral("• ") + QString::fromStdString(s);
+    // 2 本で吸音率の意味が揃っているか (ADR-0011)。合成は続けるが黙って
+    // 混ぜない
+    switch (QtAcousticAdapter::hybridAbsorptionMatch(meta, gaMeta)) {
+    case QtAcousticAdapter::AbsorptionMatch::BothOff:
+        lines << I18n::tr("acs_hy_absorb_off");
+        break;
+    case QtAcousticAdapter::AbsorptionMatch::Mismatched:
+        lines << I18n::tr("acs_hy_absorb_mixed");
+        break;
+    case QtAcousticAdapter::AbsorptionMatch::Consistent:
+    case QtAcousticAdapter::AbsorptionMatch::Unknown:
+        break;
+    }
     m_hyResult->setText(lines.join(QStringLiteral("\n")));
     m_hyResult->setVisible(true);
     m_hyLastOut = outPath;
