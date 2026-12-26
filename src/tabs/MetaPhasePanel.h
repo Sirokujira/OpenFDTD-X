@@ -5,6 +5,7 @@
 // 作る (core/MetaPhase)。場所ごとに寸法を割り当てる位相設計そのものは行わない。
 #pragma once
 #include "../core/MetaPhase.h"
+#include "../core/Project.h"
 #include "../kernel/Runner.h"
 #include "MetaDesignPanel.h"
 
@@ -70,6 +71,7 @@ private:
     QVector<MetaPhaseRun> m_runs;
     MetaPhaseLibrary      m_lib;
     MetaLibraryContext m_ctx;             // 計算したときの条件
+    OpticalOpts m_opts;                   // 計算したときの層と分散 (出射側の屈折率)
     double  m_phi = 0.0;                  // 計算に使った入射角 φ (θ は m_ctx)
     bool    m_stopped = false;            // 利用者が中止した
     QString m_note;                       // 計算開始時の注意 (ε の食い違い)

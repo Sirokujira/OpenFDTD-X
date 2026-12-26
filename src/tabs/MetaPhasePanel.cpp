@@ -287,12 +287,7 @@ void MetaPhasePanel::startOrStop()
     m_ctx.crossW_nm = o.metaCrossW_nm;
     m_ctx.layer = layer;
     m_ctx.workDir = QDir(cfg.baseDir).filePath(QStringLiteral("steering"));
-    // 出射側 = 最後の層の ε1。分散を与えた層は静的な値を使わないので決めない
-    const int last = o.rcwaLayerList.size();
-    bool pole = false;
-    for (const RcwaPole &q : o.rcwaPoles) pole = pole || q.layer == last;
-    const double eps = o.rcwaLayerList.last().eps1;
-    m_ctx.exitIndex = (!pole && eps > 0.0) ? std::sqrt(eps) : 0.0;
+    m_opts = o;
     m_phi = o.rcwaPhi_deg;
     m_note = rcwaMetaContrastOk(o, layer) ? QString() : I18n::tr("mpl_contrast");
     m_runs.clear();
@@ -381,6 +376,29 @@ void MetaPhasePanel::rebuild()
     m_ctx.basePath = m_sweeper->basePath();
     m_ctx.freqHz = m_freq->currentData().toDouble();
     m_ctx.te = m_pol->currentIndex() == 0;
+    // 出射側 = 最後の層。分散があれば波長ごとに屈折率が違う
+    const int last = m_opts.rcwaLayerList.size();
+    m_ctx.exitIndex = rcwaLosslessIndex(m_opts, last, m_ctx.freqHz);
+    // 入射光の x 方向の傾き n_i sinθ_i。垂直入射なら入射側の屈折率は要らない
+    const bool oblique = m_ctx.theta_deg != 0.0;
+    const double cp = std::cos(m_phi * 3.14159265358979323846 / 180.0);
+    m_ctx.inPlane = !oblique || std::fabs(cp) > 1.0 - 1e-12;
+    const double sn = oblique ? (cp < 0.0 ? -1.0 : 1.0)
+                                    * std::sin(m_ctx.theta_deg * 3.14159265358979323846 / 180.0)
+                              : 0.0;
+    const double inIndex = rcwaLosslessIndex(m_opts, 1, m_ctx.freqHz);
+    m_ctx.incidentOk = !oblique || inIndex > 0.0;
+    m_ctx.incident = inIndex * sn;
+    m_ctx.spectrum.clear();
+    for (int i = 0; i < m_freq->count(); ++i) {
+        const double fHz = m_freq->itemData(i).toDouble();
+        const double ni = rcwaLosslessIndex(m_opts, 1, fHz);
+        m_ctx.spectrum.push_back({ fHz, oblique && !(ni > 0.0)
+                                            ? 0.0 : rcwaLosslessIndex(m_opts, last, fHz),
+                                   buildMetaPhaseLibrary(m_runs, fHz, m_ctx.te,
+                                                         m_ctx.theta_deg, m_phi),
+                                   ni * sn });
+    }
     emit libraryChanged(m_lib, m_ctx);
     if (good == 0) {
         setStatus(I18n::tr("mpl_nothing"), true);

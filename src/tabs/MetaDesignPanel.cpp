@@ -5,17 +5,21 @@
 #include "../io/GdsIO.h"
 #include "../io/RcwaEfficiency.h"
 #include "../widgets/MiniPlot.h"
+#include "TabHelpers.h"
 
 #include <QApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QTableWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <cmath>
@@ -35,13 +39,13 @@ void registerStrings()
               "上で選んだ位相設計の種類と、計算済みの位相ライブラリ (表示中の波長・偏波) を"
               "使い、円形開口の各格子点に寸法を割り当てます。レンズの焦点距離と偏向の角度は"
               "出射側 (最後の層) の媒質の中での値です。効率は、各点を同じ構造が並ぶ周期配列で"
-              "代用した見積りです。偏向は 1 周期分を orcwa で厳密に解いて確かめられます。",
+              "代用した見積りです。偏向とレンズの効率は orcwa で厳密に解いて確かめられます。",
               "Uses the phase design type selected above and the computed phase library (shown "
               "wavelength and polarization) to assign a size to each lattice point in a "
               "circular aperture. The focal length and steering angle are inside the exit "
               "medium (last layer). The efficiency is an estimate that treats each point as a "
-              "uniform periodic array. For steering, one period can be checked rigorously "
-              "with orcwa.");
+              "uniform periodic array. The efficiency of steering and lenses can be checked "
+              "rigorously with orcwa.");
     I18n::reg("mdg_aperture", "開口の直径", "Aperture diameter");
     I18n::reg("mdg_focal", "焦点距離", "Focal length");
     I18n::reg("mdg_angle", "偏向角 (負 = −x 側)", "Steering angle (negative = −x)");
@@ -50,23 +54,51 @@ void registerStrings()
     I18n::reg("mdg_csv", "配置 CSV", "Layout CSV");
     I18n::reg("mdg_gds", "配置 GDS", "Layout GDS");
     I18n::reg("mdg_verify", "偏向を orcwa で検証", "Check steering with orcwa");
+    I18n::reg("mdg_verify_lens", "レンズの効率を orcwa で検証", "Check lens efficiency with orcwa");
+    I18n::reg("mdg_lens_normal", "レンズの検証は垂直入射のときだけできます",
+              "The lens check is available at normal incidence only");
+    I18n::reg("mdg_err_lens",
+              "このレンズは光を曲げる角度が小さく、縁でも 1 周期が長いため、厳密計算は時間が"
+              "かかりすぎます。焦点距離を短くするか、回折次数を減らしてください。",
+              "This lens bends light only slightly, so even at the edge one period is long and "
+              "the rigorous run would take too long. Use a shorter focal length or fewer "
+              "harmonics.");
+    I18n::reg("mdg_lens_verified",
+              "orcwa の結果: 焦点へ向かう透過は開口の平均で %1 % (見積り %2 %)。角度ごとの値: %3 "
+              "(レンズの縁は %4°)。各半径を同じ角度の偏向とみなして厳密に解き、面積で平均"
+              "しました (TE と TM の平均)。",
+              "orcwa result: %1 % is sent toward the focus on average over the aperture "
+              "(estimate %2 %). By angle: %3 (lens edge %4°). Each radius is solved rigorously "
+              "as steering at the same angle and averaged by area (mean of TE and TM).");
+    I18n::reg("mdg_lens_clamped",
+              "縁に近い急な角度は 1 周期が構造 3 個に満たず解けないため、最も急な角度の値で"
+              "代用しました。実際の効率はこれより低い可能性があります。",
+              "Steeper angles near the edge hold fewer than 3 structures per period and cannot "
+              "be solved, so the steepest solved value is used. The real efficiency may be "
+              "lower.");
     I18n::reg("mdg_stop", "検証を中止", "Stop the check");
     I18n::reg("mdg_need_lib", "先に位相ライブラリを計算してください",
               "Compute the phase library first");
-    I18n::reg("mdg_need_normal",
-              "斜め入射のライブラリからは設計できません。入射角 θ を 0 にして計算し直して"
-              "ください。",
-              "A library computed at oblique incidence cannot be used. Set the incidence angle "
-              "θ to 0 and recompute it.");
+    I18n::reg("mdg_need_plane",
+              "斜め入射の設計は、入射面が x 方向 (φ = 0° または 180°) のときだけできます。φ を"
+              "直して位相ライブラリを計算し直してください。",
+              "Oblique-incidence designs need the plane of incidence along x (φ = 0° or 180°). "
+              "Change φ and recompute the phase library.");
+    I18n::reg("mdg_need_incident",
+              "入射側 (最初の層) がこの波長で無損失の誘電体 (ε > 0) ではないため、斜め入射の"
+              "設計はできません。",
+              "The incident medium (first layer) is not a lossless dielectric (ε > 0) at this "
+              "wavelength, so an oblique-incidence design is not possible.");
     I18n::reg("mdg_need_exit",
-              "出射側 (最後の層) の屈折率を決められません。最後の層は ε > 0 で分散なしに"
-              "してください。",
-              "The index of the exit medium (last layer) cannot be determined. Use ε > 0 "
-              "without dispersion in the last layer.");
+              "出射側 (最後の層) がこの波長で無損失の誘電体 (ε > 0) ではないため設計できません。",
+              "The exit medium (last layer) is not a lossless dielectric (ε > 0) at this "
+              "wavelength, so a design is not possible.");
     I18n::reg("mdg_err_spec",
-              "値を確認してください (焦点距離 > 0、0 < |偏向角| < 90°、ℓ は 0 以外、開口は"
+              "値を確認してください (焦点距離 > 0、|偏向角| < 90° で入射光がそのまま進む向きと"
+              "異なること、ℓ は 0 以外、開口は"
               "周期の 2 倍以上)",
-              "Check the values (focal length > 0, 0 < |angle| < 90°, ℓ not 0, aperture at "
+              "Check the values (focal length > 0, |angle| < 90° and different from the "
+              "undeflected light, ℓ not 0, aperture at "
               "least two periods)");
     I18n::reg("mdg_err_many", "点が多すぎます (上限 %1 点)。開口を小さくしてください。",
               "Too many points (limit %1). Use a smaller aperture.");
@@ -83,6 +115,11 @@ void registerStrings()
               "%1 点に割り当てました (寸法 %2〜%3 nm)。効率の見積り %4 %、位相誤差 %5° (RMS)",
               "Assigned %1 points (sizes %2 to %3 nm). Estimated efficiency %4 %, phase error "
               "%5° RMS");
+    I18n::reg("mdg_err_heavy",
+              "曲げる角度が小さく 1 周期が構造 %1 個分になるため、厳密計算は時間がかかりすぎます。"
+              "角度を大きくするか、回折次数を減らしてください。",
+              "The bend is small, so one period holds %1 structures and the rigorous run would "
+              "take too long. Use a larger bend or fewer harmonics.");
     I18n::reg("mdg_verifying", "検証中 — %1 個 × 1 周期、角度 %2°",
               "Checking — one period of %1 structures, angle %2°");
     I18n::reg("mdg_verified",
@@ -124,6 +161,22 @@ void registerStrings()
               "Scalar diffraction summing each site as a point source; polarization and "
               "coupling between neighbours are not included. Gray dashes: ideal (unit "
               "transmission, no phase error).");
+    I18n::reg("mdg_spec_note",
+              "同じ配置を他の波長で使った場合 (計算済みの波長)。ピーク強度は、その波長で"
+              "理想的に設計したときを 100 % とします。",
+              "The same layout at the other computed wavelengths. Peak intensity is relative "
+              "to an ideal design for each wavelength.");
+    I18n::reg("mdg_spec_l", "波長 [nm]", "Wavelength [nm]");
+    I18n::reg("mdg_spec_f", "最も強い位置 z [µm]", "Brightest z [µm]");
+    I18n::reg("mdg_spec_a", "最も強い方向 [°]", "Brightest direction [deg]");
+    I18n::reg("mdg_spec_r", "輪の角度 [°]", "Ring angle [deg]");
+    I18n::reg("mdg_spec_p", "ピーク強度 [%]", "Peak intensity [%]");
+    I18n::reg("mdg_spec_x", "焦点の横ずれ x [µm]", "Focus shift x [µm]");
+    I18n::reg("mdg_spec_c", "輪の中心の方向 [°]", "Ring center direction [deg]");
+    I18n::reg("mdg_oblique",
+              "入射角 %1° の光の傾きを差し引いて割り当てました。",
+              "The tilt of the light incident at %1° is compensated in the layout.");
+    I18n::reg("mdg_spec_no", "求められません", "not available");
     I18n::reg("mdg_intensity", "強度 (理想 = 1)", "Intensity (ideal = 1)");
     I18n::reg("mdg_angle_axis", "角度 [°]", "Angle [deg]");
     I18n::reg("mdg_z", "z [µm] (光軸上)", "z [µm] (on axis)");
@@ -210,6 +263,16 @@ MetaDesignPanel::MetaDesignPanel(Project *project, QWidget *parent)
     m_axialPlot->setMinimumHeight(140);
     v->addWidget(m_fieldPlot);
     v->addWidget(m_axialPlot);
+    m_specNote = new QLabel(I18n::tr("mdg_spec_note"), this);
+    m_specNote->setWordWrap(true);
+    v->addWidget(m_specNote);
+    m_specTable = new QTableWidget(0, 4, this);
+    m_specTable->setObjectName(QStringLiteral("metaSpectrumTable"));
+    m_specTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_specTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_specTable->verticalHeader()->setVisible(false);
+    m_specTable->setMinimumHeight(150);
+    v->addWidget(m_specTable);
 
     m_runner = new Runner(this);
     connect(m_runner, &Runner::logLine, this, &MetaDesignPanel::logLine);
@@ -261,7 +324,7 @@ void MetaDesignPanel::setKind(int k)
     m_focalRow->setVisible(k == 0);
     m_angleRow->setVisible(k == 1);
     m_chargeRow->setVisible(k == 2);
-    m_verify->setVisible(k == 1);
+    m_verify->setVisible(k != 2);
     if (k == m_kind) return;
     m_kind = k;
     invalidate();
@@ -281,7 +344,7 @@ void MetaDesignPanel::clearLibrary()
 
 void MetaDesignPanel::invalidate()
 {
-    if (m_runner->isRunning()) {
+    if (m_busy) {
         m_discard = true;          // 古い条件の結果を新しい設計の横に出さない
         m_runner->stop();
     }
@@ -291,10 +354,13 @@ void MetaDesignPanel::invalidate()
     m_fieldStatus->setVisible(false);
     m_fieldPlot->setVisible(false);
     m_axialPlot->setVisible(false);
+    m_specNote->setVisible(false);
+    m_specTable->setVisible(false);
     setStatus(m_verifyStatus, QString(), false);
     QString why;
     if (!m_ctx.valid || m_lib.validCount() == 0) why = I18n::tr("mdg_need_lib");
-    else if (m_ctx.theta_deg != 0.0)             why = I18n::tr("mdg_need_normal");
+    else if (!m_ctx.inPlane)                     why = I18n::tr("mdg_need_plane");
+    else if (!m_ctx.incidentOk)                  why = I18n::tr("mdg_need_incident");
     else if (!(m_ctx.exitIndex > 0.0))           why = I18n::tr("mdg_need_exit");
     m_run->setEnabled(why.isEmpty());
     setStatus(m_status, why, false);
@@ -306,8 +372,12 @@ void MetaDesignPanel::updateButtons()
     const bool have = !m_design.sites.isEmpty();
     m_csv->setEnabled(have);
     m_gds->setEnabled(have);
-    m_verify->setEnabled(have || m_runner->isRunning());
-    m_verify->setText(I18n::tr(m_runner->isRunning() ? "mdg_stop" : "mdg_verify"));
+    // レンズの検証は方位によらないことが前提なので、垂直入射だけ
+    const bool can = have && !(m_kind == 0 && m_ctx.incident != 0.0);
+    m_verify->setEnabled(can || m_busy);
+    m_verify->setToolTip(have && !can ? I18n::tr("mdg_lens_normal") : QString());
+    m_verify->setText(I18n::tr(m_busy ? "mdg_stop"
+                                      : m_kind == 0 ? "mdg_verify_lens" : "mdg_verify"));
 }
 
 MetaDesignSpec MetaDesignPanel::spec() const
@@ -321,6 +391,7 @@ MetaDesignSpec MetaDesignPanel::spec() const
     s.focal_um = m_focal->text().toDouble();
     s.angle_deg = m_angle->text().toDouble();
     s.charge = m_charge->value();
+    s.incident = m_ctx.incident;
     return s;
 }
 
@@ -351,9 +422,11 @@ void MetaDesignPanel::compute()
         hi = std::max(hi, s.size_nm);
         row = std::min(row, std::fabs(s.y_nm));
     }
+    const QString oblique = m_ctx.incident == 0.0 ? QString()
+        : QLatin1Char('\n') + I18n::tr("mdg_oblique").arg(m_ctx.theta_deg, 0, 'f', 1);
     setStatus(m_status, I18n::tr("mdg_done").arg(d.sites.size())
                   .arg(lo, 0, 'f', 0).arg(hi, 0, 'f', 0)
-                  .arg(100.0 * d.efficiency, 0, 'f', 1).arg(d.rmsError_deg, 0, 'f', 1), false);
+                  .arg(100.0 * d.efficiency, 0, 'f', 1).arg(d.rmsError_deg, 0, 'f', 1) + oblique, false);
     // 中央の行 (点数が偶数なら y = +p/2 の行)
     MiniSeries target, got, size;
     target.dashed = true;
@@ -384,6 +457,8 @@ void MetaDesignPanel::showField(const MetaDesignSpec &s)
 {
     QApplication::setOverrideCursor(Qt::WaitCursor);   // 点が多いと数秒かかる
     const MetaField f = metaDesignField(s, m_design);
+    const QVector<MetaSpectralPoint> sp = m_ctx.spectrum.size() > 1
+        ? metaDesignSpectrum(s, m_design, m_ctx.spectrum) : QVector<MetaSpectralPoint>();
     QApplication::restoreOverrideCursor();
     if (!f.valid) return;
     auto num = [](double v, int p) { return QString::number(v, 'f', p); };
@@ -421,6 +496,26 @@ void MetaDesignPanel::showField(const MetaDesignSpec &s)
     m_fieldStatus->setVisible(true);
     m_fieldPlot->setVisible(true);
     m_axialPlot->setVisible(!f.axial.isEmpty());
+    m_specTable->setHorizontalHeaderLabels({
+        I18n::tr("mdg_spec_l"), I18n::tr(!f.angular ? "mdg_spec_f"
+                 : s.kind == MetaPhaseKind::Vortex ? "mdg_spec_r" : "mdg_spec_a"),
+        I18n::tr("mdg_spec_p"),
+        I18n::tr(f.angular ? "mdg_spec_c" : "mdg_spec_x") });
+    // 斜め入射では波長で焦点・輪の向きも動く (偏向は方向そのものに含まれる)
+    m_specTable->setColumnHidden(3, m_ctx.incident == 0.0 || s.kind == MetaPhaseKind::Steering);
+    m_specTable->setRowCount(sp.size());
+    for (int i = 0; i < sp.size(); ++i) {
+        const MetaSpectralPoint &q = sp[i];
+        m_specTable->setItem(i, 0, tabhelp::roItem(num(q.lambda_nm, 1)));
+        m_specTable->setItem(i, 1, tabhelp::roItem(q.ok ? num(q.position, 2)
+                                                        : I18n::tr("mdg_spec_no")));
+        m_specTable->setItem(i, 2, tabhelp::roItem(q.ok ? num(100.0 * q.peak, 1)
+                                                        : QStringLiteral("—")));
+        m_specTable->setItem(i, 3, tabhelp::roItem(q.ok ? num(q.shift, 2)
+                                                        : QStringLiteral("—")));
+    }
+    m_specNote->setVisible(!sp.isEmpty());
+    m_specTable->setVisible(!sp.isEmpty());
 }
 
 void MetaDesignPanel::exportCsv()
@@ -451,26 +546,65 @@ void MetaDesignPanel::exportGds()
 
 void MetaDesignPanel::verifyOrStop()
 {
-    if (m_runner->isRunning()) {
+    if (m_busy) {
         m_stopped = true;
         m_runner->stop();
         return;
     }
-    m_cell = designSteeringCell(spec(), m_lib);
-    if (m_cell.error != MetaDesignError::None) {
-        setStatus(m_verifyStatus, m_cell.error == MetaDesignError::BadSpec
-                                      ? errorText(m_cell.error) : I18n::tr("mdg_err_cell"), true);
-        return;
+    m_cells.clear();
+    m_cellT.clear();
+    m_at = 0;
+    const MetaDesignSpec s = spec();
+    if (s.kind == MetaPhaseKind::Lens) {
+        // 1 周期が N 個のときの固有値問題の大きさは 2(2 Nx N + 1)(2 Ny + 1)
+        Project base;
+        QString err;
+        if (!base.load(m_ctx.basePath, &err)) {
+            if (!err.isEmpty()) emit logLine(err);
+            setStatus(m_verifyStatus, I18n::tr("mdg_verify_fail"), true);
+            return;
+        }
+        const OpticalOpts &o = base.optical();
+        auto cells = [&](int size) {
+            return int((size / (2.0 * (2 * o.rcwaNy + 1)) - 1.0) / (2.0 * std::max(o.rcwaNx, 1)));
+        };
+        m_cells = metaLensCells(s, m_lib, cells(kMetaMaxCellMatrix), cells(1100));
+        if (m_cells.isEmpty()) {
+            setStatus(m_verifyStatus, I18n::tr("mdg_err_lens"), true);
+            return;
+        }
+    } else {
+        const MetaSteeringCell c = designSteeringCell(s, m_lib);
+        if (c.error != MetaDesignError::None) {
+            setStatus(m_verifyStatus, c.error == MetaDesignError::BadSpec
+                                          ? errorText(c.error) : I18n::tr("mdg_err_cell"), true);
+            return;
+        }
+        m_cells = { c };
     }
+    m_stopped = m_discard = false;
+    startCell();
+}
+
+void MetaDesignPanel::startCell()
+{
+    const MetaSteeringCell &cell = m_cells[m_at];
+    m_busy = false;
     // ライブラリを計算したときの入力を読み直す (今の画面の値は使わない)
     delete m_work;
     m_work = new Project(this);
     QString err;
     if (!m_work->load(m_ctx.basePath, &err)
-        || applyRcwaMetaSupercell(m_work->optical(), m_ctx.layer, m_cell.sizes_nm) != 0
+        || applyRcwaMetaSupercell(m_work->optical(), m_ctx.layer, cell.sizes_nm) != 0
         || !isValidRcwaOptions(m_work->optical())) {
         if (!err.isEmpty()) emit logLine(err);
         setStatus(m_verifyStatus, I18n::tr("mdg_verify_fail"), true);
+        updateButtons();
+        return;
+    }
+    if (rcwaMatrixSize(m_work->optical()) > kMetaMaxCellMatrix) {
+        setStatus(m_verifyStatus, I18n::tr("mdg_err_heavy").arg(cell.sizes_nm.size()), true);
+        updateButtons();
         return;
     }
     GeneralOpts &g = m_work->general();
@@ -484,15 +618,19 @@ void MetaDesignPanel::verifyOrStop()
     rc.workingDir = m_ctx.workDir;
     QDir().mkpath(rc.workingDir);
     QFile::remove(QDir(rc.workingDir).filePath(QStringLiteral("rcwa_orders.csv")));
-    m_stopped = m_discard = false;
-    setStatus(m_verifyStatus, I18n::tr("mdg_verifying").arg(m_cell.sizes_nm.size())
-                                  .arg(m_cell.angle_deg, 0, 'f', 2), false);
+    QString text = I18n::tr("mdg_verifying").arg(cell.sizes_nm.size())
+                       .arg(cell.angle_deg, 0, 'f', 2);
+    if (m_cells.size() > 1)
+        text += QStringLiteral(" (%1/%2)").arg(m_at + 1).arg(m_cells.size());
+    setStatus(m_verifyStatus, text, false);
+    m_busy = true;
     m_runner->start(m_work, rc);
     updateButtons();
 }
 
 void MetaDesignPanel::onVerified(bool ok)
 {
+    m_busy = false;
     updateButtons();
     if (m_discard) {
         m_discard = false;
@@ -509,18 +647,60 @@ void MetaDesignPanel::onVerified(bool ok)
         setStatus(m_verifyStatus, I18n::tr("mdg_verify_fail"), true);
         return;
     }
+    const MetaSteeringCell &cell = m_cells[m_at];
+    if (m_kind == 0) {
+        double t = 0.0;
+        for (const rcwa::OrderPoint &o : ord.points)
+            if (o.m == cell.order && o.n == 0) t += 0.5 * o.t;     // TE と TM
+        m_cellT.push_back(t);
+        if (++m_at >= m_cells.size()) {
+            showLensResult();
+            return;
+        }
+        // 終了の通知の中から次を始めない (Runner がプロセスを片付け終えてから)
+        m_busy = true;
+        updateButtons();
+        QTimer::singleShot(0, this, [this] {
+            if (m_stopped || m_discard) onVerified(false);
+            else startCell();
+        });
+        return;
+    }
     double want = 0.0, zero = 0.0, opp = 0.0, all = 0.0;
     for (const rcwa::OrderPoint &o : ord.points) {
         if (o.te != m_ctx.te) continue;
         all += o.t;
         if (o.n != 0) continue;
-        if (o.m == m_cell.order) want = o.t;
+        if (o.m == cell.order) want = o.t;
         else if (o.m == 0) zero = o.t;
-        else if (o.m == -m_cell.order) opp = o.t;
+        else if (o.m == -cell.order) opp = o.t;
     }
     auto pc = [](double v) { return QString::number(100.0 * v, 'f', 1); };
     setStatus(m_verifyStatus, I18n::tr("mdg_verified")
-                  .arg(QString::number(m_cell.angle_deg, 'f', 2),
-                       m_cell.order > 0 ? QStringLiteral("+1") : QStringLiteral("−1"),
-                       pc(want), pc(zero), pc(opp), pc(all), pc(m_cell.efficiency)), false);
+                  .arg(QString::number(cell.angle_deg, 'f', 2),
+                       cell.order > 0 ? QStringLiteral("+1") : QStringLiteral("−1"),
+                       pc(want), pc(zero), pc(opp), pc(all), pc(cell.efficiency)), false);
 }
+
+void MetaDesignPanel::showLensResult()
+{
+    const MetaDesignSpec s = spec();
+    auto pc = [](double v) { return QString::number(100.0 * v, 'f', 1); };
+    QVector<QPointF> v;
+    QStringList each;
+    for (int i = 0; i < m_cells.size(); ++i) {
+        const double a = std::fabs(m_cells[i].angle_deg);
+        v.push_back({ std::sin(a * 3.14159265358979323846 / 180.0), m_cellT[i] });
+        each << QStringLiteral("%1° %2 %").arg(QString::number(a, 'f', 1), pc(m_cellT[i]));
+    }
+    const double edge = metaLensEdgeSin(s);
+    QString text = I18n::tr("mdg_lens_verified")
+                       .arg(pc(metaLensEfficiency(s, m_design.efficiency, v)),
+                            pc(m_design.efficiency), each.join(QStringLiteral(", ")),
+                            QString::number(std::asin(edge) * 180.0 / 3.14159265358979323846,
+                                            'f', 1));
+    if (edge > v[0].x() * (1.0 + 1e-6))
+        text += QLatin1Char('\n') + I18n::tr("mdg_lens_clamped");
+    setStatus(m_verifyStatus, text, false);
+}
+

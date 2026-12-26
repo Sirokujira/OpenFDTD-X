@@ -104,12 +104,14 @@ bool specOk(const MetaDesignSpec &s)
     // NaN は比較がすべて偽になるので、正の条件の否定で弾く
     if (!(s.period_nm > 0.0 && s.lambda_nm > 0.0 && s.exitIndex > 0.0)) return false;
     if (!std::isfinite(s.period_nm) || !std::isfinite(s.lambda_nm)
-        || !std::isfinite(s.exitIndex)) return false;
+        || !std::isfinite(s.exitIndex) || !std::isfinite(s.incident)) return false;
     switch (s.kind) {
     case MetaPhaseKind::Lens:
         return s.focal_um > 0.0 && std::isfinite(s.focal_um);
     case MetaPhaseKind::Steering:
-        return std::fabs(s.angle_deg) > 0.0 && std::fabs(s.angle_deg) < 90.0;
+        // 入射光の向きのままなら曲げるものが無い
+        return std::fabs(s.angle_deg) < 90.0
+               && std::fabs(s.exitIndex * std::sin(s.angle_deg * kDeg) - s.incident) > 1e-9;
     case MetaPhaseKind::Vortex:
         return s.charge != 0 && std::abs(s.charge) <= 20;
     }
@@ -134,6 +136,11 @@ double metaTargetPhase_deg(const MetaDesignSpec &s, double x, double y)
     return 0.0;
 }
 
+double metaIncidentPhase_deg(const MetaDesignSpec &s, double x)
+{
+    return 360.0 * s.incident / s.lambda_nm * x;
+}
+
 MetaDesign designMetasurface(const MetaDesignSpec &s, const MetaPhaseLibrary &lib)
 {
     MetaDesign d;
@@ -148,10 +155,15 @@ MetaDesign designMetasurface(const MetaDesignSpec &s, const MetaPhaseLibrary &li
         return d;
     }
     const double kp = 360.0 * s.exitIndex / s.lambda_nm * s.period_nm;
+    const double ki = std::fabs(metaIncidentPhase_deg(s, s.period_nm));
     if (s.kind == MetaPhaseKind::Lens)
-        d.step_deg = kp * (0.5 * ap) / std::hypot(0.5 * ap, s.focal_um * 1e3);
-    else if (s.kind == MetaPhaseKind::Steering)
-        d.step_deg = kp * std::fabs(std::sin(s.angle_deg * kDeg));
+        d.step_deg = kp * (0.5 * ap) / std::hypot(0.5 * ap, s.focal_um * 1e3) + ki;
+    else if (s.kind == MetaPhaseKind::Steering)      // 波面と、構造の位相の両方
+        d.step_deg = std::max(kp * std::fabs(std::sin(s.angle_deg * kDeg)),
+                              std::fabs(kp * std::sin(s.angle_deg * kDeg)
+                                        - metaIncidentPhase_deg(s, s.period_nm)));
+    else
+        d.step_deg = ki;
     if (d.step_deg >= 180.0) {
         d.error = MetaDesignError::Undersampled;
         return d;
@@ -169,7 +181,8 @@ MetaDesign designMetasurface(const MetaDesignSpec &s, const MetaPhaseLibrary &li
             q.x_nm = (i - 0.5 * (n - 1)) * s.period_nm;
             q.y_nm = (j - 0.5 * (n - 1)) * s.period_nm;
             if (std::hypot(q.x_nm, q.y_nm) > 0.5 * ap) continue;
-            q.target_deg = metaTargetPhase_deg(s, q.x_nm, q.y_nm);
+            q.target_deg = metaTargetPhase_deg(s, q.x_nm, q.y_nm)
+                           - metaIncidentPhase_deg(s, q.x_nm);
             targets.push_back(q.target_deg);
             d.sites.push_back(q);
         }
@@ -225,13 +238,99 @@ int peakIndex(const QVector<QPointF> &c)
     return at;
 }
 
+using cplx = std::complex<double>;
+struct Src { double x, y; cplx real, ideal; };
+
+// 点の集まりが作る (x, z) の強度 (y = 0)。
+// first = 選んだ寸法、second = 理想 (透過率 1・位相誤差 0)
+std::pair<double, double> pointSum(const QVector<Src> &src, double k, double x, double z)
+{
+    double ur = 0.0, ui = 0.0, vr = 0.0, vi = 0.0;
+    for (const Src &q : src) {
+        const double dx = q.x - x;
+        const double r2 = dx * dx + q.y * q.y + z * z;
+        const double ph = k * std::sqrt(r2), a = z / r2;
+        const double c = a * std::cos(ph), s = a * std::sin(ph);
+        ur += q.real.real() * c - q.real.imag() * s;
+        ui += q.real.real() * s + q.real.imag() * c;
+        vr += q.ideal.real() * c - q.ideal.imag() * s;
+        vi += q.ideal.real() * s + q.ideal.imag() * c;
+    }
+    return { ur * ur + ui * ui, vr * vr + vi * vi };
+}
+
+// 構造を出た光 (入射光の位相を含む)
+Src source(const MetaDesignSpec &s, const MetaSite &q)
+{
+    const double in = metaIncidentPhase_deg(s, q.x_nm);
+    return { q.x_nm, q.y_nm,
+             std::polar(std::sqrt(std::max(q.t0, 0.0)), (q.phase_deg + in) * kDeg),
+             std::polar(1.0, (q.target_deg + in) * kDeg) };
+}
+
+// y = 0 の面からは ±y の点が同じ距離にあるのでまとめる
+QVector<Src> pairedSources(const MetaDesignSpec &s, const MetaDesign &d)
+{
+    QVector<Src> all;
+    all.reserve(d.sites.size());
+    QHash<qint64, int> at;
+    for (const MetaSite &q : d.sites) {
+        const Src e = source(s, q);
+        const qint64 pos = std::llround(2.0 * q.x_nm / s.period_nm) * (qint64(1) << 32)
+                           + std::llround(2.0 * std::fabs(q.y_nm) / s.period_nm);
+        const auto it = at.constFind(pos);
+        if (it == at.constEnd()) {
+            at.insert(pos, all.size());
+            all.push_back(e);
+        } else {
+            all[it.value()].real += e.real;
+            all[it.value()].ideal += e.ideal;
+        }
+    }
+    return all;
+}
+
+struct Focus { double x = 0.0, z = 0.0, peak = 0.0; };
+
+// 光が全体に sinα = sx だけ傾いて出るレンズの、最も強い位置 (規格化前の強度)。
+// 中心を通る光線に沿って探し、続けて横に探す。
+Focus tiltedFocus(const MetaDesignSpec &s, const MetaDesign &d, double sx)
+{
+    const QVector<Src> src = pairedSources(s, d);
+    const double k = 2.0 * kPi * s.exitIndex / s.lambda_nm;
+    const double a = 0.5 * s.aperture_um * 1e3, z0 = s.focal_um * 1e3;
+    const double hyp = std::hypot(a, z0), slope = sx / std::sqrt(1.0 - sx * sx);
+    const double depth = s.lambda_nm / (s.exitIndex * (1.0 - z0 / hyp));
+    const double spot = s.lambda_nm * hyp / (s.exitIndex * a);
+    auto search = [](double lo, double hi, int n, auto &&f) {
+        QVector<double> v(n + 1);
+        int at = 0;
+        for (int i = 0; i <= n; ++i) {
+            v[i] = f(lo + (hi - lo) * i / n);
+            if (v[i] > v[at]) at = i;
+        }
+        double off = 0.0;                            // 両隣との放物線で補間
+        if (at > 0 && at < n) {
+            const double den = v[at - 1] - 2.0 * v[at] + v[at + 1];
+            if (den < 0.0) off = 0.5 * (v[at - 1] - v[at + 1]) / den;
+        }
+        return lo + (hi - lo) * (at + off) / n;
+    };
+    Focus r;
+    r.z = search(std::max(z0 - 1.5 * depth, 0.2 * z0), z0 + 1.5 * depth, 24,
+                 [&](double z) { return pointSum(src, k, slope * z, z).first; });
+    r.x = search(slope * r.z - spot, slope * r.z + spot, 12,
+                 [&](double x) { return pointSum(src, k, x, r.z).first; });
+    r.peak = pointSum(src, k, r.x, r.z).first;
+    return r;
+}
+
 } // namespace
 
-MetaField metaDesignField(const MetaDesignSpec &s, const MetaDesign &d)
+MetaField metaDesignField(const MetaDesignSpec &s, const MetaDesign &d, bool lateral)
 {
     MetaField f;
     if (d.error != MetaDesignError::None || d.sites.isEmpty()) return f;
-    using cplx = std::complex<double>;
     const double k = 2.0 * kPi * s.exitIndex / s.lambda_nm;       // [rad/nm]
     const double ap = s.aperture_um * 1e3;
     const double lobe = s.lambda_nm / (s.exitIndex * ap);         // 回折広がり [rad]
@@ -240,39 +339,11 @@ MetaField metaDesignField(const MetaDesignSpec &s, const MetaDesign &d)
 
     if (s.kind == MetaPhaseKind::Lens) {
         const double z0 = s.focal_um * 1e3;
-        // 点の集まりが作る (x, z) の強度。
-        // first = 選んだ寸法、second = 理想 (透過率 1・位相誤差 0)
-        struct Src { double x, y; cplx real, ideal; };
-        auto intensity = [&](const QVector<Src> &src, double x, double z) {
-            cplx u = 0.0, v = 0.0;
-            for (const Src &q : src) {
-                const double dx = q.x - x;
-                const double r2 = dx * dx + q.y * q.y + z * z;
-                const cplx w = std::polar(z / r2, k * std::sqrt(r2));
-                u += q.real * w;
-                v += q.ideal * w;
-            }
-            return std::make_pair(std::norm(u), std::norm(v));
-        };
-        QVector<Src> all, rings;
-        all.reserve(n);
-        QHash<qint64, int> pairOf;
+        const QVector<Src> all = lateral ? pairedSources(s, d) : QVector<Src>();
+        QVector<Src> rings;
         QHash<qint64, int> ringOf;        // 光軸上では r だけで決まるので円環にまとめる
         for (const MetaSite &q : d.sites) {
-            const Src e{ q.x_nm, q.y_nm,
-                         std::polar(std::sqrt(std::max(q.t0, 0.0)), q.phase_deg * kDeg),
-                         std::polar(1.0, q.target_deg * kDeg) };
-            // 焦点面の断面 (y = 0) からは ±y の点が同じ距離にあるのでまとめる
-            const qint64 pos = std::llround(2.0 * q.x_nm / s.period_nm) * (qint64(1) << 32)
-                               + std::llround(2.0 * std::fabs(q.y_nm) / s.period_nm);
-            const auto pr = pairOf.constFind(pos);
-            if (pr == pairOf.constEnd()) {
-                pairOf.insert(pos, all.size());
-                all.push_back(e);
-            } else {
-                all[pr.value()].real += e.real;
-                all[pr.value()].ideal += e.ideal;
-            }
+            const Src e = source(s, q);
             const double r2 = q.x_nm * q.x_nm + q.y_nm * q.y_nm;
             const qint64 key = std::llround(4.0 * r2 / (s.period_nm * s.period_nm));
             const auto it = ringOf.constFind(key);
@@ -287,14 +358,18 @@ MetaField metaDesignField(const MetaDesignSpec &s, const MetaDesign &d)
         const double sinA = 0.5 * ap / std::hypot(0.5 * ap, z0);
         const double spot = s.lambda_nm / (s.exitIndex * sinA);   // λ/NA
         const int m = n > 50000 ? 40 : 60;                        // 片側の点数
-        const double norm = intensity(rings, 0.0, z0).second;
-        // 配置は x → −x で対称なので片側だけ計算して折り返す
-        f.cut.resize(2 * m + 1);
-        f.ideal.resize(2 * m + 1);
-        for (int i = 0; i <= m; ++i) {
+        const double norm = pointSum(rings, k, 0.0, z0).second;
+        f.unit = norm;
+        // 垂直入射の配置は x → −x で対称なので片側だけ計算して折り返す
+        if (lateral) {
+            f.cut.resize(2 * m + 1);
+            f.ideal.resize(2 * m + 1);
+        }
+        for (int i = 0; lateral && i <= m; ++i) {
             const double x = 3.0 * spot * i / m;
-            const auto v = intensity(all, x, z0);
+            auto v = pointSum(all, k, -x, z0);
             for (const int g : { -1, 1 }) {
+                if (g > 0 && s.incident != 0.0) v = pointSum(all, k, x, z0);
                 f.cut[m + g * i] = { g * x * 1e-3, v.first / norm };
                 f.ideal[m + g * i] = { g * x * 1e-3, v.second / norm };
             }
@@ -305,7 +380,9 @@ MetaField metaDesignField(const MetaDesignSpec &s, const MetaDesign &d)
         const double lo = std::max(z0 - 1.5 * depth, 0.2 * z0), hi = z0 + 1.5 * depth;
         for (int i = 0; i <= 2 * m; ++i) {
             const double z = lo + (hi - lo) * i / (2 * m);
-            f.axial.push_back({ z * 1e-3, intensity(rings, 0.0, z).first / norm });
+            const auto v = pointSum(rings, k, 0.0, z);
+            f.axial.push_back({ z * 1e-3, v.first / norm });
+            f.axialIdealPeak = std::max(f.axialIdealPeak, v.second / norm);
         }
         f.focus_um = f.axial[peakIndex(f.axial)].x();
     } else {
@@ -315,8 +392,9 @@ MetaField metaDesignField(const MetaDesignSpec &s, const MetaDesign &d)
         for (const MetaSite &q : d.sites) {
             const int i = qBound(0, int(std::lround(q.x_nm / s.period_nm + 0.5 * (cols - 1))),
                                  cols - 1);
-            col[i] += std::polar(std::sqrt(std::max(q.t0, 0.0)), q.phase_deg * kDeg);
-            colIdeal[i] += std::polar(1.0, q.target_deg * kDeg);
+            const Src e = source(s, q);
+            col[i] += e.real;
+            colIdeal[i] += e.ideal;
         }
         auto intensity = [&](const QVector<cplx> &c, double sinT) {
             // 列ごとの位相は等差なので Horner 法で足す (全体の位相は強度に効かない)
@@ -341,16 +419,131 @@ MetaField metaDesignField(const MetaDesignSpec &s, const MetaDesign &d)
             f.ideal.push_back({ t / kDeg, intensity(colIdeal, sn) });
             if (!steer) norm = std::max(norm, f.ideal.last().y());
         }
+        f.unit = norm;
         for (QPointF &p : f.cut) p.ry() /= norm;
         for (QPointF &p : f.ideal) p.ry() /= norm;
         f.center = f.cut[m].y();
     }
     const int at = peakIndex(f.cut);
+    if (at < 0) return f;
     f.peak = f.cut[at].y();
     f.peakPos = f.cut[at].x();
     f.fwhm = fullWidthHalf(f.cut, at);
     f.idealFwhm = fullWidthHalf(f.ideal, peakIndex(f.ideal));
     return f;
+}
+
+double rcwaLosslessIndex(const OpticalOpts &o, int layer, double freqHz)
+{
+    if (layer < 1 || layer > o.rcwaLayerList.size()) return 0.0;
+    const RcwaLayer &l = o.rcwaLayerList[layer - 1];
+    std::complex<double> eps(l.eps1, l.eps1i);
+    const double w = 2.0 * kPi * freqHz;
+    bool first = true;
+    std::complex<double> poles = 0.0;
+    for (const RcwaPole &q : o.rcwaPoles) {
+        if (q.layer != layer || q.side != 1) continue;
+        eps = q.einf;                  // einf は最後の極の値 (カーネルと同じ)
+        first = false;
+        if (q.ae_rad_s != 0.0)
+            poles += q.ae_rad_s * q.ae_rad_s
+                     / std::complex<double>(q.ce_rad_s * q.ce_rad_s - w * w, -q.be_rad_s * w);
+    }
+    if (!first) eps += poles;
+    if (!(eps.real() > 0.0) || !std::isfinite(eps.real())
+        || !(std::fabs(eps.imag()) <= 1e-6 * eps.real())) return 0.0;
+    return std::sqrt(eps.real());
+}
+
+QVector<MetaSpectralPoint> metaDesignSpectrum(const MetaDesignSpec &s, const MetaDesign &d,
+                                              const QVector<MetaSpectralLibrary> &libs)
+{
+    QVector<MetaSpectralPoint> out;
+    if (d.sites.isEmpty()) return out;
+    for (const MetaSpectralLibrary &e : libs) {
+        MetaSpectralPoint r;
+        r.lambda_nm = e.freqHz > 0.0 ? 2.99792458e17 / e.freqHz : 0.0;
+        // 配置の位相は変わらず波数だけが変わったとみなした焦点・角度を中心に調べる
+        MetaDesignSpec q = s;
+        q.lambda_nm = r.lambda_nm;
+        q.exitIndex = e.exitIndex;
+        const double kr = (e.exitIndex / r.lambda_nm) / (s.exitIndex / s.lambda_nm);
+        q.focal_um = s.focal_um * kr;
+        // 構造の位相の傾きは変わらず、入射光の傾きだけが波長で変わる
+        const double same = s.incident * r.lambda_nm / s.lambda_nm;
+        const double tilt = (e.incident - same) / e.exitIndex;
+        const double sn = std::sin(s.angle_deg * kDeg) / kr + tilt;
+        q.angle_deg = std::fabs(sn) < 1.0 ? std::asin(sn) / kDeg : 90.0;
+        // レンズと渦光は、全体の傾き tilt を除いた形で調べて後から向きを足す
+        q.incident = s.kind == MetaPhaseKind::Steering ? e.incident : same;
+        bool ok = r.lambda_nm > 0.0 && e.exitIndex > 0.0 && specOk(q)
+                  && std::fabs(tilt) < 0.9;
+        // 遠方の計算で区別できる角度の外へ出たら求められない
+        if (s.kind == MetaPhaseKind::Steering)
+            ok = ok && std::fabs(sn) < 0.5 * q.lambda_nm / (q.exitIndex * q.period_nm);
+
+        // その波長での寸法 → 透過 (候補と同じ補間。信用できない区間は使わない)
+        MetaDesign m = d;
+        QHash<double, int> seen;
+        const QVector<MetaPhasePoint> &pts = e.lib.points;
+        QVector<Pick> picks;
+        for (int i = 0; ok && i < m.sites.size(); ++i) {
+            MetaSite &t = m.sites[i];
+            auto it = seen.constFind(t.size_nm);
+            if (it == seen.constEnd()) {
+                int k = 0;
+                while (k < pts.size() && pts[k].size_nm < t.size_nm - 1e-6) ++k;
+                Pick p;
+                if (k < pts.size() && pts[k].ok && std::fabs(pts[k].size_nm - t.size_nm) <= 1e-6) {
+                    p = { t.size_nm, pts[k].phase_deg, pts[k].t0 };
+                } else if (k > 0 && k < pts.size() && pts[k].ok && pts[k - 1].ok
+                           && std::fabs(pts[k].phase_deg - pts[k - 1].phase_deg) <= 120.0) {
+                    const MetaPhasePoint &a = pts[k - 1], &b = pts[k];
+                    const double w = (t.size_nm - a.size_nm) / (b.size_nm - a.size_nm);
+                    p = { t.size_nm, a.phase_deg + w * (b.phase_deg - a.phase_deg),
+                          a.t0 + w * (b.t0 - a.t0) };
+                } else {
+                    ok = false;
+                    break;
+                }
+                it = seen.insert(t.size_nm, picks.size());
+                picks.push_back(p);
+            }
+            t.phase_deg = picks[it.value()].phase;
+            t.t0 = picks[it.value()].t0;
+            t.target_deg = metaTargetPhase_deg(q, t.x_nm, t.y_nm)
+                           - metaIncidentPhase_deg(q, t.x_nm);
+        }
+        if (ok) {
+            const MetaField f = metaDesignField(q, m, false);
+            r.ok = f.valid;
+            if (s.kind == MetaPhaseKind::Lens && std::fabs(tilt) > 1e-9) {
+                MetaDesignSpec t = q;
+                t.incident = e.incident;
+                const Focus g = tiltedFocus(t, m, tilt);
+                r.position = g.z * 1e-3;
+                r.shift = g.x * 1e-3;
+                r.peak = g.peak / (f.unit * f.axialIdealPeak);
+            } else if (s.kind == MetaPhaseKind::Lens) {
+                r.position = f.focus_um;
+                r.peak = f.axial[peakIndex(f.axial)].y() / f.axialIdealPeak;
+            } else {
+                r.position = f.peakPos;
+                if (s.kind == MetaPhaseKind::Vortex) {
+                    r.position = std::fabs(f.peakPos);
+                    if (std::fabs(tilt) > 1e-9) {
+                        const double u = std::sin(r.position * kDeg);
+                        r.shift = std::asin(tilt) / kDeg;
+                        r.position = 0.5 * (std::asin(std::min(tilt + u, 1.0))
+                                            - std::asin(std::max(tilt - u, -1.0))) / kDeg;
+                    }
+                }
+                r.peak = f.peak;
+            }
+        }
+        out.push_back(r);
+    }
+    return out;
 }
 
 MetaSteeringCell designSteeringCell(const MetaDesignSpec &s, const MetaPhaseLibrary &lib)
@@ -360,11 +553,14 @@ MetaSteeringCell designSteeringCell(const MetaDesignSpec &s, const MetaPhaseLibr
         c.error = MetaDesignError::BadSpec;
         return c;
     }
-    const double ratio = s.lambda_nm / (s.exitIndex * s.period_nm);   // = N sinθ
-    const int n = int(std::lround(std::min(ratio / std::fabs(std::sin(s.angle_deg * kDeg)),
-                                           1e6)));
+    // n sinθ − n_i sinθ_i = ±λ/(N p)
+    const double ratio = s.lambda_nm / s.period_nm;
+    const double bend = s.exitIndex * std::sin(s.angle_deg * kDeg) - s.incident;
+    const int n = int(std::lround(std::min(ratio / std::fabs(bend), 1e6)));
+    c.order = bend > 0.0 ? 1 : -1;
+    const double sn = n > 0 ? (s.incident + c.order * ratio / n) / s.exitIndex : 1.0;
     // N = 2 では +1 次と −1 次の位相が同じになり、向きを選べない
-    if (n < 3 || ratio / n >= 1.0) {
+    if (n < 3 || !(std::fabs(sn) < 1.0)) {
         c.error = MetaDesignError::Undersampled;
         return c;
     }
@@ -377,14 +573,67 @@ MetaSteeringCell designSteeringCell(const MetaDesignSpec &s, const MetaPhaseLibr
         c.error = MetaDesignError::NoLibrary;
         return c;
     }
-    c.order = s.angle_deg > 0.0 ? 1 : -1;
-    c.angle_deg = c.order * std::asin(ratio / n) / kDeg;
+    c.angle_deg = std::asin(sn) / kDeg;
     QVector<double> targets;
     for (int i = 0; i < n; ++i) targets.push_back(c.order * 360.0 * (i + 0.5) / n);
     const Assignment a = assign(targets, cand);
     for (const Pick &p : a.picks) c.sizes_nm.push_back(p.size);
     c.efficiency = a.efficiency;
     return c;
+}
+
+double metaLensEdgeSin(const MetaDesignSpec &s)
+{
+    const double a = 0.5 * s.aperture_um;
+    return a / std::hypot(a, s.focal_um);
+}
+
+QVector<MetaSteeringCell> metaLensCells(const MetaDesignSpec &s, const MetaPhaseLibrary &lib,
+                                        int maxCells, int maxExtra)
+{
+    QVector<MetaSteeringCell> out;
+    if (s.kind != MetaPhaseKind::Lens || !specOk(s) || !(s.aperture_um > 0.0)
+        || s.incident != 0.0) return out;
+    const double ratio = s.lambda_nm / (s.exitIndex * s.period_nm);   // = N sinθ
+    // 縁より急 (N が小さい) な側から。3 未満は向きを選べない
+    int first = std::max(3, int(std::floor(std::min(ratio / metaLensEdgeSin(s), 1e6) + 1e-9)));
+    while (ratio / first >= 1.0) ++first;
+    MetaDesignSpec q = s;
+    q.kind = MetaPhaseKind::Steering;
+    for (const int n : { first, int(std::ceil(1.4 * first)), 2 * first }) {
+        if (n > (out.isEmpty() ? maxCells : maxExtra)) break;
+        q.angle_deg = std::asin(ratio / n) / kDeg;
+        const MetaSteeringCell c = designSteeringCell(q, lib);
+        if (c.error != MetaDesignError::None) break;
+        out.push_back(c);
+    }
+    return out;
+}
+
+double metaLensEfficiency(const MetaDesignSpec &s, double axis, QVector<QPointF> v)
+{
+    v.push_back({ 0.0, axis });
+    std::sort(v.begin(), v.end(), [](const QPointF &a, const QPointF &b) { return a.x() < b.x(); });
+    auto at = [&](double x) {
+        for (int i = 1; i < v.size(); ++i)
+            if (x <= v[i].x())
+                return v[i - 1].y() + (v[i].y() - v[i - 1].y()) * (x - v[i - 1].x())
+                                          / (v[i].x() - v[i - 1].x());
+        return v.last().y();
+    };
+    // 面積の等しい円環ごとの平均
+    const int n = 2000;
+    double sum = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const double r = 0.5 * s.aperture_um * std::sqrt((i + 0.5) / n);
+        sum += at(r / std::hypot(r, s.focal_um));
+    }
+    return sum / n;
+}
+
+int rcwaMatrixSize(const OpticalOpts &o)
+{
+    return 2 * (2 * o.rcwaNx + 1) * (2 * o.rcwaNy + 1);
 }
 
 int applyRcwaMetaSupercell(OpticalOpts &o, int layer, const QVector<double> &sizes)

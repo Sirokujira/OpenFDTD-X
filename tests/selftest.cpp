@@ -6587,6 +6587,136 @@ static void testMetaDesign()
         check(v.center < 1e-3 * v.peak && std::fabs(std::fabs(v.peakPos) / ring - 1.0) < 0.05,
               "meta-design: a vortex is dark on the axis with a ring at the expected angle");
         check(!metaDesignField(w, MetaDesign()).valid, "meta-design: no design gives no field");
+
+        // 別の波長: 位相が波長で変わらない構造なら焦点は f λ0/λ、角度は
+        // sinθ' = sinθ λ/λ0 (回折光学素子の色分散)
+        const double fr = 2.99792458e17;
+        QVector<MetaSpectralLibrary> sl = { { fr / 850.0, 1.5, full }, { fr / 900.0, 1.5, full },
+                                            { fr / 950.0, 1.5, full }, { fr / 900.0, 0.0, full },
+                                            { fr / 900.0, 1.5, holes } };
+        w.kind = MetaPhaseKind::Steering;
+        w.angle_deg = 17.0;
+        auto sp = metaDesignSpectrum(w, designMetasurface(w, full), sl);
+        auto ang = [&](double l) {
+            return std::asin(std::sin(17.0 * pi / 180.0) * l / 900.0) * 180.0 / pi;
+        };
+        check(sp.size() == 5 && sp[0].ok && std::fabs(sp[0].position - ang(850)) < 0.1
+                  && std::fabs(sp[1].position - 17.0) < 0.1
+                  && std::fabs(sp[2].position - ang(950)) < 0.1 && sp[2].peak > 0.99,
+              "meta-design: steering follows the grating dispersion at other wavelengths");
+        check(!sp[3].ok && !sp[4].ok,
+              "meta-design: wavelengths without an index or a usable library give no value");
+        MetaDesignSpec lens2 = w;
+        lens2.kind = MetaPhaseKind::Lens;
+        lens2.aperture_um = 60.0;
+        lens2.focal_um = 120.0;
+        sp = metaDesignSpectrum(lens2, designMetasurface(lens2, full), sl);
+        check(std::fabs(sp[0].position / (120.0 * 900 / 850) - 1) < 0.02
+                  && std::fabs(sp[2].position / (120.0 * 900 / 950) - 1) < 0.02
+                  && sp[0].position > sp[1].position && sp[1].position > sp[2].position
+                  && std::fabs(sp[1].peak - 1.0) < 0.01,
+              "meta-design: the focal length of a dispersion-free layout scales as 1/lambda");
+
+        // 斜め入射: 構造の位相 + 入射光の位相 = 目標の波面
+        MetaDesignSpec ob = w;
+        ob.incident = std::sin(20.0 * pi / 180.0);
+        ob.angle_deg = 0.0;                      // 20° で入る光をまっすぐ出す
+        const MetaDesign od = designMetasurface(ob, full);
+        bool sum = !od.sites.isEmpty();
+        for (const MetaSite &q : od.sites)
+            sum = sum && std::fabs(q.target_deg + 360.0 * ob.incident / 900.0 * q.x_nm) < 1e-6;
+        MetaField of = metaDesignField(ob, od);
+        check(sum && of.valid && std::fabs(of.peakPos) < 0.05 && of.peak > 0.99,
+              "meta-design: an oblique beam is straightened");
+        ob.angle_deg = std::asin(ob.incident / 1.5) * 180.0 / pi;
+        check(designMetasurface(ob, full).error == MetaDesignError::BadSpec,
+              "meta-design: the undeflected direction needs no design");
+        ob.angle_deg = -14.0;
+        const double bend = 1.5 * std::sin(-14.0 * pi / 180.0) - ob.incident;
+        const MetaSteeringCell oc = designSteeringCell(ob, full);
+        check(oc.order == -1 && oc.sizes_nm.size() == int(std::lround(900.0 / 400.0 / -bend))
+                  && std::fabs(1.5 * std::sin(oc.angle_deg * pi / 180.0) - ob.incident
+                               + 900.0 / (400.0 * oc.sizes_nm.size())) < 1e-9,
+              "meta-design: the oblique supercell follows the grating equation");
+        // 波長を変えると n sinθ − n_i sinθ_i = 一定 / λ に従う (n_i も変わる場合)
+        QVector<MetaSpectralLibrary> ol = { { fr / 850.0, 1.5, full, 1.05 * ob.incident },
+                                            { fr / 900.0, 1.5, full, ob.incident } };
+        sp = metaDesignSpectrum(ob, designMetasurface(ob, full), ol);
+        const double want850 = std::asin((bend * 850 / 900 + 1.05 * ob.incident) / 1.5) * 180 / pi;
+        check(sp[0].ok && std::fabs(sp[0].position - want850) < 0.1
+                  && std::fabs(sp[1].position + 14.0) < 0.1,
+              "meta-design: oblique steering at another wavelength follows the grating equation");
+        // レンズ: 軸上に集光し、別の波長では傾きの差だけ焦点が横へ動く
+        MetaDesignSpec ol1 = lens2;
+        ol1.incident = ob.incident;
+        const MetaDesign od1 = designMetasurface(ol1, full);
+        of = metaDesignField(ol1, od1);
+        check(od1.error == MetaDesignError::None && of.cut[of.cut.size() / 2].y() > 0.99
+                  && of.peakPos == 0.0,
+              "meta-design: an oblique beam is focused on the axis");
+        ol = { { fr / 850.0, 1.5, full, ob.incident }, { fr / 900.0, 1.5, full, ob.incident } };
+        sp = metaDesignSpectrum(ol1, od1, ol);
+        const double st = ob.incident * (1.0 - 850.0 / 900.0) / 1.5;
+        const double sh = sp[0].position * st / std::sqrt(1.0 - st * st);
+        check(sp[0].ok && std::fabs(sp[0].position / (120.0 * 900 / 850) - 1) < 0.02
+                  && std::fabs(sp[0].shift - sh) < 0.1 && sh > 1.0 && sp[0].peak > 0.95
+                  && sp[0].peak < 1.02 && sp[1].shift == 0.0,
+              "meta-design: the oblique focus moves sideways with wavelength");
+        ol1.kind = MetaPhaseKind::Vortex;
+        ol1.charge = 1;
+        sp = metaDesignSpectrum(ol1, designMetasurface(ol1, full), ol);
+        check(sp[0].ok && std::fabs(sp[0].shift - std::asin(st) * 180 / pi) < 1e-6
+                  && std::fabs(sp[0].position / sp[1].position - 850.0 / 900.0) < 0.02,
+              "meta-design: the oblique vortex ring moves as a whole with wavelength");
+        ol1.incident = 1.2;                      // 隣どうしの位相差 = 192°
+        check(designMetasurface(ol1, full).error == MetaDesignError::Undersampled,
+              "meta-design: too steep an incidence for the period is refused");
+
+        // レンズの厳密検証: 縁より急な角度から選び、面積で平均する
+        MetaDesignSpec lz = s;                   // λ/(np) = 1.5
+        lz.kind = MetaPhaseKind::Lens;
+        lz.aperture_um = 20.0;
+        lz.focal_um = 30.0;                      // 縁の sinθ = 0.316 → N = 4.74
+        const auto lc = metaLensCells(lz, full, 30, 8);
+        check(lc.size() == 3 && lc[0].sizes_nm.size() == 4 && lc[1].sizes_nm.size() == 6
+                  && lc[2].sizes_nm.size() == 8
+                  && std::sin(lc[0].angle_deg * pi / 180.0) > metaLensEdgeSin(lz)
+                  && std::sin(lc[1].angle_deg * pi / 180.0) < metaLensEdgeSin(lz),
+              "meta-design: the lens check brackets the edge angle");
+        check(metaLensCells(lz, full, 30, 6).size() == 2 && metaLensCells(lz, full, 3, 3).isEmpty(),
+              "meta-design: lens cells that are too heavy are left out");
+        lz.incident = 0.1;
+        check(metaLensCells(lz, full, 30, 8).isEmpty(),
+              "meta-design: the lens check needs normal incidence");
+        lz.incident = 0.0;
+        // T = 1 − sinθ の平均: 1 − (2/a²) ∫ r²/√(r²+f²) dr
+        const double la = 10.0, lf = 30.0, lh = std::hypot(la, lf);
+        const double exact = 1.0 - (la * lh - lf * lf * std::log((la + lh) / lf)) / (la * la);
+        check(std::fabs(metaLensEfficiency(lz, 0.7, { { 0.4, 0.7 } }) - 0.7) < 1e-12
+                  && std::fabs(metaLensEfficiency(lz, 1.0, { { 0.4, 0.6 }, { 0.2, 0.8 } })
+                               - exact) < 1e-4,
+              "meta-design: the lens efficiency is the area average");
+
+        OpticalOpts heavy;
+        heavy.rcwaNx = 159;
+        heavy.rcwaNy = 3;
+        check(rcwaMatrixSize(heavy) == 2 * 319 * 7 && rcwaMatrixSize(heavy) > kMetaMaxCellMatrix,
+              "meta-design: a very long supercell counts as too heavy to verify");
+
+        // 出射側の屈折率: 静的な値、無損失の Lorentz 極、損失・負の誘電率
+        OpticalOpts x;
+        x.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 }, RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+        const double f1 = fr / 900.0, w1 = 2 * pi * f1;
+        check(nearlyEq(rcwaLosslessIndex(x, 2, f1), 1.5) && rcwaLosslessIndex(x, 3, f1) == 0.0,
+              "meta-design: the exit index is static without dispersion");
+        x.rcwaPoles = { RcwaPole{ 2, 1, 1.5, w1, 0.0, 2 * w1 } };      // 1.5 + 1/3
+        check(std::fabs(rcwaLosslessIndex(x, 2, f1) - std::sqrt(1.5 + 1.0 / 3.0)) < 1e-9,
+              "meta-design: a lossless pole gives the index at the wavelength");
+        x.rcwaPoles[0].be_rad_s = 0.1 * w1;
+        const double lossy = rcwaLosslessIndex(x, 2, f1);
+        x.rcwaPoles[0] = RcwaPole{ 2, 1, 1.0, 3 * w1, 0.0, 0.0 };      // Drude: ε = −8
+        check(lossy == 0.0 && rcwaLosslessIndex(x, 2, f1) == 0.0,
+              "meta-design: lossy or metallic exit media are refused");
     }
 
     // 偏向の 1 周期: 角度は N 個の構造に収まる値へ丸め、符号で次数が決まる
@@ -11686,6 +11816,43 @@ static void testOrcwaIntegration()
             check(want > 0.5 && want > 5.0 * rest,
                   "orcwa: the light goes to the designed diffraction order");
         }
+
+        // 斜め入射 (20°): 設計した次数へ行き、その TM の電場の向きから求めた
+        // 進む方向も設計した角度になる (入射角の符号の確認)
+        tall.optical().rcwaTheta_deg = 20.0;
+        const MetaPhaseLibrary obl = buildMetaPhaseLibrary(sweep(tall, 80.0, 320.0, 13),
+                                                           f0, true, 20.0, 0);
+        spec.incident = std::sin(20.0 * 3.14159265358979323846 / 180.0);
+        spec.angle_deg = -3.0;
+        const MetaSteeringCell cell = designSteeringCell(spec, obl);
+        Project sc;
+        setup(sc, 6.0, 1.0);
+        sc.optical().rcwaLayerList[1].thickness_nm = 900.0;
+        sc.optical().rcwaTheta_deg = 20.0;
+        sc.optical().rcwaRaster = 32;
+        check(cell.error == MetaDesignError::None
+                  && applyRcwaMetaSupercell(sc.optical(), 2, cell.sizes_nm) == 0
+                  && rcwaMatrixSize(sc.optical()) < kMetaMaxCellMatrix,
+              "orcwa: the oblique steering supercell is applied");
+        const QString dir = runCase(sc, QStringLiteral("steer_oblique"), nullptr);
+        double want = 0.0, rest = 0.0, seen = 1e9;
+        for (const rcwa::OrderPoint &op :
+             rcwa::readOrders(dir + QStringLiteral("/rcwa_orders.csv")).points) {
+            if (!op.te) continue;
+            if (op.m == cell.order && op.n == 0) want = op.t;
+            else rest = std::max(rest, op.t);
+        }
+        for (const rcwa::AmplitudePoint &a :
+             rcwa::readAmplitudes(dir + QStringLiteral("/rcwa_amplitudes.csv")).points)
+            if (!a.te && a.m == cell.order && a.n == 0)      // E ⊥ k
+                seen = std::atan((-a.t[2] / a.t[0]).real()) * 180.0 / 3.14159265358979323846;
+        std::printf("  oblique steering 20 -> %.2f deg (N=%d): order %+d T=%.3f, largest other "
+                    "%.3f, estimate %.3f, direction from E %.2f\n", cell.angle_deg,
+                    int(cell.sizes_nm.size()), cell.order, want, rest, cell.efficiency, seen);
+        check(want > 0.5 && want > 5.0 * rest,
+              "orcwa: oblique light goes to the designed diffraction order");
+        check(std::fabs(seen - cell.angle_deg) < 0.01,
+              "orcwa: the designed order leaves at the designed angle");
     }
 }
 

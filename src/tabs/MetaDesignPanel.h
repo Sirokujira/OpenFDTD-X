@@ -13,6 +13,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSpinBox;
+class QTableWidget;
 
 namespace ofd {
 
@@ -24,8 +25,12 @@ class Project;
 struct MetaLibraryContext {
     bool    valid = false;
     double  period_nm = 0.0;
-    double  exitIndex = 0.0;       // 0 = 出射側の屈折率を決められない
+    double  exitIndex = 0.0;       // 表示中の波長での値。0 = 決められない
+    QVector<MetaSpectralLibrary> spectrum;   // 計算した全波長 (表示中の偏波)
     double  theta_deg = 0.0;
+    bool    inPlane = true;        // 入射面が xz (垂直入射を含む)
+    bool    incidentOk = true;     // 入射側が無損失の誘電体
+    double  incident = 0.0;        // 表示中の波長での n_i sinθ_i
     int     shape = 0;
     double  crossW_nm = 0.0;
     int     layer = 2;
@@ -61,7 +66,9 @@ private:
     void exportCsv();
     void exportGds();
     void verifyOrStop();
+    void startCell();              // m_cells[m_at] を解く
     void onVerified(bool ok);
+    void showLensResult();
     void setStatus(QLabel *l, const QString &text, bool bad);
     static QString errorText(MetaDesignError e);
 
@@ -82,10 +89,17 @@ private:
     QLabel    *m_fieldStatus;
     MiniPlot  *m_fieldPlot, *m_axialPlot;
     void showField(const MetaDesignSpec &s);
+    // 配置を変えずに他の波長で使ったときの性能 (波長が 2 点以上のとき)
+    QLabel       *m_specNote;
+    QTableWidget *m_specTable;
 
     Runner  *m_runner = nullptr;
     Project *m_work = nullptr;     // 検証用の複製
-    MetaSteeringCell m_cell;
+    // 解く 1 周期 (偏向は 1 個、レンズは角度の違う数個) と、終わった分の結果
+    QVector<MetaSteeringCell> m_cells;
+    QVector<double> m_cellT;       // レンズ: 設計した次数への透過 (TE と TM の平均)
+    int      m_at = 0;
+    bool     m_busy = false;       // 検証中 (次の計算を始めるまでの間も含む)
     bool     m_stopped = false;
     bool     m_discard = false;    // 条件が変わったので検証の結果を捨てる
 };
