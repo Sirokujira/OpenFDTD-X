@@ -6,6 +6,7 @@
 #include "../core/Material.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
 
@@ -35,8 +36,31 @@ QVector<double> SweepRunner::plan(const SweepConfig &cfg)
     return v;
 }
 
-void SweepRunner::applyPoint(Project &p, SweepKind kind, double value)
+// 寸法 1 つを単位セルに当てる。0 = 反映できた
+static int applyMetaSize(OpticalOpts &o, double value, int layer)
 {
+    if (o.metaShape == 2) o.metaCrossL_nm = value;
+    else                  o.metaDiameter_nm = value;
+    return applyRcwaMetasurface(o, layer);
+}
+
+bool SweepRunner::metaValuesOk(const Project &p, const QVector<double> &values,
+                               int metaLayer)
+{
+    for (const double v : values) {
+        OpticalOpts o = p.optical();
+        if (applyMetaSize(o, v, metaLayer) != 0) return false;
+    }
+    return !values.isEmpty();
+}
+
+void SweepRunner::applyPoint(Project &p, SweepKind kind, double value,
+                             int metaLayer)
+{
+    if (kind == SweepKind::MetaSize) {
+        applyMetaSize(p.optical(), value, metaLayer);
+        return;
+    }
     if (kind == SweepKind::MeshRefine) {
         // 各区間の分割数を倍率で丸める。1 未満にはしない (0 分割は不正な
         // メッシュになり、カーネルが読めない)。倍率が小さいと分割数が
@@ -97,6 +121,8 @@ QString SweepRunner::pointDirName(int index)
 
 QString SweepRunner::pointLabel(SweepKind kind, double value)
 {
+    if (kind == SweepKind::MetaSize)
+        return QStringLiteral("%1 nm").arg(value, 0, 'g', 6);
     if (kind == SweepKind::MeshRefine)
         return QStringLiteral("×%1").arg(value, 0, 'f', 3);
     return QStringLiteral("%1 = %2°")
@@ -187,6 +213,15 @@ bool SweepRunner::start(const Project &base, const SweepConfig &cfg)
         return false;
     }
 
+    // 途中の点で反映に失敗すると、元の寸法のまま解いた結果が別の寸法として
+    // 並んでしまう。始める前に全点を確かめる。
+    if (cfg.samples.isEmpty() && cfg.kind == SweepKind::MetaSize
+        && !metaValuesOk(base, m_values, cfg.metaLayer)) {
+        emit logLine(QStringLiteral("sweep: the metasurface size or the target "
+                                    "layer is out of range"));
+        return false;
+    }
+
     // 親ディレクトリ。指定が無ければ通常実行と同じ場所の下に sweep/ を掘る。
     QString root = cfg.baseDir;
     if (root.isEmpty()) {
@@ -221,6 +256,7 @@ bool SweepRunner::start(const Project &base, const SweepConfig &cfg)
     OfdxIO::save(QDir(baseDir).filePath(baseName + ".ofdx"), base, nullptr);
 
     m_cfg.baseDir = root;
+    m_basePath = basePath;
     m_results.clear();
     m_results.reserve(m_values.size());
     m_index = -1;
@@ -252,13 +288,9 @@ void SweepRunner::launchNext()
     emit pointStarted(m_index, m_values.size(), label);
 
     // 元を読み直してから 1 値だけ差し替える
-    const QString baseDir = QDir(m_cfg.baseDir).filePath(
-        QStringLiteral("base"));
-    const QStringList ofds =
-        QDir(baseDir).entryList({ QStringLiteral("*.ofd") }, QDir::Files);
     QString err;
-    if (ofds.isEmpty()
-        || !m_work->load(QDir(baseDir).filePath(ofds.first()), &err)) {
+    // start() が書いた名前で読む (base/ に別名の古い .ofd が残っていても拾わない)
+    if (!m_work->load(m_basePath, &err)) {
         emit logLine(QStringLiteral("sweep: cannot reload the base: %1")
                          .arg(err));
         m_allOk = false;
@@ -271,11 +303,16 @@ void SweepRunner::launchNext()
                     m_cfg.samples[qBound(0, int(value),
                                          m_cfg.samples.size() - 1)]);
     else
-        applyPoint(*m_work, m_cfg.kind, value);
+        applyPoint(*m_work, m_cfg.kind, value, m_cfg.metaLayer);
 
     RunConfig rc = m_cfg.run;
     rc.workingDir = QDir(m_cfg.baseDir).filePath(pointDirName(m_index));
     QDir().mkpath(rc.workingDir);
+    // 前回の掃引の結果を今回のものとして読まないよう先に消す (複素振幅を
+    // 書かない古い orcwa に替えたときに残る)
+    if (m_cfg.kind == SweepKind::MetaSize)
+        for (const char *n : { "rcwa_amplitudes.csv", "rcwa_orders.csv" })
+            QFile::remove(QDir(rc.workingDir).filePath(QLatin1String(n)));
     m_runner->start(m_work, rc);
 }
 

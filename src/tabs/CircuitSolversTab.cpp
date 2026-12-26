@@ -1,6 +1,7 @@
 // CircuitSolversTab.cpp
 #include "CircuitSolversTab.h"
 #include "TabHelpers.h"
+#include "../core/LoadPlacement.h"
 #include "../core/Project.h"
 #include "../widgets/MiniPlot.h"
 #include "../widgets/SectionBox.h"
@@ -19,16 +20,26 @@
 #include "../Theme.h"
 
 #include <QCheckBox>
+#include <algorithm>
+#include <array>
+
+#include <QCollator>
 #include <QComboBox>
 #include <QFileDialog>
 #include <QFont>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QDateTime>
 #include <QLabel>
+#include <QLocale>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSaveFile>
+#include <QListWidget>
+#include <QFileInfo>
+#include <QMap>
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -88,14 +99,117 @@ const bool s_i18n = [] {
     // モデル/ポート
     I18n::reg("cir_structure", "解析対象", "Structure");
     I18n::reg("cir_import", "取込", "Import");
-    I18n::reg("cir_import_board", "PCB (ODB++/Gerber)", "PCB (ODB++/Gerber)");
+    I18n::reg("cir_import_board", "基板 (KiCad / Gerber)", "Board (KiCad / Gerber)");
     I18n::reg("cir_import_cad", "3D CAD (STEP)", "3D CAD (STEP)");
     I18n::reg("cir_import_geom", "本体ジオメトリ共有", "Share the main geometry");
-    I18n::reg("cir_file", "ファイル", "File");
     I18n::reg("cir_browse", "📁 参照…", "📁 Browse…");
-    I18n::reg("cir_cond_only", "導体層のみ抽出 (誘電体は層定義から)",
-              "Extract conductor layers only (dielectrics from the stackup)");
-    I18n::reg("cir_via_auto", "ビア/パッドを自動認識", "Auto-detect vias / pads");
+    I18n::reg("cir_import_cad_at",
+              "STEP などの CAD は「ジオメトリ」タブの「CAD / メッシュ取込」から"
+              "読み込めます。PEEC / FEM へ渡せるのは直方体だけです。",
+              "STEP and other CAD files are loaded from the CAD / mesh import on the "
+              "Geometry tab. Only boxes can be passed to PEEC / FEM.");
+    I18n::reg("cir_import_geom_at",
+              "「ジオメトリ」タブの形状がそのまま解析対象になります。ここで行う"
+              "ことはありません。",
+              "The shapes on the Geometry tab are analysed as they are; there is "
+              "nothing to do here.");
+    I18n::reg("cir_board_ph",
+              ".kicad_pcb を 1 つ、または Gerber とドリルをまとめて選ぶ",
+              "One .kicad_pcb, or the Gerber and drill files together");
+    I18n::reg("cir_board_filter",
+              "基板 (*.kicad_pcb *.gbr *.ger *.gtl *.gbl *.g? *.gp? *.gko *.gm1 "
+              "*.gml *.drl *.xln *.exc *.txt);;すべて (*)",
+              "Board (*.kicad_pcb *.gbr *.ger *.gtl *.gbl *.g? *.gp? *.gko *.gm1 "
+              "*.gml *.drl *.xln *.exc *.txt);;All (*)");
+    I18n::reg("cir_board_thick", "基板の厚さ [mm]", "Board thickness [mm]");
+    I18n::reg("cir_board_copper", "銅の厚さ [µm]", "Copper thickness [um]");
+    I18n::reg("cir_board_epsr", "比誘電率", "Permittivity");
+    I18n::reg("cir_board_tand", "tanδ", "tan(delta)");
+    I18n::reg("cir_board_ok",
+              "%1: 導体 %2 層、厚さ %3 mm、導体の図形 %4 個、ビア・スルーホール %5 個。",
+              "%1: %2 copper layers, %3 mm thick, %4 copper shapes, %5 vias / holes.");
+    I18n::reg("cir_board_size", " 外形 %1 × %2 mm。", " Outline %1 x %2 mm.");
+    I18n::reg("cir_board_fail", "%1 を読めませんでした: %2", "Could not read %1: %2");
+    I18n::reg("cir_board_mix",
+              ".kicad_pcb は 1 つだけ選んでください",
+              "Select a single .kicad_pcb");
+    I18n::reg("cir_board_nonet", "(ネット名なし)", "(no net name)");
+    I18n::reg("cir_board_diel", "誘電体 (基板) も作る", "Create the dielectric too");
+    I18n::reg("cir_board_vias", "ビアをつなぐ", "Connect the vias");
+    I18n::reg("cir_board_flat", "導体を厚さ 0 の面にする", "Copper as zero-thickness sheets");
+    I18n::reg("cir_board_flat_tip",
+              "銅の厚さまでメッシュを刻まずに済みます",
+              "Saves the mesh from resolving the copper thickness");
+    I18n::reg("cir_board_step", "斜めの刻み [mm]", "Step for slants [mm]");
+    I18n::reg("cir_board_add", "選んだネットを形状に追加", "Add the checked nets as shapes");
+    I18n::reg("cir_board_added",
+              "形状を追加しました: 導体 %1 個、ビア %2 個、誘電体 %3 個。斜め・曲線の"
+              "図形 %4 個は %5 mm の階段にしています。",
+              "Shapes added: %1 copper, %2 via and %3 dielectric boxes. %4 slanted or "
+              "curved shapes are stairs of %5 mm.");
+    I18n::reg("cir_board_loss",
+              " 基板の損失は %1 GHz で tanδ に合う導電率にしました (ほかの周波数では"
+              "ずれます)。",
+              " Board loss is a conductivity matching tan(delta) at %1 GHz (it is off "
+              "at other frequencies).");
+    I18n::reg("cir_board_none", "形状を作れませんでした: %1", "No shapes were made: %1");
+    I18n::reg("cir_board_nocheck", "ネットを 1 つ以上選んでください",
+              "Check at least one net");
+    I18n::reg("cir_board_note",
+              "導体は PEC、ビアは中まで詰まった角柱として置きます。部品・レジスト・"
+              "シルクは読みません。ODB++ には対応していません。追加した形状は FDTD "
+              "向けです — PEEC / FEM は直方体を 1 個ずつ別の導体として扱うので、"
+              "分割された配線は 1 本につながりません。PEEC で解くときは上の"
+              "「基板から直接 PEEC で抽出」を使ってください (KiCad の基板のみ)。",
+              "Copper becomes PEC and vias become solid square posts. Components, "
+              "solder mask and silkscreen are not read. ODB++ is not supported. The "
+              "shapes are meant for FDTD: PEEC / FEM treat every box as a separate "
+              "conductor, so a divided trace is not joined into one. For PEEC use the "
+              "direct extraction above (KiCad boards only).");
+    I18n::reg("cir_bp_title", "基板から直接 PEEC で抽出", "Extract directly from the board with PEEC");
+    I18n::reg("cir_bp_hint",
+              "パッドの間にポートを置くと、配線・ビア・ベタ面をつながった導体の網に"
+              "して OpenPEEC で解きます。解くのは表の端子が乗っているネットだけで、"
+              "ほかの銅は無いものとします。往復の回路にするには、先の端子どうしを"
+              "短絡 (抵抗 0) でつないでください。分割幅・周波数・Cp・表皮効果は"
+              "「抽出設定」の値を使います。分割が 1,000 を超えると 1 周波数に数秒〜"
+              "数十秒かかります。",
+              "Place a port between two pads: traces, vias and planes become one "
+              "connected conductor network solved by OpenPEEC. Only the nets that carry "
+              "a terminal in the table are solved; other copper is ignored. To close a "
+              "loop, short the far terminals (resistor 0). Cell width, frequencies, Cp "
+              "and skin effect come from the extraction settings. Above 1,000 cells one "
+              "frequency takes seconds to tens of seconds.");
+    I18n::reg("cir_bp_kind", "種類", "Kind");
+    I18n::reg("cir_bp_port", "ポート", "Port");
+    I18n::reg("cir_bp_res", "抵抗・短絡", "Resistor / short");
+    I18n::reg("cir_bp_a", "端子 A", "Terminal A");
+    I18n::reg("cir_bp_b", "端子 B", "Terminal B");
+    I18n::reg("cir_bp_ohm", "Z0 / 抵抗 [Ω]", "Z0 / R [ohm]");
+    I18n::reg("cir_bp_add", "行を追加", "Add a row");
+    I18n::reg("cir_bp_del", "行を削除", "Remove the row");
+    I18n::reg("cir_bp_run", "基板を PEEC で抽出", "Extract the board");
+    I18n::reg("cir_bp_none", "抽出できません: %1", "Cannot extract: %1");
+    I18n::reg("cir_board_gone",
+              "%1\nプロジェクトに記録された基板です。端子の表は残してあるので、ファイルを"
+              "元の場所へ戻して開き直すか、「参照」で選び直してください。",
+              "%1\nThis board is recorded in the project. Its terminals are kept: put the "
+              "file back and reopen the project, or pick the board again.");
+    I18n::reg("cir_bp_missing", "この基板に無い端子が記録されています: %1",
+              "Terminals recorded in the project are not on this board: %1");
+    I18n::reg("cir_peec_spice", "SPICE 等価回路も作る (準静的・直流抵抗のみ)",
+              "Also write a SPICE equivalent circuit (quasi-static, DC resistance)");
+    I18n::reg("cir_ex_plot_r", "抵抗 R [Ω]", "Resistance R [ohm]");
+    I18n::reg("cir_ex_plot_l", "インダクタンス X/ω [nH]", "Inductance X/ω [nH]");
+    I18n::reg("cir_ex_snp", "S パラメータを保存…", "Save S-parameters...");
+    I18n::reg("cir_ex_cir", "SPICE 等価回路を保存…", "Save the SPICE circuit...");
+    I18n::reg("cir_ex_saved", "保存しました: %1", "Saved: %1");
+    I18n::reg("cir_ex_nosave", "保存できませんでした: %1", "Could not save: %1");
+    I18n::reg("cir_ex_busy", "抽出の実行中です", "An extraction is running");
+    I18n::reg("cir_ex_stop", "中止", "Stop");
+    I18n::reg("cir_ex_stopped", "中止しました", "Stopped");
+    I18n::reg("cir_ex_nostart", "カーネルを起動できませんでした: %1",
+              "The kernel could not be started: %1");
     I18n::reg("cir_ports", "ポート定義", "Ports");
     I18n::reg("cir_col_name", "名前", "Name");
     I18n::reg("cir_col_kind", "種類", "Type");
@@ -162,23 +276,24 @@ const bool s_i18n = [] {
               "coordinates (%1 row(s) are incomplete).");
     I18n::reg("cir_net_caveat",
               "▸ ネットリストは位置を持たないので、素子をどのセル辺に置くかは"
-              "利用者が決めます (GUI は座標を推測しません)。.subckt の展開、"
-              "電源・半導体の取込、SPICE との共シミュレーションは未対応です "
+              "利用者が決めます (GUI は座標を推測しません)。FDTD へは .subckt の展開、"
+              "電源・半導体の取込は未対応です。下の SPICE の実行ではそのまま使えます "
               "(読み飛ばした分は上に列挙します)。",
               "▸ A netlist has no geometry, so you decide which cell edge each "
               "element sits on (the GUI does not guess coordinates). Expanding "
-              ".subckt, importing sources/semiconductors and co-simulation with "
-              "SPICE are not supported (whatever was skipped is listed above).");
+              ".subckt and importing sources/semiconductors into FDTD are not "
+              "supported (skipped items are listed above); the SPICE run below uses "
+              "them as they are.");
 
     // 抽出設定
     I18n::reg("cir_extract", "抽出設定", "Extraction");
     // 抽出実行 (OpenPEEC / OpenFEM)
     I18n::reg("cir_ex_idle",
               "「抽出実行」で OpenPEEC / OpenFEM を起動します。導体はジオメトリ"
-              "タブの直方体 (材料が PEC か σ>0)、ポートは下のポート表の端子座標"
+              "タブの直方体 (材料が PEC か 1 S/m 以上)、ポートは下のポート表の端子座標"
               "から作ります。",
               "Run extraction launches OpenPEEC / OpenFEM. Conductors come from "
-              "the boxes on the Geometry tab (PEC or sigma>0 material), ports "
+              "the boxes on the Geometry tab (PEC or a material of 1 S/m or more), ports "
               "from the terminal coordinates in the port table below.");
     I18n::reg("cir_ex_noinput", "入力を作れませんでした: %1",
               "Could not build the input: %1");
@@ -255,35 +370,96 @@ const bool s_i18n = [] {
               "抽出Sパラメータを FDTD ポートの周波数依存負荷として使用 (連携は未実装)",
               "Use the extracted S-parameters as a frequency-dependent load on the "
               "FDTD ports (hand-off not implemented)");
-    I18n::reg("cir_handoff_rom",
-              "PEEC等価回路を FDTD 集中定数素子へ縮約 (ROM) (連携は未実装)",
-              "Reduce the PEEC equivalent circuit to FDTD lumped elements (ROM) "
-              "(hand-off not implemented)");
     I18n::reg("cir_handoff_hint",
-              "▸ 基板近傍=PEEC/FEM、筐体放射=FDTD の分担でマルチスケール解析 "
-              "(連携は未実装)。",
-              "▸ Multi-scale analysis: PEEC/FEM near the board, FDTD for enclosure "
-              "radiation (hand-off not implemented).");
+              "▸ 抽出したインピーダンスを直列の R・L・C に当てはめ、FDTD の負荷 (load) として"
+              "置きます。負荷は 1 つ 1 セルで、置いた場所の導体を置き換えます。導体の線の途中を"
+              "指定してください。素子は + 向きに並ぶ連続したセルに置かれます。ポートどうしの結合は"
+              "渡しません。抽出した導体を FDTD の形状にも残すと、二重に数えます。",
+              "▸ Fits the extracted impedance with a series R, L, C and places them as FDTD "
+              "loads. Each load takes one cell and replaces the conductor there, so point at the "
+              "middle of a wire; the elements go into consecutive cells in the + direction. "
+              "Coupling between ports is not transferred. Do not keep the extracted conductor in "
+              "the FDTD geometry as well, or it is counted twice.");
+    I18n::reg("cir_ld_port", "抽出したポート", "Extracted port");
+    I18n::reg("cir_ld_values", "直列の値 (空 = 無し)", "Series values (empty = none)");
+    I18n::reg("cir_ld_at", "置く場所 [mm]", "Position [mm]");
+    I18n::reg("cir_ld_place", "FDTD の負荷として追加", "Add as FDTD loads");
+    I18n::reg("cir_ld_nofit", "抽出を実行すると、結果から値を入れます。",
+              "Run an extraction to fill in the values.");
+    I18n::reg("cir_ld_fit", "%1 点に当てはめました。|Z| に対する誤差は最大 %2 %",
+              "Fitted to %1 points; largest error relative to |Z|: %2 %");
+    I18n::reg("cir_ld_poor",
+              "⚠ 直列の R・L・C では表しきれません。共振を含まない範囲や、FDTD で使う帯域に"
+              "絞って抽出し直してください。",
+              "⚠ A series R, L, C does not describe this well. Extract again over the band used "
+              "in FDTD, away from resonances.");
+    I18n::reg("cir_ld_model", "結果ページの集中定数モデルの値です。",
+              "Values of the lumped model on the results page.");
+    I18n::reg("cir_ld_parallel",
+              "並列モデルは渡せません (同じセルに重ねた負荷は合成されないため)。",
+              "A parallel model cannot be passed on (loads in one cell do not combine).");
+    I18n::reg("cir_ld_badnum", "数値を読めません: %1", "Not a number: %1");
+    I18n::reg("cir_ld_done", "負荷を %1 個追加しました: %2", "Added %1 load(s): %2");
 
     // SPICE
-    I18n::reg("cir_spice", "SPICE 共シミュレーション", "SPICE co-simulation");
+    I18n::reg("cir_spice", "SPICE で回路を解く", "Solve the circuit with SPICE");
     I18n::reg("cir_netlist", "ネットリスト", "Netlist");
     I18n::reg("cir_engine", "エンジン", "Engine");
-    I18n::reg("cir_engine_ng", "ngspice (内蔵)", "ngspice (built-in)");
+    I18n::reg("cir_engine_ng", "ngspice (別途インストール)", "ngspice (installed separately)");
     I18n::reg("cir_engine_xyce", "Xyce (並列)", "Xyce (parallel)");
-    I18n::reg("cir_engine_ext", "外部 (LTspice等へ書出)",
-              "External (export to LTspice etc.)");
-    I18n::reg("cir_spice_insert", "抽出寄生 (.snp / 等価回路) を自動挿入",
-              "Auto-insert the extracted parasitics (.snp / equivalent circuit)");
-    I18n::reg("cir_spice_sw", "スイッチング素子モデル (MOSFET)",
-              "Switching device model (MOSFET)");
+    I18n::reg("cir_spice_insert", "抽出した等価回路を挿す", "Insert the extracted circuit");
     I18n::reg("cir_analysis", "解析", "Analysis");
-    I18n::reg("cir_ana_tran", "過渡 (スイッチングノイズ)", "Transient (switching noise)");
-    I18n::reg("cir_ana_ac", "AC (インピーダンス)", "AC (impedance)");
-    I18n::reg("cir_ana_emi", "EMI予測 (放射へFDTD連携)",
-              "EMI prediction (radiation via FDTD)");
-    I18n::reg("cir_run_spice", "▶ 共シミュレーション実行", "▶ Run co-simulation");
+    I18n::reg("cir_ana_tran", "過渡", "Transient");
+    I18n::reg("cir_ana_ac", "AC (周波数特性)", "AC (frequency response)");
+    I18n::reg("cir_run_spice", "▶ SPICE を実行", "▶ Run SPICE");
 
+    I18n::reg("cir_sp_hint",
+              "▸ 上のネットリストに、抽出した等価回路 (peec.cir) を挿して ngspice で解きます。"
+              "寄生を入れたい配線は、回路図の側で 2 つの節点に分けておき、下の表でポートの両端を"
+              "つないでください。電源・半導体・.subckt も使えます。解析の指定 (.tran / .ac) は"
+              "画面の値に置き換えます。電流や放射を FDTD へ戻す連成はしません。",
+              "▸ Inserts the extracted circuit (peec.cir) into the netlist above and solves it "
+              "with ngspice. Split the trace into two nodes in your schematic, then connect the "
+              "port to them below. Sources, semiconductors and .subckt all work. The .tran / .ac "
+              "cards are replaced by the values here. Nothing is fed back into FDTD.");
+    I18n::reg("cir_sp_xyce_why", "Xyce の起動は未対応です。", "Running Xyce is not supported.");
+    I18n::reg("cir_sp_compare", "寄生の無い場合 (短絡) も解いて比べる",
+              "Also solve without the parasitics (short) and compare");
+    I18n::reg("cir_sp_step", "刻み [s]", "Step [s]");
+    I18n::reg("cir_sp_stop", "終了 [s]", "Stop [s]");
+    I18n::reg("cir_sp_pts", "点/桁", "Points/decade");
+    I18n::reg("cir_sp_probe", "電圧を見る節点", "Nodes to plot");
+    I18n::reg("cir_sp_nopeec",
+              "等価回路がまだありません。抽出設定で「SPICE 等価回路も作る」をオンにして PEEC の"
+              "抽出を実行してください。",
+              "No extracted circuit yet. Turn on \"Also write a SPICE equivalent circuit\" and run "
+              "a PEEC extraction.");
+    I18n::reg("cir_sp_peec", "等価回路: %1 に抽出、ポート %2 個",
+              "Extracted circuit: from %1, %2 port(s)");
+    I18n::reg("cir_sp_port", "ポート", "Port");
+    I18n::reg("cir_sp_plus", "＋側をつなぐ節点", "Node at the + side");
+    I18n::reg("cir_sp_minus", "−側をつなぐ節点", "Node at the - side");
+    I18n::reg("cir_sp_write", "入力ファイルを書き出す…", "Export the input file...");
+    I18n::reg("cir_sp_nonet", "上の「ネットリスト」でファイルを選んでください。",
+              "Pick a file under Netlist above.");
+    I18n::reg("cir_sp_nobin",
+              "ngspice が見つかりません。インストールして PATH を通すか、環境変数 NGSPICE_HOME に"
+              "フォルダを設定してください。",
+              "ngspice was not found. Install it and put it on PATH, or set NGSPICE_HOME to its "
+              "folder.");
+    I18n::reg("cir_sp_running", "ngspice で計算中…", "Running ngspice...");
+    I18n::reg("cir_sp_done", "完了しました (%1)", "Finished (%1)");
+    I18n::reg("cir_sp_failed", "ngspice が結果を出しませんでした:\n%1",
+              "ngspice produced no result:\n%1");
+    I18n::reg("cir_sp_stopped", "中止しました", "Stopped");
+    I18n::reg("cir_sp_with", "寄生あり", "with parasitics");
+    I18n::reg("cir_sp_without", "寄生なし", "without");
+    I18n::reg("cir_sp_c_node", "節点", "Node");
+    I18n::reg("cir_sp_c_case", "条件", "Case");
+    I18n::reg("cir_sp_c_max", "最大 [V]", "Max [V]");
+    I18n::reg("cir_sp_c_min", "最小 [V]", "Min [V]");
+    I18n::reg("cir_sp_c_ac", "AC の最大 [dBV]", "AC max [dBV]");
+    I18n::reg("cir_sp_c_acf", "その周波数 [Hz]", "at [Hz]");
     // 結果
     I18n::reg("cir_results", "結果 / 集中定数モデルの |Z|",
               "Results / |Z| of the lumped model");
@@ -377,8 +553,6 @@ const bool s_i18n = [] {
               ".ofe). Run extraction itself also works - conductors come from "
               "the boxes on the Geometry tab and ports from the port table "
               "below");
-    I18n::reg("cir_uw_spice", "SPICE 共シミュレーションの設定",
-              "the SPICE co-simulation settings");
     return true;
 }();
 
@@ -493,32 +667,155 @@ QWidget *CircuitSolversTab::buildModelPage()
     auto *v = new QVBoxLayout(page);
     v->setSpacing(8);
 
-    // 解析対象 / Structure
+    // 解析対象 / Structure — 基板ファイル (KiCad / Gerber + ドリル) → 形状
     auto *sStr = new SectionBox(I18n::tr("cir_structure"), page);
     auto *imp = new QComboBox(sStr);
     imp->addItem(I18n::tr("cir_import_board"));
     imp->addItem(I18n::tr("cir_import_cad"));
     imp->addItem(I18n::tr("cir_import_geom"));
     sStr->form()->addRow(I18n::tr("cir_import"), imp);
+    auto *elsewhere = hintLabel(QString(), sStr);
+    elsewhere->setVisible(false);
+    sStr->vbox()->addWidget(elsewhere);
 
+    auto *board = new QWidget(sStr);
+    auto *bv = new QVBoxLayout(board);
+    bv->setContentsMargins(0, 0, 0, 0);
     auto *fileRow = new QHBoxLayout();
-    auto *fileEdit = numEdit("power_board_v3.odb", 0, sStr);
-    fileRow->addWidget(fileEdit, 1);
-    // 「📁 参照…」のみ実配線 (選択パスを欄へ反映する。取込処理自体は未実装)
-    auto *browseBtn = new QPushButton(I18n::tr("cir_browse"), sStr);
-    connect(browseBtn, &QPushButton::clicked, this, [this, fileEdit] {
-        const QString path = QFileDialog::getOpenFileName(
-            this, I18n::tr("cir_file"), fileEdit->text());
-        if (!path.isEmpty()) fileEdit->setText(path);
+    m_boardFile = new QLineEdit(board);
+    m_boardFile->setReadOnly(true);
+    m_boardFile->setPlaceholderText(I18n::tr("cir_board_ph"));
+    fileRow->addWidget(m_boardFile, 1);
+    auto *browseBtn = new QPushButton(I18n::tr("cir_browse"), board);
+    connect(browseBtn, &QPushButton::clicked, this, [this] {
+        const QStringList paths = QFileDialog::getOpenFileNames(
+            this, I18n::tr("cir_import_board"), QString(),
+            I18n::tr("cir_board_filter"));
+        if (!paths.isEmpty()) loadBoard(paths);
     });
     fileRow->addWidget(browseBtn);
-    sStr->form()->addRow(I18n::tr("cir_file"), fileRow);
+    bv->addLayout(fileRow);
+
+    // Gerber は厚さと誘電率を持たないので、ここで与える
+    auto value = [board](const char *text) {
+        auto *e = new QLineEdit(QString::fromLatin1(text), board);
+        e->setMaximumWidth(64);
+        return e;
+    };
+    m_boardStack = new QWidget(board);
+    auto *stackRow = new QHBoxLayout(m_boardStack);
+    stackRow->setContentsMargins(0, 0, 0, 0);
+    m_boardThick = value("1.6");
+    m_boardCopper = value("35");
+    m_boardEpsr = value("4.5");
+    m_boardTand = value("0.02");
+    const QPair<const char *, QLineEdit *> stack[] = {
+        { "cir_board_thick", m_boardThick }, { "cir_board_copper", m_boardCopper },
+        { "cir_board_epsr", m_boardEpsr },   { "cir_board_tand", m_boardTand } };
+    for (const auto &f : stack) {
+        stackRow->addWidget(new QLabel(I18n::tr(f.first), m_boardStack));
+        stackRow->addWidget(f.second);
+        connect(f.second, &QLineEdit::editingFinished, this, [this] {
+            if (m_boardPaths.isEmpty() || !readBoard(m_boardPaths)) return;
+            CircuitBoard &b = m_p->circuitBoard();
+            b.thick_mm = m_boardThick->text().toDouble();
+            b.copper_um = m_boardCopper->text().toDouble();
+            b.epsr = m_boardEpsr->text().toDouble();
+            b.tand = m_boardTand->text().toDouble();
+            m_p->touch();
+        });
+    }
+    stackRow->addStretch(1);
+    m_boardStack->setVisible(false);
+    bv->addWidget(m_boardStack);
+
+    m_boardStatus = hintLabel(QString(), board);
+    m_boardStatus->setVisible(false);
+    bv->addWidget(m_boardStatus);
+    m_boardNets = new QListWidget(board);
+    m_boardNets->setMaximumHeight(130);
+    m_boardNets->setVisible(false);
+    bv->addWidget(m_boardNets);
 
     auto *optRow = new QHBoxLayout();
-    optRow->addWidget(check(I18n::tr("cir_cond_only"), true, sStr));
-    optRow->addWidget(check(I18n::tr("cir_via_auto"), true, sStr));
+    m_boardDiel = check(I18n::tr("cir_board_diel"), true, board);
+    m_boardVias = check(I18n::tr("cir_board_vias"), true, board);
+    m_boardFlat = check(I18n::tr("cir_board_flat"), false, board);
+    m_boardFlat->setToolTip(I18n::tr("cir_board_flat_tip"));
+    m_boardStep = value("0.1");
+    optRow->addWidget(m_boardDiel);
+    optRow->addWidget(m_boardVias);
+    optRow->addWidget(m_boardFlat);
+    optRow->addWidget(new QLabel(I18n::tr("cir_board_step"), board));
+    optRow->addWidget(m_boardStep);
     optRow->addStretch(1);
-    sStr->form()->addRow(optRow);
+    bv->addLayout(optRow);
+
+    auto *addRow = new QHBoxLayout();
+    m_boardAdd = new QPushButton(I18n::tr("cir_board_add"), board);
+    m_boardAdd->setEnabled(false);
+    connect(m_boardAdd, &QPushButton::clicked, this,
+            &CircuitSolversTab::addBoardGeometry);
+    addRow->addWidget(m_boardAdd);
+    addRow->addStretch(1);
+    bv->addLayout(addRow);
+    m_boardResult = hintLabel(QString(), board);
+    m_boardResult->setVisible(false);
+    bv->addWidget(m_boardResult);
+
+    // 端子 (パッド) を選んで PEEC で直接解く
+    m_boardPeec = new QWidget(board);
+    auto *pv = new QVBoxLayout(m_boardPeec);
+    pv->setContentsMargins(0, 6, 0, 0);
+    auto *pTitle = new QLabel(I18n::tr("cir_bp_title"), m_boardPeec);
+    QFont bold = pTitle->font();
+    bold.setBold(true);
+    pTitle->setFont(bold);
+    pv->addWidget(pTitle);
+    pv->addWidget(hintLabel(I18n::tr("cir_bp_hint"), m_boardPeec));
+    m_boardPairs = new QTableWidget(0, 4, m_boardPeec);
+    m_boardPairs->setHorizontalHeaderLabels(
+        { I18n::tr("cir_bp_kind"), I18n::tr("cir_bp_a"), I18n::tr("cir_bp_b"),
+          I18n::tr("cir_bp_ohm") });
+    m_boardPairs->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_boardPairs->verticalHeader()->setVisible(false);
+    m_boardPairs->setMinimumHeight(130);
+    pv->addWidget(m_boardPairs);
+    auto *pRow = new QHBoxLayout();
+    auto *pAdd = new QPushButton(I18n::tr("cir_bp_add"), m_boardPeec);
+    connect(pAdd, &QPushButton::clicked, this, [this] {
+        addBoardTerminal();
+        storeTerminals();
+    });
+    connect(m_boardPairs, &QTableWidget::itemChanged, this,
+            &CircuitSolversTab::storeTerminals);
+    auto *pDel = new QPushButton(I18n::tr("cir_bp_del"), m_boardPeec);
+    connect(pDel, &QPushButton::clicked, this, [this] {
+        const int r = m_boardPairs->currentRow();
+        m_boardPairs->removeRow(r >= 0 ? r : m_boardPairs->rowCount() - 1);
+        storeTerminals();
+    });
+    auto *pRun = new QPushButton(I18n::tr("cir_bp_run"), m_boardPeec);
+    connect(pRun, &QPushButton::clicked, this, &CircuitSolversTab::runBoardExtraction);
+    pRow->addWidget(pAdd);
+    pRow->addWidget(pDel);
+    pRow->addWidget(pRun);
+    pRow->addStretch(1);
+    pv->addLayout(pRow);
+    m_boardPeecStatus = hintLabel(QString(), m_boardPeec);
+    m_boardPeecStatus->setVisible(false);
+    pv->addWidget(m_boardPeecStatus);
+    m_boardPeec->setVisible(false);
+    bv->addWidget(m_boardPeec);
+    bv->addWidget(hintLabel(I18n::tr("cir_board_note"), board));
+    sStr->vbox()->addWidget(board);
+    connect(imp, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [board, elsewhere](int k) {
+        board->setVisible(k == 0);
+        elsewhere->setVisible(k != 0);
+        elsewhere->setText(I18n::tr(k == 1 ? "cir_import_cad_at"
+                                           : "cir_import_geom_at"));
+    });
     v->addWidget(sStr);
 
     // ポート定義 / Ports — Project::circuitPorts() のビュー。
@@ -599,6 +896,7 @@ void CircuitSolversTab::applyExtract()
     c.peecCapacitance = m_peecCp->isChecked();
     c.peecSkinEffect  = m_peecR->isChecked();
     c.peecRetardation = m_peecRpeec->isChecked();
+    c.peecSpice = m_peecSpice->isChecked();
 
     // ── ソルバ選択 → 解析種別 ────────────────────────────────────────────
     // ここが無いと、渦電流 FEM を選んでも .ofe には analysis = C L が書かれ、
@@ -636,6 +934,8 @@ void CircuitSolversTab::refreshExtract()
     m_peecR->setChecked(c.peecSkinEffect);
     m_peecRpeec->setChecked(c.peecRetardation);
     m_peecQuasi->setChecked(!c.peecRetardation);
+    m_peecSpice->setChecked(c.peecSpice);
+    m_solver->setCurrentIndex(qBound(0, c.solver, 2));   // 保存した選択を戻す
     if (m_femqRlgc)
         m_femqRlgc->setChecked(c.femAnalysis.toUpper().contains(QLatin1Char('R')));
     if (m_femwFmin) m_femwFmin->setText(QString::number(c.fmin_Hz * 1e-9, 'g', 6));
@@ -782,6 +1082,9 @@ QWidget *CircuitSolversTab::buildPeecPage()
     row2->addStretch(1);
     form->addRow(row2);
 
+    m_peecSpice = check(I18n::tr("cir_peec_spice"), false, page);
+    form->addRow(m_peecSpice);
+
     m_peecFmin = numEdit("0.01", 70, page);
     m_peecFmax = numEdit("100", 70, page);
     m_peecFdiv = numEdit("40", 50, page);
@@ -810,7 +1113,7 @@ QWidget *CircuitSolversTab::buildPeecPage()
         m_updating = false;
         applyExtract();
     });
-    for (QCheckBox *c : { m_peecCp, m_peecR })
+    for (QCheckBox *c : { m_peecCp, m_peecR, m_peecSpice })
         connect(c, &QCheckBox::toggled, this,
                 &CircuitSolversTab::applyExtract);
     for (QLineEdit *e : { m_peecMesh, m_peecFmin, m_peecFmax, m_peecFdiv })
@@ -903,6 +1206,13 @@ QWidget *CircuitSolversTab::buildExtractPage()
     connect(m_runExtract, &QPushButton::clicked,
             this, &CircuitSolversTab::runExtraction);
     runRow->addWidget(m_runExtract);
+    m_stopExtract = new QPushButton(I18n::tr("cir_ex_stop"), sExt);
+    m_stopExtract->setVisible(false);
+    connect(m_stopExtract, &QPushButton::clicked, this, [this] {
+        m_stopped = true;
+        if (m_proc) m_proc->kill();
+    });
+    runRow->addWidget(m_stopExtract);
     m_estimate = new QLabel(sExt);
     runRow->addWidget(m_estimate);
     runRow->addStretch(1);
@@ -920,6 +1230,37 @@ QWidget *CircuitSolversTab::buildExtractPage()
     m_zinTable->setMinimumHeight(150);
     m_zinTable->setVisible(false);
     sExt->vbox()->addWidget(m_zinTable);
+    m_zinExtra = new QWidget(sExt);
+    auto *xv = new QVBoxLayout(m_zinExtra);
+    xv->setContentsMargins(0, 0, 0, 0);
+    auto *plots = new QHBoxLayout();
+    m_rPlot = new MiniPlot(m_zinExtra);
+    m_rPlot->setLabels("f [MHz]", I18n::tr("cir_ex_plot_r"));
+    m_lPlot = new MiniPlot(m_zinExtra);
+    m_lPlot->setLabels("f [MHz]", I18n::tr("cir_ex_plot_l"));
+    for (MiniPlot *p : { m_rPlot, m_lPlot }) {
+        p->setXTickPow10(true);
+        p->setMinimumSize(280, 170);
+        plots->addWidget(p);
+    }
+    xv->addLayout(plots);
+    auto *saveRow = new QHBoxLayout();
+    m_saveSnp = new QPushButton(I18n::tr("cir_ex_snp"), m_zinExtra);
+    connect(m_saveSnp, &QPushButton::clicked, this, [this] {
+        const QString ext = QFileInfo(m_snpFile).suffix();
+        saveResultFile(m_snpFile, QStringLiteral("Touchstone (*.%1)").arg(ext));
+    });
+    m_saveCir = new QPushButton(I18n::tr("cir_ex_cir"), m_zinExtra);
+    connect(m_saveCir, &QPushButton::clicked, this, [this] {
+        saveResultFile(m_runDir + QStringLiteral("/peec.cir"),
+                       QStringLiteral("SPICE (*.cir)"));
+    });
+    saveRow->addWidget(m_saveSnp);
+    saveRow->addWidget(m_saveCir);
+    saveRow->addStretch(1);
+    xv->addLayout(saveRow);
+    m_zinExtra->setVisible(false);
+    sExt->vbox()->addWidget(m_zinExtra);
     m_extractLog = new QPlainTextEdit(sExt);
     m_extractLog->setReadOnly(true);
     m_extractLog->setMaximumHeight(120);
@@ -929,13 +1270,456 @@ QWidget *CircuitSolversTab::buildExtractPage()
 
     // FDTD連成 / Hand-off to FDTD
     auto *sHand = new SectionBox(I18n::tr("cir_handoff"), page);
-    sHand->vbox()->addWidget(check(I18n::tr("cir_handoff_sp"), true, sHand));
-    sHand->vbox()->addWidget(check(I18n::tr("cir_handoff_rom"), false, sHand));
+    auto *hf = new QFormLayout();
+    m_loadPort = new QComboBox(sHand);
+    m_loadPort->setEnabled(false);
+    connect(m_loadPort, &QComboBox::activated, this, &CircuitSolversTab::fitExtracted);
+    hf->addRow(I18n::tr("cir_ld_port"), m_loadPort);
+    auto *vals = new QHBoxLayout();
+    const char *units[3] = { "R [Ω]", "L [nH]", "C [pF]" };
+    for (int i = 0; i < 3; ++i) {
+        vals->addWidget(new QLabel(units[i], sHand));
+        vals->addWidget(m_loadRlc[i] = numEdit("", 80, sHand));
+    }
+    vals->addStretch(1);
+    hf->addRow(I18n::tr("cir_ld_values"), vals);
+    auto *pos = new QHBoxLayout();
+    m_loadDir = new QComboBox(sHand);
+    m_loadDir->addItems({ "X", "Y", "Z" });
+    m_loadDir->setCurrentIndex(2);
+    pos->addWidget(m_loadDir);
+    for (int i = 0; i < 3; ++i) {
+        pos->addWidget(new QLabel(QString(QChar('x' + i)), sHand));
+        pos->addWidget(m_loadPos[i] = numEdit("0", 80, sHand));
+    }
+    auto *place = new QPushButton(I18n::tr("cir_ld_place"), sHand);
+    connect(place, &QPushButton::clicked, this, &CircuitSolversTab::placeFdtdLoads);
+    pos->addWidget(place);
+    pos->addStretch(1);
+    hf->addRow(I18n::tr("cir_ld_at"), pos);
+    sHand->vbox()->addLayout(hf);
+    m_loadFit = hintLabel(I18n::tr("cir_ld_nofit"), sHand);
+    sHand->vbox()->addWidget(m_loadFit);
+    m_loadStatus = new QLabel(sHand);
+    m_loadStatus->setWordWrap(true);
+    m_loadStatus->setVisible(false);
+    sHand->vbox()->addWidget(m_loadStatus);
     sHand->vbox()->addWidget(hintLabel(I18n::tr("cir_handoff_hint"), sHand));
+    sHand->vbox()->addWidget(check(I18n::tr("cir_handoff_sp"), false, sHand));
     v->addWidget(sHand);
 
     v->addStretch(1);
     return page;
+}
+
+// ── SPICE の実行 ───────────────────────────────────────────────────────────
+QWidget *CircuitSolversTab::buildSpiceRun()
+{
+    auto *s = new SectionBox(I18n::tr("cir_spice"), this);
+    s->vbox()->addWidget(hintLabel(I18n::tr("cir_sp_hint"), s));
+
+    auto *engine = new QComboBox(s);
+    engine->addItem(I18n::tr("cir_engine_ng"));
+    engine->addItem(I18n::tr("cir_engine_xyce"));
+    tabhelp::disableComboItems(engine, { 1 }, I18n::tr("cir_sp_xyce_why"));
+    s->form()->addRow(I18n::tr("cir_engine"), engine);
+
+    m_spInsert = check(I18n::tr("cir_spice_insert"), true, s);
+    m_spCompare = check(I18n::tr("cir_sp_compare"), true, s);
+    auto *optRow = new QHBoxLayout();
+    optRow->addWidget(m_spInsert);
+    optRow->addWidget(m_spCompare);
+    optRow->addStretch(1);
+    s->form()->addRow(optRow);
+    m_spPeec = hintLabel(QString(), s);
+    s->form()->addRow(m_spPeec);
+    m_spPorts = new QTableWidget(0, 3, s);
+    m_spPorts->setHorizontalHeaderLabels({ I18n::tr("cir_sp_port"), I18n::tr("cir_sp_plus"),
+                                           I18n::tr("cir_sp_minus") });
+    m_spPorts->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_spPorts->verticalHeader()->setVisible(false);
+    m_spPorts->setMaximumHeight(130);
+    s->form()->addRow(m_spPorts);
+
+    auto edit = [&](QHBoxLayout *row, int i, const char *label, int width) {
+        if (label) row->addWidget(new QLabel(I18n::tr(label), s));
+        m_spEdit[i] = new QLineEdit(s);
+        m_spEdit[i]->setMinimumWidth(width);
+        row->addWidget(m_spEdit[i], i == 5 ? 1 : 0);
+        connect(m_spEdit[i], &QLineEdit::editingFinished, this, &CircuitSolversTab::applySpice);
+    };
+    m_spTran = check(I18n::tr("cir_ana_tran"), true, s);
+    auto *t = new QHBoxLayout();
+    t->addWidget(m_spTran);
+    edit(t, 0, "cir_sp_step", 60);
+    edit(t, 1, "cir_sp_stop", 60);
+    t->addStretch(1);
+    s->form()->addRow(I18n::tr("cir_analysis"), t);
+    m_spAc = check(I18n::tr("cir_ana_ac"), true, s);
+    auto *a = new QHBoxLayout();
+    a->addWidget(m_spAc);
+    edit(a, 2, "cir_sp_pts", 40);
+    edit(a, 3, nullptr, 60);
+    a->addWidget(new QLabel(QStringLiteral("〜"), s));
+    edit(a, 4, nullptr, 60);
+    a->addWidget(new QLabel(QStringLiteral("Hz"), s));
+    a->addStretch(1);
+    s->form()->addRow(QString(), a);
+    auto *p = new QHBoxLayout();
+    edit(p, 5, nullptr, 200);
+    s->form()->addRow(I18n::tr("cir_sp_probe"), p);
+    for (QCheckBox *c : { m_spInsert, m_spCompare, m_spTran, m_spAc })
+        connect(c, &QCheckBox::toggled, this, &CircuitSolversTab::applySpice);
+
+    auto *runRow = new QHBoxLayout();
+    m_spRun = new QPushButton(I18n::tr("cir_run_spice"), s);
+    connect(m_spRun, &QPushButton::clicked, this, &CircuitSolversTab::runSpice);
+    m_spStop = new QPushButton(I18n::tr("cir_ex_stop"), s);
+    m_spStop->setVisible(false);
+    connect(m_spStop, &QPushButton::clicked, this, [this] {
+        m_spQueue.clear();
+        m_spDone.clear();
+        if (m_spProc) m_spProc->kill();
+    });
+    auto *write = new QPushButton(I18n::tr("cir_sp_write"), s);
+    connect(write, &QPushButton::clicked, this, [this] {
+        const SpiceDeck d = spiceDeck(m_spInsert->isChecked() ? PeecInsert::Extracted
+                                                              : PeecInsert::None,
+                                      QStringLiteral("spice"));
+        m_spStatus->setVisible(true);
+        if (d.text.isEmpty()) { m_spStatus->setText(QStringLiteral("⚠ ") + d.reason); return; }
+        const QString to = QFileDialog::getSaveFileName(
+            this, QString(), QFileInfo(m_p->circuitSpice().netlist).absolutePath()
+                                 + QStringLiteral("/with_parasitics.cir"),
+            QStringLiteral("SPICE (*.cir)"));
+        if (to.isEmpty()) return;
+        QSaveFile f(to);
+        const bool ok = f.open(QIODevice::WriteOnly) && f.write(d.text.toUtf8()) >= 0 && f.commit();
+        m_spStatus->setText(ok ? I18n::tr("cir_ex_saved").arg(QDir::toNativeSeparators(to))
+                               : I18n::tr("cir_ex_nosave").arg(f.errorString()));
+    });
+    runRow->addWidget(m_spRun);
+    runRow->addWidget(m_spStop);
+    runRow->addWidget(write);
+    runRow->addStretch(1);
+    s->vbox()->addLayout(runRow);
+    m_spStatus = new QLabel(s);
+    m_spStatus->setWordWrap(true);
+    m_spStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_spStatus->setVisible(false);
+    s->vbox()->addWidget(m_spStatus);
+
+    m_spTable = new QTableWidget(0, 6, s);
+    m_spTable->setHorizontalHeaderLabels({ I18n::tr("cir_sp_c_node"), I18n::tr("cir_sp_c_case"),
+        I18n::tr("cir_sp_c_max"), I18n::tr("cir_sp_c_min"), I18n::tr("cir_sp_c_ac"),
+        I18n::tr("cir_sp_c_acf") });
+    m_spTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_spTable->verticalHeader()->setVisible(false);
+    m_spTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_spTable->setMinimumHeight(140);
+    m_spTable->setVisible(false);
+    s->vbox()->addWidget(m_spTable);
+    m_spTranPlot = new MiniPlot(s);
+    m_spAcPlot = new MiniPlot(s);
+    m_spAcPlot->setLabels("f [Hz]", "20log10|V| [dBV]");
+    m_spAcPlot->setXTickPow10(true);
+    for (MiniPlot *q : { m_spTranPlot, m_spAcPlot }) {
+        q->setMinimumSize(340, 200);
+        q->setVisible(false);
+        s->vbox()->addWidget(q);
+    }
+    return s;
+}
+
+QString CircuitSolversTab::circuitRunDir() const
+{
+    // プロジェクトの隣 (無題ならテンポラリ)
+    return m_p->filePath().isEmpty()
+        ? QStandardPaths::writableLocation(QStandardPaths::TempLocation)
+              + QStringLiteral("/openfdtd-x/circuit")
+        : QFileInfo(m_p->filePath()).path() + QStringLiteral("/circuit_run");
+}
+
+void CircuitSolversTab::refreshSpice()
+{
+    const CircuitSpice c = m_p->circuitSpice();
+    const bool prev = m_updating;
+    m_updating = true;
+    const QString shown = m_netFile->text().trimmed();    // 入力の途中を書き換えない
+    if ((shown.isEmpty() ? QString()
+         : QFileInfo(QDir::fromNativeSeparators(shown)).absoluteFilePath()) != c.netlist)
+        m_netFile->setText(QDir::toNativeSeparators(c.netlist));
+    m_spInsert->setChecked(c.insert);
+    m_spCompare->setChecked(c.compare);
+    m_spCompare->setEnabled(c.insert);
+    m_spTran->setChecked(c.tran);
+    m_spAc->setChecked(c.ac);
+    const QString v[6] = { c.tstep, c.tstop, c.acPoints, c.f0, c.f1, c.probes };
+    for (int i = 0; i < 6; ++i) m_spEdit[i]->setText(v[i]);
+
+    // 等価回路は前に抽出したものも使える。いつのものかを見せる
+    const QFileInfo fi(circuitRunDir() + QStringLiteral("/peec.cir"));
+    QFile f(fi.filePath());
+    const PeecCircuit pc = f.open(QIODevice::ReadOnly)
+        ? SpiceDeckIO::parsePeec(QString::fromUtf8(f.readAll())) : PeecCircuit();
+    m_spPeec->setText(pc.valid()
+        ? I18n::tr("cir_sp_peec").arg(QLocale().toString(fi.lastModified(), QLocale::ShortFormat))
+              .arg(pc.ports.size())
+        : I18n::tr("cir_sp_nopeec"));
+    m_spPeec->setVisible(c.insert);
+    m_spPorts->setVisible(c.insert && pc.valid());
+    QStringList nodes;
+    QFile net(c.netlist);
+    if (!c.netlist.isEmpty() && net.open(QIODevice::ReadOnly))
+        nodes = SpiceDeckIO::inspect(QString::fromUtf8(net.readAll())).nodes;
+    nodes.prepend(QStringLiteral("0"));
+    nodes.prepend(QString());
+    m_spPorts->setRowCount(0);
+    for (int i = 0; i < pc.ports.size(); ++i) {
+        m_spPorts->insertRow(i);
+        auto *no = new QTableWidgetItem(QString::number(i + 1));
+        no->setFlags(Qt::ItemIsEnabled);
+        m_spPorts->setItem(i, 0, no);
+        for (int k = 0; k < 2; ++k) {
+            auto *box = new QComboBox(m_spPorts);
+            box->addItems(nodes);
+            const QString want = k ? c.connections.value(i).second : c.connections.value(i).first;
+            if (box->findText(want) < 0) box->addItem(want);   // 消えた節点も黙って替えない
+            box->setCurrentText(want);
+            connect(box, &QComboBox::activated, this, &CircuitSolversTab::applySpice);
+            m_spPorts->setCellWidget(i, 1 + k, box);
+        }
+    }
+    m_updating = prev;
+}
+
+void CircuitSolversTab::applySpice()
+{
+    if (m_updating) return;
+    CircuitSpice &c = m_p->circuitSpice();
+    c.insert = m_spInsert->isChecked();
+    c.compare = m_spCompare->isChecked();
+    c.tran = m_spTran->isChecked();
+    c.ac = m_spAc->isChecked();
+    QString *v[6] = { &c.tstep, &c.tstop, &c.acPoints, &c.f0, &c.f1, &c.probes };
+    for (int i = 0; i < 6; ++i) *v[i] = m_spEdit[i]->text().trimmed();
+    // 等価回路がまだ無いときは表も空。保存してある接続は残す
+    for (int i = 0; i < m_spPorts->rowCount(); ++i) {
+        while (c.connections.size() <= i) c.connections.push_back({});
+        auto text = [&](int col) {
+            return qobject_cast<QComboBox *>(m_spPorts->cellWidget(i, col))->currentText();
+        };
+        c.connections[i] = { text(1), text(2) };
+    }
+    m_spCompare->setEnabled(c.insert);
+    m_spPeec->setVisible(c.insert);
+    m_spPorts->setVisible(c.insert && m_spPorts->rowCount() > 0);
+    if (!c.netlist.isEmpty()) m_p->touch();
+}
+
+SpiceDeck CircuitSolversTab::spiceDeck(PeecInsert insert, const QString &out)
+{
+    const CircuitSpice &c = m_p->circuitSpice();
+    SpiceDeck d;
+    QFile net(c.netlist);
+    if (c.netlist.isEmpty() || !net.open(QIODevice::ReadOnly)) {
+        d.reason = c.netlist.isEmpty() ? I18n::tr("cir_sp_nonet")
+            : I18n::tr("cir_net_fail").arg(QDir::toNativeSeparators(c.netlist), net.errorString());
+        return d;
+    }
+    PeecCircuit pc;
+    if (insert != PeecInsert::None) {
+        QFile f(circuitRunDir() + QStringLiteral("/peec.cir"));
+        if (f.open(QIODevice::ReadOnly))
+            pc = SpiceDeckIO::parsePeec(QString::fromUtf8(f.readAll()));
+        if (!pc.valid()) { d.reason = I18n::tr("cir_sp_nopeec"); return d; }
+    }
+    SpiceRunOptions o;
+    o.tran = c.tran; o.ac = c.ac;
+    o.tstep = c.tstep; o.tstop = c.tstop;
+    o.acPoints = c.acPoints; o.f0 = c.f0; o.f1 = c.f1;
+    static const QRegularExpression sep(QStringLiteral("[\\s,]+"));
+    o.probes = c.probes.split(sep, Qt::SkipEmptyParts);
+    return SpiceDeckIO::build(QString::fromUtf8(net.readAll()),
+                              QFileInfo(c.netlist).absolutePath(), pc, c.connections, insert, o, out);
+}
+
+void CircuitSolversTab::runSpice()
+{
+    applySpice();
+    m_spStatus->setVisible(true);
+    m_spTable->setVisible(false);
+    m_spTranPlot->setVisible(false);
+    m_spAcPlot->setVisible(false);
+    const CircuitSpice &c = m_p->circuitSpice();
+    const QStringList where = qEnvironmentVariableIsEmpty("NGSPICE_HOME") ? QStringList()
+        : QStringList{ qEnvironmentVariable("NGSPICE_HOME"),
+                       qEnvironmentVariable("NGSPICE_HOME") + QStringLiteral("/bin") };
+    QString bin;
+    // Windows の ngspice.exe は画面を開くので、コンソール版を先に探す
+    for (const char *n : { "ngspice_con", "ngspice" }) {
+        if (bin.isEmpty() && !where.isEmpty())
+            bin = QStandardPaths::findExecutable(QLatin1String(n), where);
+        if (bin.isEmpty()) bin = QStandardPaths::findExecutable(QLatin1String(n));
+    }
+    if (bin.isEmpty()) { m_spStatus->setText(I18n::tr("cir_sp_nobin")); return; }
+
+    m_spDir = circuitRunDir();
+    QDir().mkpath(m_spDir);
+    m_spQueue.clear();
+    m_spDone.clear();
+    struct Case { PeecInsert insert; const char *name; };
+    QVector<Case> cases;
+    if (c.insert) cases << Case{ PeecInsert::Extracted, "spice_with" };
+    if (!c.insert || c.compare)
+        cases << Case{ c.insert ? PeecInsert::Ideal : PeecInsert::None, "spice_without" };
+    // 前回の結果を今回のものとして読まない
+    for (const char *n : { "spice_with", "spice_without" })
+        for (const char *e : { "_tran.dat", "_ac.dat", ".log", ".cir" })
+            QFile::remove(m_spDir + '/' + QLatin1String(n) + QLatin1String(e));
+    QStringList warnings;
+    for (const Case &k : cases) {
+        const SpiceDeck d = spiceDeck(k.insert, QLatin1String(k.name));
+        QFile f(m_spDir + '/' + QLatin1String(k.name) + QStringLiteral(".cir"));
+        if (d.text.isEmpty()) { m_spStatus->setText(QStringLiteral("⚠ ") + d.reason); return; }
+        if (!f.open(QIODevice::WriteOnly) || f.write(d.text.toUtf8()) < 0) {
+            m_spStatus->setText(I18n::tr("cir_ex_nowrite").arg(f.errorString()));
+            return;
+        }
+        warnings = d.warnings;
+        m_spQueue << QLatin1String(k.name);
+    }
+    static const QRegularExpression sep(QStringLiteral("[\\s,]+"));
+    m_spProbes = c.probes.split(sep, Qt::SkipEmptyParts);
+    m_spStatus->setProperty("warnings", warnings.isEmpty()
+        ? QString() : QStringLiteral("\n⚠ ") + warnings.join(QStringLiteral("\n⚠ ")));
+    if (!m_spProc) {
+        m_spProc = new QProcess(this);
+        m_spProc->setProcessChannelMode(QProcess::MergedChannels);
+        connect(m_spProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this] {
+            m_spProc->readAll();
+            if (m_spQueue.isEmpty()) {             // 中止した
+                m_spRun->setEnabled(true);
+                m_spStop->setVisible(false);
+                m_spStatus->setText(I18n::tr("cir_sp_stopped"));
+                return;
+            }
+            m_spDone << m_spQueue.takeFirst();
+            if (m_spQueue.isEmpty()) showSpice(); else startSpice();
+        });
+        connect(m_spProc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+            if (e != QProcess::FailedToStart) return;
+            m_spRun->setEnabled(true);
+            m_spStop->setVisible(false);
+            m_spStatus->setText(I18n::tr("cir_ex_nostart").arg(m_spProc->errorString()));
+        });
+    }
+    m_spRun->setEnabled(false);
+    m_spStop->setVisible(true);
+    m_spStatus->setText(I18n::tr("cir_sp_running"));
+    m_spProc->setProgram(bin);
+    m_spProc->setWorkingDirectory(m_spDir);
+    startSpice();
+}
+
+void CircuitSolversTab::startSpice()
+{
+    const QString n = m_spQueue.first();
+    // -n: 作業フォルダや利用者の .spiceinit (これもコマンド) を読まない
+    m_spProc->setArguments({ "-n", "-b", "-o", n + QStringLiteral(".log"),
+                             n + QStringLiteral(".cir") });
+    m_spProc->start();
+}
+
+void CircuitSolversTab::showSpice()
+{
+    m_spRun->setEnabled(true);
+    m_spStop->setVisible(false);
+    const CircuitSpice &c = m_p->circuitSpice();
+    static const QColor colors[] = { QColor("#0078D4"), QColor("#D83B01"), QColor("#107C10"),
+                                     QColor("#8764B8"), QColor("#C19C00"), QColor("#038387") };
+    auto read = [&](const QString &name, int cols) {
+        QFile f(m_spDir + '/' + name);
+        return f.open(QIODevice::ReadOnly)
+            ? SpiceDeckIO::readTable(QString::fromUtf8(f.readAll()), cols)
+            : QVector<QVector<double>>();
+    };
+    QVector<MiniSeries> tran, ac;
+    QString failed;
+    const int np = int(m_spProbes.size());
+    double tmax = 0;
+    m_spTable->setRowCount(0);
+    for (const QString &name : m_spDone) {
+        const auto t = c.tran ? read(name + QStringLiteral("_tran.dat"), 1 + np)
+                              : QVector<QVector<double>>();
+        const auto a = c.ac ? read(name + QStringLiteral("_ac.dat"), 1 + 2 * np)
+                            : QVector<QVector<double>>();
+        if ((c.tran && t.isEmpty()) || (c.ac && a.isEmpty())) {
+            QFile log(m_spDir + '/' + name + QStringLiteral(".log"));
+            QStringList why;
+            if (log.open(QIODevice::ReadOnly))
+                for (const QString &l : QString::fromUtf8(log.readAll()).split('\n'))
+                    if (!l.trimmed().isEmpty() && !l.startsWith('*')) why << l.trimmed();
+            // 原因の行に決まった書式は無いので、ログの末尾をそのまま見せる
+            failed = why.mid(qMax(0, int(why.size()) - 10)).join('\n') + QStringLiteral("\n")
+                     + QDir::toNativeSeparators(log.fileName());
+        }
+        const bool with = name == QLatin1String("spice_with");
+        const QString label = c.insert ? I18n::tr(with ? "cir_sp_with" : "cir_sp_without") : QString();
+        if (!t.isEmpty()) tmax = t.last()[0];
+        for (int i = 0; i < np; ++i) {
+            MiniSeries st, sa;
+            st.color = sa.color = c.insert && !with ? colors[i % 6].lighter(160) : colors[i % 6];
+            st.dashed = sa.dashed = c.insert && !with;
+            st.label = sa.label = (m_spProbes[i] + QLatin1Char(' ') + label).trimmed();
+            double hi = -1e300, lo = 1e300, peak = -1e300, at = 0;
+            for (const auto &row : t) {
+                st.pts << QPointF(row[0], row[1 + i]);
+                hi = qMax(hi, row[1 + i]);
+                lo = qMin(lo, row[1 + i]);
+            }
+            for (const auto &row : a) {
+                const double m = std::hypot(row[1 + 2 * i], row[2 + 2 * i]);
+                if (!(row[0] > 0) || !(m > 0)) continue;    // AC 源が無いと 0 V
+                const double db = 20 * std::log10(m);
+                sa.pts << QPointF(std::log10(row[0]), db);
+                if (db > peak) { peak = db; at = row[0]; }
+            }
+            const int r = m_spTable->rowCount();
+            m_spTable->insertRow(r);
+            auto num = [](bool ok, double v) {
+                return ok ? QString::number(v, 'g', 5) : QStringLiteral("—");
+            };
+            const QString cells[6] = { m_spProbes[i], label.isEmpty() ? QStringLiteral("—") : label,
+                num(!t.isEmpty(), hi), num(!t.isEmpty(), lo), num(!sa.pts.isEmpty(), peak),
+                num(!sa.pts.isEmpty(), at) };
+            for (int k = 0; k < 6; ++k) m_spTable->setItem(r, k, new QTableWidgetItem(cells[k]));
+            if (!st.pts.isEmpty()) tran << st;
+            if (!sa.pts.isEmpty()) ac << sa;
+        }
+    }
+    const double unit = tmax < 1e-6 ? 1e9 : tmax < 1e-3 ? 1e6 : tmax < 1 ? 1e3 : 1;
+    for (MiniSeries &q : tran)
+        for (QPointF &pt : q.pts) pt.setX(pt.x() * unit);
+    m_spTranPlot->setLabels(unit == 1e9 ? "t [ns]" : unit == 1e6 ? "t [µs]"
+                            : unit == 1e3 ? "t [ms]" : "t [s]", "V [V]");
+    // 凡例は左上に重なるので、上を空ける
+    auto fit = [](MiniPlot *plot, const QVector<MiniSeries> &series) {
+        double lo = 1e300, hi = -1e300;
+        for (const MiniSeries &q : series)
+            for (const QPointF &pt : q.pts) { lo = qMin(lo, pt.y()); hi = qMax(hi, pt.y()); }
+        const double span = qMax(hi - lo, 1e-3 * qMax(1.0, qAbs(hi)));
+        if (hi >= lo) plot->setYRange(lo - 0.05 * span, hi + 0.25 * span);
+        plot->setSeries(series);
+    };
+    fit(m_spTranPlot, tran);
+    fit(m_spAcPlot, ac);
+    m_spTranPlot->setVisible(!tran.isEmpty());
+    m_spAcPlot->setVisible(!ac.isEmpty());
+    m_spTable->setVisible(failed.isEmpty() && m_spTable->rowCount() > 0);
+    m_spStatus->setText((failed.isEmpty()
+        ? I18n::tr("cir_sp_done").arg(QDir::toNativeSeparators(m_spDir))
+        : I18n::tr("cir_sp_failed").arg(failed)) + m_spStatus->property("warnings").toString());
 }
 
 // ── SPICE 共シミュレーション ────────────────────────────────────────────────
@@ -961,7 +1745,29 @@ QWidget *CircuitSolversTab::buildSpicePage()
     netRow->addWidget(netBrowse);
     sn->form()->addRow(I18n::tr("cir_netlist"), netRow);
     connect(m_netFile, &QLineEdit::textChanged,
-            this, [this](const QString &p) { loadNetlist(p.trimmed()); });
+            this, [this](const QString &t) {
+        const QString path = t.trimmed().isEmpty() ? QString()
+            : QFileInfo(QDir::fromNativeSeparators(t.trimmed())).absoluteFilePath();
+        loadNetlist(path);
+        if (m_updating) return;                // 保存してある設定を戻しているだけ
+        CircuitSpice &c = m_p->circuitSpice();
+        c.netlist = path;
+        QFile f(path);
+        if (!path.isEmpty() && f.open(QIODevice::ReadOnly)) {
+            // 回路に書いてある解析の値を使う
+            const SpiceCircuitInfo i = SpiceDeckIO::inspect(QString::fromUtf8(f.readAll()));
+            if (i.cards.tran || i.cards.ac) { c.tran = i.cards.tran; c.ac = i.cards.ac; }
+            if (i.cards.tran) { c.tstep = i.cards.tstep; c.tstop = i.cards.tstop; }
+            if (i.cards.ac) {
+                c.acPoints = i.cards.acPoints;
+                c.f0 = i.cards.f0;
+                c.f1 = i.cards.f1;
+            }
+            if (c.probes.isEmpty()) c.probes = i.nodes.mid(0, 4).join(QLatin1Char(' '));
+        }
+        refreshSpice();
+        m_p->touch();
+    });
 
     m_netStatus = hintLabel(QString(), sn);
     sn->vbox()->addWidget(m_netStatus);
@@ -988,40 +1794,308 @@ QWidget *CircuitSolversTab::buildSpicePage()
     sn->vbox()->addWidget(hintLabel(I18n::tr("cir_net_caveat"), sn));
     v->addWidget(sn);
 
-    auto *s = new SectionBox(I18n::tr("cir_spice"), page);
-
-    auto *engine = new QComboBox(s);
-    engine->addItem(I18n::tr("cir_engine_ng"));
-    engine->addItem(I18n::tr("cir_engine_xyce"));
-    engine->addItem(I18n::tr("cir_engine_ext"));
-    s->form()->addRow(I18n::tr("cir_engine"), engine);
-
-    auto *optRow = new QHBoxLayout();
-    optRow->addWidget(check(I18n::tr("cir_spice_insert"), true, s));
-    optRow->addWidget(check(I18n::tr("cir_spice_sw"), true, s));
-    optRow->addStretch(1);
-    s->form()->addRow(optRow);
-
-    auto *anaRow = new QHBoxLayout();
-    anaRow->addWidget(check(I18n::tr("cir_ana_tran"), true, s));
-    anaRow->addWidget(check(I18n::tr("cir_ana_ac"), true, s));
-    anaRow->addWidget(check(I18n::tr("cir_ana_emi"), false, s));
-    anaRow->addStretch(1);
-    s->form()->addRow(I18n::tr("cir_analysis"), anaRow);
-
-    // 設定フォームはどこにも読まれていない (未実装)
-    s->vbox()->addWidget(tabhelp::unwiredNote(s, I18n::tr("cir_uw_spice")));
-
-    auto *runRow = new QHBoxLayout();
-    auto *runBtn = new QPushButton(I18n::tr("cir_run_spice"), s);
-    tabhelp::markNotImplemented(runBtn, I18n::tr(tabhelp::notimpl::kExternal));   // 共シミュレーション実行は未配線 (絶対規則 5)
-    runRow->addWidget(runBtn);
-    runRow->addStretch(1);
-    s->vbox()->addLayout(runRow);
-    v->addWidget(s);
+    v->addWidget(buildSpiceRun());
 
     v->addStretch(1);
     return page;
+}
+
+// ── 基板 (KiCad / Gerber) の取込 ─────────────────────────────────────────────
+bool CircuitSolversTab::loadBoard(const QStringList &chosen)
+{
+    QStringList paths;
+    for (const QString &p : chosen) paths << QFileInfo(p).absoluteFilePath();
+    m_boardStale = false;
+    if (!readBoard(paths)) return false;
+    CircuitBoard &b = m_p->circuitBoard();
+    // 同じ基板の読み直し (KiCad で直したあとなど) なら、端子の表を残す
+    const bool same = b.files == paths || (b.files.size() == 1 && paths.size() == 1
+        && QFileInfo(b.files.first()).fileName() == QFileInfo(paths.first()).fileName());
+    b.files = paths;
+    if (!same) b.terminals.clear();
+    b.thick_mm = m_boardThick->text().toDouble();
+    b.copper_um = m_boardCopper->text().toDouble();
+    b.epsr = m_boardEpsr->text().toDouble();
+    b.tand = m_boardTand->text().toDouble();
+    if (b.terminals.isEmpty() && m_board.pads.size() > 1) b.terminals.push_back({});
+    restoreBoard();
+    m_p->touch();
+    return true;
+}
+
+void CircuitSolversTab::showEvent(QShowEvent *e)
+{
+    QScrollArea::showEvent(e);
+    // 基板は大きいことがあるので、プロジェクトを開いた時ではなくここで読む
+    if (m_boardStale) restoreBoard();
+}
+
+void CircuitSolversTab::restoreBoard()
+{
+    const CircuitBoard b = m_p->circuitBoard();
+    if (m_boardStale) {
+        m_boardStale = false;
+        m_boardThick->setText(QString::number(b.thick_mm));
+        m_boardCopper->setText(QString::number(b.copper_um));
+        m_boardEpsr->setText(QString::number(b.epsr));
+        m_boardTand->setText(QString::number(b.tand));
+        if (!readBoard(b.files)) {
+            if (!b.files.isEmpty())
+                m_boardStatus->setText(I18n::tr("cir_board_gone").arg(m_boardStatus->text()));
+            return;
+        }
+    }
+    const bool prev = m_updating;
+    m_updating = true;                     // 表を作る途中を記録しない
+    m_boardPairs->setRowCount(0);
+    QStringList missing;
+    for (const BoardTerminal &t : b.terminals) {
+        addBoardTerminal(t.kind ? PcbTerminalPair::Resistor : PcbTerminalPair::Port,
+                         t.a, t.b, t.ohm);
+        for (const QString &n : { t.a, t.b })
+            if (!n.isEmpty()
+                && std::none_of(m_board.pads.begin(), m_board.pads.end(),
+                                [&](const PcbPad &p) { return p.name == n; }))
+                missing << n;
+    }
+    m_updating = prev;
+    m_boardPeecStatus->setVisible(!missing.isEmpty());
+    m_boardPeecStatus->setText(I18n::tr("cir_bp_missing").arg(missing.join(QStringLiteral(", "))));
+}
+
+void CircuitSolversTab::storeTerminals()
+{
+    if (m_updating || m_boardPaths.isEmpty()) return;
+    QVector<BoardTerminal> t;
+    for (int r = 0; r < m_boardPairs->rowCount(); ++r) {
+        auto combo = [&](int c) {
+            return qobject_cast<QComboBox *>(m_boardPairs->cellWidget(r, c));
+        };
+        const QTableWidgetItem *ohm = m_boardPairs->item(r, 3);
+        if (!combo(0) || !combo(1) || !combo(2) || !ohm) return;   // 行を作る途中
+        t.push_back({ combo(0)->currentIndex(), combo(1)->currentData().toString(),
+                      combo(2)->currentData().toString(), ohm->text().toDouble() });
+    }
+    if (t == m_p->circuitBoard().terminals) return;
+    m_p->circuitBoard().terminals = t;
+    m_p->touch();
+}
+
+// 読むだけ。空のときは画面を空に戻す
+bool CircuitSolversTab::readBoard(const QStringList &paths)
+{
+    m_boardPaths = paths;
+    m_board = PcbBoard();
+    m_boardNets->clear();
+    m_boardNets->setVisible(false);
+    m_boardAdd->setEnabled(false);
+    m_boardResult->setVisible(false);
+    m_boardPairs->setRowCount(0);
+    m_boardPeec->setVisible(false);
+    m_boardPeecStatus->setVisible(false);
+    m_boardStatus->setVisible(!paths.isEmpty());
+    if (paths.isEmpty()) {
+        m_boardFile->clear();
+        m_boardFile->setToolTip(QString());
+        m_boardStack->setVisible(false);
+        return false;
+    }
+    const QString name = paths.size() == 1
+        ? QFileInfo(paths.first()).fileName()
+        : QStringLiteral("%1 (+%2)").arg(QFileInfo(paths.value(0)).fileName())
+              .arg(paths.size() - 1);
+    m_boardFile->setText(name);
+    m_boardFile->setToolTip(paths.join(QLatin1Char('\n')));
+
+    int kicad = 0;
+    for (const QString &p : paths)
+        kicad += p.endsWith(QLatin1String(".kicad_pcb"), Qt::CaseInsensitive);
+    m_boardStack->setVisible(!kicad);
+    QString err;
+    bool ok = false;
+    if (kicad && paths.size() > 1) {
+        err = I18n::tr("cir_board_mix");
+    } else if (kicad) {
+        ok = KicadPcb::load(paths.first(), m_board, &err);
+    } else {
+        ok = GerberIO::loadSet(paths, m_boardThick->text().toDouble() * 1e-3,
+                               m_boardCopper->text().toDouble() * 1e-6,
+                               qMax(1.0, m_boardEpsr->text().toDouble()),
+                               qMax(0.0, m_boardTand->text().toDouble()), m_board, &err);
+    }
+    if (!ok) {
+        m_board = PcbBoard();
+        m_boardStatus->setText(I18n::tr("cir_board_fail").arg(name, err));
+        return false;
+    }
+    QString msg = I18n::tr("cir_board_ok").arg(name).arg(m_board.copper.size())
+                      .arg(m_board.totalThickness() * 1e3, 0, 'g', 4)
+                      .arg(m_board.shapes.size()).arg(m_board.vias.size());
+    if (!m_board.outline.isEmpty()) {
+        double x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+        for (const QPointF &q : m_board.outline.first()) {
+            x0 = qMin(x0, q.x()); x1 = qMax(x1, q.x());
+            y0 = qMin(y0, q.y()); y1 = qMax(y1, q.y());
+        }
+        msg += I18n::tr("cir_board_size").arg((x1 - x0) * 1e3, 0, 'f', 2)
+                   .arg((y1 - y0) * 1e3, 0, 'f', 2);
+    }
+    for (const QString &w : m_board.warnings) msg += QStringLiteral("\n⚠ ") + w;
+    m_boardStatus->setText(msg);
+
+    QMap<QString, int> nets;
+    for (const PcbShape &s : m_board.shapes) ++nets[s.net];
+    for (const PcbVia &q : m_board.vias) nets[q.net] += 0;
+    for (auto it = nets.cbegin(); it != nets.cend(); ++it) {
+        auto *item = new QListWidgetItem(
+            QStringLiteral("%1  (%2)")
+                .arg(it.key().isEmpty() ? I18n::tr("cir_board_nonet") : it.key())
+                .arg(it.value()), m_boardNets);
+        item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable
+                       | Qt::ItemIsUserCheckable);
+        item->setCheckState(Qt::Checked);
+        item->setData(Qt::UserRole, it.key());
+    }
+    m_boardNets->setVisible(nets.size() > 0);
+    m_boardAdd->setEnabled(nets.size() > 0);
+    // Gerber には部品の端子が無いので、直接抽出は出さない
+    m_boardPeec->setVisible(m_board.pads.size() > 1);
+    return true;
+}
+
+void CircuitSolversTab::addBoardTerminal(PcbTerminalPair::Kind kind, const QString &padA,
+                                         const QString &padB, double ohm)
+{
+    const int r = m_boardPairs->rowCount();
+    m_boardPairs->insertRow(r);
+    auto *k = new QComboBox(m_boardPairs);
+    k->addItem(I18n::tr("cir_bp_port"));
+    k->addItem(I18n::tr("cir_bp_res"));
+    k->setCurrentIndex(kind == PcbTerminalPair::Port ? 0 : 1);
+    m_boardPairs->setCellWidget(r, 0, k);
+    QVector<const PcbPad *> pads;
+    for (const PcbPad &p : m_board.pads) pads << &p;
+    QCollator natural;                  // U1.2 を U1.10 の前に
+    natural.setNumericMode(true);
+    std::stable_sort(pads.begin(), pads.end(), [&](const PcbPad *a, const PcbPad *b) {
+        return natural.compare(a->name, b->name) < 0;
+    });
+    for (int c = 0; c < 2; ++c) {
+        auto *b = new QComboBox(m_boardPairs);
+        b->addItem(QStringLiteral("—"), QString());
+        for (const PcbPad *p : pads)
+            b->addItem(p->net.isEmpty() ? p->name : p->name + "  (" + p->net + ")", p->name);
+        const QString want = c ? padB : padA;
+        int at = b->findData(want);
+        if (at < 0) {                   // 基板から消えた端子も、勝手に別の物にしない
+            b->addItem(QStringLiteral("⚠ ") + want, want);
+            at = b->count() - 1;
+        }
+        b->setCurrentIndex(at);
+        connect(b, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                &CircuitSolversTab::storeTerminals);
+        m_boardPairs->setCellWidget(r, 1 + c, b);
+    }
+    m_boardPairs->setItem(r, 3, new QTableWidgetItem(QString::number(ohm)));
+    // ポートと抵抗で既定値が違うので、触っていなければ入れ替える
+    connect(k, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, k](int now) {
+        for (int i = 0; i < m_boardPairs->rowCount(); ++i)
+            if (m_boardPairs->cellWidget(i, 0) == k) {
+                QTableWidgetItem *it = m_boardPairs->item(i, 3);
+                if (it->text() == (now ? "50" : "0")) it->setText(now ? "0" : "50");
+            }
+        storeTerminals();
+    });
+}
+
+PcbPeecInput CircuitSolversTab::boardPeecInput() const
+{
+    QVector<PcbTerminalPair> pairs;
+    PcbPeecOptions o;
+    for (int r = 0; r < m_boardPairs->rowCount(); ++r) {
+        auto combo = [&](int c) {
+            return static_cast<QComboBox *>(m_boardPairs->cellWidget(r, c));
+        };
+        PcbTerminalPair p;
+        p.kind = combo(0)->currentIndex() ? PcbTerminalPair::Resistor : PcbTerminalPair::Port;
+        p.a = combo(1)->currentData().toString();
+        p.b = combo(2)->currentData().toString();
+        bool ok = false;
+        p.ohm = m_boardPairs->item(r, 3)->text().toDouble(&ok);
+        if (!ok || p.ohm < 0 || (p.kind == PcbTerminalPair::Port && p.ohm <= 0)) {
+            PcbPeecInput bad;
+            bad.reason = QStringLiteral("%1 行目の Z0 / 抵抗が正しくありません").arg(r + 1);
+            return bad;
+        }
+        pairs << p;
+        for (const PcbPad &q : m_board.pads)
+            if ((q.name == p.a || q.name == p.b) && !o.nets.contains(q.net)) o.nets << q.net;
+    }
+    const CircuitOpts &c = m_p->circuit();
+    o.mesh_m = qMax(1e-6, c.peecMesh_mm * 1e-3);
+    o.sigma = c.peecSigma_Spm;
+    o.capacitance = c.peecCapacitance;
+    o.skinEffect = c.peecSkinEffect;
+    o.retardation = c.peecRetardation;
+    o.fmin_Hz = c.fmin_Hz;
+    o.fmax_Hz = c.fmax_Hz;
+    o.fdiv = c.fdiv;
+    o.logSweep = c.fLog;
+    o.spice = c.peecSpice;
+    return pcbToPeec(m_board, pairs, o);
+}
+
+void CircuitSolversTab::runBoardExtraction()
+{
+    m_boardPeecStatus->setVisible(true);
+    if (m_proc && m_proc->state() != QProcess::NotRunning) {
+        m_boardPeecStatus->setText(I18n::tr("cir_ex_busy"));
+        return;
+    }
+    const PcbPeecInput in = boardPeecInput();
+    if (in.text.isEmpty()) {
+        m_boardPeecStatus->setText(I18n::tr("cir_bp_none").arg(in.reason));
+        return;
+    }
+    m_boardPeecStatus->setVisible(false);
+    m_solver->setCurrentIndex(0);
+    m_tabs->setCurrentIndex(1);             // 結果は「抽出設定」に出る
+    startExtraction(0, in.text, QStringLiteral("board"), in.bars + in.wires, in.ports,
+                    in.warnings);
+}
+
+void CircuitSolversTab::addBoardGeometry()
+{
+    m_boardResult->setVisible(true);
+    PcbConvertOptions o;
+    for (int i = 0; i < m_boardNets->count(); ++i)
+        if (m_boardNets->item(i)->checkState() == Qt::Checked)
+            o.nets << m_boardNets->item(i)->data(Qt::UserRole).toString();
+    if (o.nets.isEmpty()) {
+        m_boardResult->setText(I18n::tr("cir_board_nocheck"));
+        return;
+    }
+    o.step_m = qMax(1e-3, m_boardStep->text().toDouble()) * 1e-3;
+    o.flatCopper = m_boardFlat->isChecked();
+    o.dielectric = m_boardDiel->isChecked();
+    o.vias = m_boardVias->isChecked();
+    o.freq_Hz = 0.5 * (m_p->general().f1min + m_p->general().f1max);
+    o.firstMaterialId = 2 + m_p->materials().size();
+    const PcbGeometry g = pcbToGeometry(m_board, o);
+    if (!g.error.isEmpty()) {
+        m_boardResult->setText(I18n::tr("cir_board_none").arg(g.error));
+        return;
+    }
+    for (const Material &m : g.materials) m_p->materials().push_back(m);
+    for (const Geometry &u : g.units) m_p->geometries().push_back(u);
+    if (!g.materials.isEmpty()) emit m_p->materialsEdited();
+    m_p->touch();
+    QString msg = I18n::tr("cir_board_added").arg(g.copperBoxes).arg(g.viaBoxes)
+                      .arg(g.dielectricBoxes).arg(g.slanted).arg(o.step_m * 1e3);
+    bool lossy = false;
+    for (const Material &m : g.materials) lossy = lossy || m.esgm > 0;
+    if (lossy) msg += I18n::tr("cir_board_loss").arg(o.freq_Hz * 1e-9);
+    m_boardResult->setText(msg);
 }
 
 // ── SPICE ネットリストの取込 ────────────────────────────────────────────────
@@ -1157,6 +2231,7 @@ void CircuitSolversTab::loadNetlist(const QString &path)
         return;
     }
 
+    const bool prev = m_updating;
     m_updating = true;
     for (const SpiceElement &e : m_netlist.elements) {
         const int r = m_netTable->rowCount();
@@ -1185,7 +2260,7 @@ void CircuitSolversTab::loadNetlist(const QString &path)
         for (int c = 6; c < 9; ++c)
             m_netTable->setItem(r, c, new QTableWidgetItem(QString()));
     }
-    m_updating = false;
+    m_updating = prev;
     m_netTable->resizeColumnsToContents();
     m_netTable->setVisible(true);
     m_netAdd->setEnabled(true);
@@ -1316,7 +2391,7 @@ QWidget *CircuitSolversTab::buildResultsPage()
     connect(m_rlcTopology, &QComboBox::currentIndexChanged,
             this, &CircuitSolversTab::updateResults);
 
-    // .s1p と SPICE は集中定数モデルから出せる。残り 2 つは未配線
+    // .s1p・SPICE・FDTD の負荷は集中定数モデルから出せる。.h5 は未配線
     auto *btnRow = new QHBoxLayout();
     auto *expSnp   = new QPushButton(I18n::tr("cir_exp_snp"), s);
     auto *expSpice = new QPushButton(I18n::tr("cir_exp_spice"), s);
@@ -1329,10 +2404,19 @@ QWidget *CircuitSolversTab::buildResultsPage()
             &CircuitSolversTab::exportSpiceSubckt);
     connect(expSnp, &QPushButton::clicked, this,
             &CircuitSolversTab::exportTouchstone1p);
-    // .h5 と FDTD 連携は依然として未配線 — 集中定数モデルからは出せない
-    for (QPushButton *b : { expH5, expFdtd }) {
-        tabhelp::markNotImplemented(b, I18n::tr(tabhelp::notimpl::kEngine));
-    }
+    // .h5 は未配線 — 集中定数モデルからは出せない
+    tabhelp::markNotImplemented(expH5, I18n::tr(tabhelp::notimpl::kEngine));
+    connect(expFdtd, &QPushButton::clicked, this, [this] {
+        const em::RlcModel m = rlcModelFromUi();
+        if (m.topology != em::RlcTopology::Series) {
+            m_rlcSource->setText(I18n::tr("cir_ld_parallel"));
+            return;
+        }
+        fillLoadValues(m);
+        m_loadFit->setText(I18n::tr("cir_ld_model"));
+        m_tabs->setCurrentIndex(1);        // 置く場所は抽出ページで決める
+        ensureWidgetVisible(m_loadStatus);
+    });
     for (QPushButton *b : { expSnp, expSpice, expH5, expFdtd })
         btnRow->addWidget(b);
     btnRow->addStretch(1);
@@ -1351,6 +2435,13 @@ void CircuitSolversTab::refresh()
     m_updating = true;
     refreshPorts();
     refreshExtract();
+    refreshSpice();
+    if (m_p->circuitBoard().files != m_boardPaths) {
+        m_boardStale = true;
+        if (isVisible()) restoreBoard();
+    } else if (!m_boardPaths.isEmpty()) {
+        restoreBoard();                    // 同じ基板で端子だけ違う
+    }
 
     int nR = 0, nL = 0, nC = 0;
     double r = -1, l = -1, c = -1;
@@ -1438,15 +2529,28 @@ void CircuitSolversTab::runExtraction()
     if (m_proc && m_proc->state() != QProcess::NotRunning) return;
 
     const int kind = m_solver ? m_solver->currentIndex() : 0;
-    const Kernel kernel = (kind == 0) ? Kernel::PEEC : Kernel::FEM;
     const CircuitInput in = (kind == 0) ? CircuitIO::peecText(*m_p)
                                         : CircuitIO::femText(*m_p);
-    m_zinTable->setVisible(false);
-    m_extractLog->setVisible(false);
     if (!in.isValid()) {
+        m_zinTable->setVisible(false);
+        m_extractLog->setVisible(false);
         m_extractStatus->setText(I18n::tr("cir_ex_noinput").arg(in.reason));
         return;
     }
+    startExtraction(kind, in.text, CircuitIO::caseName(*m_p), in.conductors, in.ports,
+                    in.warnings);
+}
+
+void CircuitSolversTab::startExtraction(int kind, const QString &text, const QString &base,
+                                        int conductors, int ports, const QStringList &warnings)
+{
+    const Kernel kernel = (kind == 0) ? Kernel::PEEC : Kernel::FEM;
+    m_runKind = kind;
+    m_stopped = false;
+    m_zinTable->setVisible(false);
+    m_extractLog->setVisible(false);
+    m_extractLog->clear();
+    m_zinExtra->setVisible(false);
     RunConfig cfg;
     cfg.kernel = kernel;
     const QString bin = Runner::resolvedSolverPath(cfg);
@@ -1458,30 +2562,29 @@ void CircuitSolversTab::runExtraction()
         return;
     }
 
-    // 作業ディレクトリ: プロジェクトの隣 (無題ならテンポラリ)
-    m_runDir = m_p->filePath().isEmpty()
-                   ? QStandardPaths::writableLocation(QStandardPaths::TempLocation)
-                         + QStringLiteral("/openfdtd-x/circuit")
-                   : QFileInfo(m_p->filePath()).path() + QStringLiteral("/circuit_run");
+    m_runDir = circuitRunDir();
     QDir().mkpath(m_runDir);
-    const QString base = CircuitIO::caseName(*m_p);
     const QString inPath = m_runDir + QLatin1Char('/') + base
                            + (kind == 0 ? QStringLiteral(".peec")
                                         : QStringLiteral(".ofe"));
     // 前回の結果を消す (残骸を今回の結果として拾わない)
     QFile::remove(m_runDir + QStringLiteral("/zin.csv"));
+    QFile::remove(m_runDir + QStringLiteral("/peec.cir"));
+    static const QRegularExpression snp(QStringLiteral("^peec\\.s\\d+p$"));
+    for (const QString &n : QDir(m_runDir).entryList(QDir::Files))
+        if (snp.match(n).hasMatch()) QFile::remove(m_runDir + QLatin1Char('/') + n);
     QFile f(inPath);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
         m_extractStatus->setText(I18n::tr("cir_ex_nowrite").arg(f.errorString()));
         return;
     }
-    f.write(in.text.toUtf8());
+    f.write(text.toUtf8());
     f.close();
 
     QString head = I18n::tr("cir_ex_running")
                        .arg(QFileInfo(inPath).fileName())
-                       .arg(in.conductors).arg(in.ports);
-    for (const QString &w : in.warnings)
+                       .arg(conductors).arg(ports);
+    for (const QString &w : warnings)
         head += QStringLiteral("\n• ") + w;
     m_extractStatus->setText(head);
 
@@ -1497,26 +2600,45 @@ void CircuitSolversTab::runExtraction()
                 this, [this](int code, QProcess::ExitStatus) {
                     onExtractionFinished(code);
                 });
+        // 起動に失敗すると finished は来ない (ボタンが押せないままになる)
+        connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+            if (e != QProcess::FailedToStart) return;
+            m_runExtract->setEnabled(true);
+            m_stopExtract->setVisible(false);
+            m_extractStatus->setText(I18n::tr("cir_ex_nostart").arg(m_proc->errorString()));
+        });
     }
     m_runExtract->setEnabled(false);
+    m_stopExtract->setVisible(true);
     m_proc->setWorkingDirectory(m_runDir);
     m_proc->start(bin, { QFileInfo(inPath).fileName() });
 }
 
 void CircuitSolversTab::onExtractionFinished(int exitCode)
 {
+    if (m_stopped || exitCode != 0) {
+        // PEEC は等価回路を先に書くので、解けなくても peec.cir が残る。挿せないよう消す
+        QFile::remove(m_runDir + QStringLiteral("/peec.cir"));
+        refreshSpice();
+    }
     m_runExtract->setEnabled(true);
+    m_stopExtract->setVisible(false);
+    if (m_stopped) {
+        m_extractStatus->setText(I18n::tr("cir_ex_stopped"));
+        return;
+    }
     if (exitCode != 0) {
         m_extractStatus->setText(I18n::tr("cir_ex_failed").arg(exitCode));
         m_extractLog->setVisible(true);
         return;
     }
     // PEEC は zin.csv、FEM は ofe.log に結果が出る
-    if (m_solver && m_solver->currentIndex() != 0) {
+    if (m_runKind != 0) {
         showFemLog(m_runDir + QStringLiteral("/ofe.log"));
         return;
     }
     showZinCsv(m_runDir + QStringLiteral("/zin.csv"));
+    refreshSpice();                        // 新しい等価回路のポートを出す
 }
 
 // zin.csv: port, frequency[Hz], Rin[ohm], Xin[ohm], Gin[mS], Bin[mS], Zabs[ohm]
@@ -1534,6 +2656,7 @@ void CircuitSolversTab::showZinCsv(const QString &path)
         { I18n::tr("cir_ex_port"), I18n::tr("cir_ex_freq"),
           I18n::tr("cir_ex_r"), I18n::tr("cir_ex_x") });
     int rows = 0;
+    QMap<QString, QVector<std::array<double, 3>>> curves;   // ポート → f, R, X
     for (const QString &line : lines) {
         const QStringList t = line.split(QLatin1Char(','));
         if (t.size() < 4) continue;
@@ -1542,6 +2665,7 @@ void CircuitSolversTab::showZinCsv(const QString &path)
         const double re = t[2].toDouble(&okR);
         const double im = t[3].toDouble(&okX);
         if (!okF || !okR || !okX) continue;   // ヘッダ行
+        curves[t[0].trimmed()].push_back({ fr, re, im });
         const int r = m_zinTable->rowCount();
         m_zinTable->insertRow(r);
         m_zinTable->setItem(r, 0, new QTableWidgetItem(t[0].trimmed()));
@@ -1557,10 +2681,127 @@ void CircuitSolversTab::showZinCsv(const QString &path)
         m_zinTable->setItem(r, 3, new QTableWidgetItem(x));
         ++rows;
     }
+    // 周波数特性。L は誘導性 (X > 0) の点だけ
+    static const QColor colors[] = { QColor("#0078D4"), QColor("#D83B01"), QColor("#107C10"),
+                                     QColor("#8764B8"), QColor("#C19C00"), QColor("#038387") };
+    QVector<MiniSeries> rs, ls;
+    int points = 0;
+    for (auto it = curves.cbegin(); it != curves.cend(); ++it) {
+        MiniSeries a, b;
+        a.color = b.color = colors[rs.size() % 6];
+        a.label = b.label = curves.size() > 1 ? it.key() : QString();
+        for (const auto &q : it.value()) {
+            if (!(q[0] > 0)) continue;
+            const double x = std::log10(q[0] * 1e-6);
+            a.pts << QPointF(x, q[1]);
+            if (q[2] > 0) b.pts << QPointF(x, q[2] / (2 * M_PI * q[0]) * 1e9);
+        }
+        points = qMax(points, int(a.pts.size()));
+        rs << a;
+        if (!b.pts.isEmpty()) ls << b;
+    }
+    m_rPlot->setSeries(rs);
+    m_lPlot->setSeries(ls);
+    // 縦軸は 0 から。自動だと、ほぼ一定の値の丸め誤差まで拡大して見せてしまう
+    auto fromZero = [](MiniPlot *p, const QVector<MiniSeries> &s) {
+        double hi = 0;
+        for (const MiniSeries &c : s)
+            for (const QPointF &q : c.pts) hi = qMax(hi, q.y());
+        if (hi > 0) p->setYRange(0, 1.1 * hi); else p->clearYRange();
+    };
+    fromZero(m_rPlot, rs);
+    fromZero(m_lPlot, ls);
+    m_rPlot->setVisible(points > 1);
+    m_lPlot->setVisible(points > 1 && !ls.isEmpty());
+    m_snpFile = m_runDir + QStringLiteral("/peec.s%1p").arg(curves.size());
+    m_saveSnp->setVisible(QFileInfo::exists(m_snpFile));
+    m_saveCir->setVisible(QFileInfo::exists(m_runDir + QStringLiteral("/peec.cir")));
+    m_zin.clear();
+    m_loadPort->clear();
+    for (auto it = curves.cbegin(); it != curves.cend(); ++it) {
+        for (const auto &q : it.value()) m_zin[it.key()].push_back({ q[0], q[1], q[2] });
+        m_loadPort->addItem(it.key());
+    }
+    m_loadPort->setEnabled(m_loadPort->count() > 0);
+    fitExtracted();
+    m_zinExtra->setVisible(rows > 0);
     m_zinTable->setVisible(rows > 0);
     m_extractStatus->setText(rows > 0
         ? I18n::tr("cir_ex_done").arg(rows).arg(QDir::toNativeSeparators(m_runDir))
         : I18n::tr("cir_ex_nocsv"));
+}
+
+void CircuitSolversTab::fillLoadValues(const em::RlcModel &m)
+{
+    const double v[3] = { m.r_ohm, m.l_H * 1e9, m.c_F * 1e12 };
+    for (int i = 0; i < 3; ++i)
+        m_loadRlc[i]->setText(v[i] > 0 ? QString::number(v[i], 'g', 6) : QString());
+    m_loadStatus->setVisible(false);
+}
+
+void CircuitSolversTab::fitExtracted()
+{
+    const std::vector<em::ZSample> z = m_zin.value(m_loadPort->currentText());
+    const em::RlcFit f = em::fitSeriesRlc(z);
+    if (!f.valid) {
+        m_loadFit->setText(I18n::tr("cir_ld_nofit"));
+        return;
+    }
+    fillLoadValues(f.model);
+    QString t = I18n::tr("cir_ld_fit").arg(z.size())
+                    .arg(f.maxRelError < 1e-3 ? QStringLiteral("< 0.1")
+                                              : QString::number(100 * f.maxRelError, 'g', 2));
+    if (f.maxRelError > 0.1) t += QLatin1Char('\n') + I18n::tr("cir_ld_poor");
+    m_loadFit->setText(t);
+}
+
+void CircuitSolversTab::placeFdtdLoads()
+{
+    m_loadStatus->setVisible(true);
+    double v[6] = {};
+    for (int i = 0; i < 6; ++i) {
+        const QString t = (i < 3 ? m_loadRlc[i] : m_loadPos[i - 3])->text().trimmed();
+        bool ok = i < 3 && t.isEmpty();
+        if (!ok) v[i] = t.toDouble(&ok);
+        if (!ok) {
+            m_loadStatus->setText(I18n::tr("cir_ld_badnum").arg(t));
+            return;
+        }
+    }
+    const SeriesLoadPlacement s = placeSeriesLoads(
+        *m_p, m_loadDir->currentText().at(0), v[3] * 1e-3, v[4] * 1e-3, v[5] * 1e-3,
+        v[0], v[1] * 1e-9, v[2] * 1e-12);
+    if (s.loads.isEmpty()) {
+        m_loadStatus->setText(QStringLiteral("⚠ ") + s.reason);
+        return;
+    }
+    QStringList at;
+    for (const Load &l : s.loads) {
+        m_p->loads().push_back(l);
+        at << QStringLiteral("%1 (%2, %3, %4) mm").arg(l.kind).arg(l.x * 1e3, 0, 'g', 6)
+                  .arg(l.y * 1e3, 0, 'g', 6).arg(l.z * 1e3, 0, 'g', 6);
+    }
+    m_p->touch();
+    refresh();                             // 結果ページの集中定数モデルを取り直す
+    m_loadStatus->setText(I18n::tr("cir_ld_done").arg(s.loads.size())
+                              .arg(at.join(QStringLiteral(", "))));
+}
+
+// カーネルが書いた結果を、利用者の選んだ場所へ写す
+void CircuitSolversTab::saveResultFile(const QString &file, const QString &filter)
+{
+    const QString dir = m_p->filePath().isEmpty() ? QDir::homePath()
+                                                  : QFileInfo(m_p->filePath()).absolutePath();
+    const QString to = QFileDialog::getSaveFileName(
+        this, QString(), dir + QStringLiteral("/circuit.") + QFileInfo(file).suffix(), filter);
+    if (to.isEmpty()) return;
+    QFile in(file);
+    QSaveFile out(to);
+    const bool ok = in.open(QIODevice::ReadOnly) && out.open(QIODevice::WriteOnly)
+                    && out.write(in.readAll()) >= 0 && out.commit();
+    m_extractStatus->setText(ok
+        ? I18n::tr("cir_ex_saved").arg(QDir::toNativeSeparators(to))
+        : I18n::tr("cir_ex_nosave").arg(in.error() ? in.errorString() : out.errorString()));
 }
 
 // OpenFEM の結果は ofe.log の表 (C / L / R / Z0 / eps_eff) に出る。

@@ -32,6 +32,7 @@ enum class SweepKind {
     PlaneWaveTheta,   // 平面波の入射角 θ [deg]
     PlaneWavePhi,     // 同 φ [deg]
     MeshRefine,       // メッシュ分割数の倍率 (収束テスト。値は倍率そのもの)
+    MetaSize,         // メタサーフェスの寸法 [nm] (円の直径 / 十字の腕の長さ)
 };
 
 // モンテカルロ用: 1 サンプルで **複数のパラメータを同時に** 動かす。
@@ -54,6 +55,7 @@ struct SweepConfig {
     double    from = 0.0;      // 振る範囲 [deg] (MeshRefine では倍率)
     double    to   = 180.0;
     int       points = 37;     // >= 2
+    int    metaLayer = 2;      // MetaSize: 構造を置く RCWA の層 (1 始まり)
     RunConfig run;             // 各実行の設定 (engine / threads / kernel)
     QString   baseDir;         // 実行用の親ディレクトリ (空 = Runner の既定)
     // plan() の等間隔生成を使わず、振る値を直接与える (収束テストの
@@ -99,7 +101,13 @@ public:
                             const QVector<double> &values);
     // 1 点ぶんの値をプロジェクトへ当てる。平面波が無効なら有効化する
     // (スイープは平面波入射の解析なので、無効のままでは意味が無い)。
-    static void applyPoint(Project &p, SweepKind kind, double value);
+    // MetaSize は寸法を差し替えて単位セルを metaLayer 層の形状へ反映する
+    // (反映できない値は start() が先に断る)。
+    static void applyPoint(Project &p, SweepKind kind, double value,
+                           int metaLayer = 2);
+    // MetaSize の値の列がすべて反映できるか (寸法の範囲・層番号)
+    static bool metaValuesOk(const Project &p, const QVector<double> &values,
+                             int metaLayer);
     // 点 i の作業ディレクトリ名 (sweep_000, sweep_001, …)
     static QString pointDirName(int index);
     // 表示ラベル ("θ = 30°")
@@ -118,6 +126,8 @@ public:
     // ── 実行 ────────────────────────────────────────────────────────────
     bool isRunning() const { return m_running; }
     const QVector<SweepResult> &results() const { return m_results; }
+    // 最後に始めた掃引の元の .ofd (start() が書き出したもの)
+    QString basePath() const { return m_basePath; }
     // base を複製して N 回まわす。base は変更しない。
     // 開始できなければ false (点数不足 / 既に実行中)。
     bool start(const Project &base, const SweepConfig &cfg);
@@ -135,6 +145,7 @@ private:
 
     Runner              *m_runner = nullptr;
     SweepConfig          m_cfg;
+    QString              m_basePath;         // 各点が読み直す元の .ofd
     QVector<double>      m_values;
     QVector<SweepResult> m_results;
     Project             *m_work = nullptr;   // 実行用の複製 (所有)

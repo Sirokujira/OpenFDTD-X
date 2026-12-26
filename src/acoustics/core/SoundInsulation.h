@@ -187,17 +187,20 @@ double enclosureInsertionLoss(double Rwall, double wallArea, double openArea,
 //   (P = 内周長 [m], A = 断面積 [m²]。α ≳ 0.2 で妥当)
 double linedDuctAttenuation(double alpha, double perimeterM, double areaM2);
 
-// 直角エルボ (案内羽根なし) の減衰 [dB]。ASHRAE の f·w 表を SI 化したもの
-// (w = ダクト幅 [m])。lined = エルボ前後に内貼りあり。
-double elbowAttenuation(double freqHz, double widthM, bool lined);
+// エルボの減衰 [dB]。ASHRAE の f·w 表 [kHz·mm] (w = ダクト幅 / 直径 [m])。
+// 角形 = 直角エルボ・案内羽根なし。lined = エルボ前後に内貼りあり。
+// round = 円形ダクトの曲がり (最大 3 dB。内貼りの有無は表に無いので効かない)。
+double elbowAttenuation(double freqHz, double widthM, bool lined,
+                        bool round = false);
 
 // 分岐の減衰 [dB] = 10·log10(ΣA / A_branch) (音響パワーの断面積分配)
 double branchAttenuation(double branchAreaM2, double totalAreaM2);
 
-// 開口端反射損失 [dB]。低周波の放射効率から
-//   1 − |Γ|² = (k·a)²      (フランジ付き = 壁面納まり)
-//   1 − |Γ|² = (k·a)²/2    (フランジなし = 自由端)
+// 開口端反射損失 [dB] = 10·log10(1 + 1/t)。t は 1 − |Γ|² の低周波極限で
+//   t = 2(k·a)²    (フランジ付き = 壁面納まり)
+//   t = (k·a)²     (フランジなし = 自由端、|Γ| ≈ 1 − (ka)²/2)
 //   a = √(A/π) : 等価半径
+// 無限バフル中のピストンの厳密な放射インピーダンスとの差は 0.25 dB 以内。
 // (Levine & Schwinger, Phys. Rev. 73, 383, 1948 の低周波極限。
 //  Morse & Ingard, "Theoretical Acoustics" §7.2)
 double endReflectionLoss(double freqHz, double areaM2, bool flanged);

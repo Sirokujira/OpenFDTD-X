@@ -49,7 +49,8 @@ public:
     static bool save(const QString &path, const Project &project, QString *err = nullptr);
 
     // 保存されるバイト列 (プレビュー / テスト用)。save はこれを書くだけ。
-    static QByteArray serialize(const Project &project);
+    // baseDir は相対パスの基準 (省略時は開いているプロジェクトのフォルダ)
+    static QByteArray serialize(const Project &project, const QString &baseDir = QString());
 };
 
 } // namespace ofd

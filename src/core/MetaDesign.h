@@ -1,0 +1,175 @@
+// MetaDesign.h — メタサーフェスの位相設計 (場所ごとの寸法の割り当て)。
+//
+// 目標の位相分布 φ(x, y) を周期 p の正方格子の各点で求め、位相ライブラリ
+// (core/MetaPhase) から寸法を選ぶ。時間規約は exp(-iωt)、出射側の屈折率を n、
+// k = 2πn/λ として
+//   レンズ : φ = k (f − √(r² + f²))      (光軸上の距離 f に集光)
+//   偏向   : φ = k sinθ · x              (出射側の媒質中で +x へ角度 θ)
+//   渦光   : φ = ℓ · atan2(y, x)
+//
+// 斜め入射 (入射面 = xz) では、入射光がすでに位相 k0 n_i sinθ_i · x を持つので、
+// 構造が与える位相は φ − k0 n_i sinθ_i x とする。
+//
+// **局所周期近似**: 各点の透過を「同じ構造が並ぶ周期配列」の値で代用する。隣と
+// 寸法が大きく違う所では隣接の結合が効くので、効率は見積りである。
+#pragma once
+#include "MetaPhase.h"
+
+#include <QPointF>
+#include <QVector>
+
+namespace ofd {
+
+struct OpticalOpts;
+struct GdsLibrary;
+
+enum class MetaPhaseKind { Lens = 0, Steering = 1, Vortex = 2 };  // metaPhase と同じ並び
+
+struct MetaDesignSpec {
+    MetaPhaseKind kind = MetaPhaseKind::Lens;
+    double period_nm = 400.0;
+    double lambda_nm = 650.0;      // 真空中の波長
+    double exitIndex = 1.0;        // 出射側 (最後の層) の屈折率
+    double aperture_um = 20.0;     // 円形開口の直径
+    double focal_um = 50.0;        // レンズ
+    double angle_deg = 15.0;       // 偏向 (負 = −x 側)
+    int    charge = 1;             // 渦光 ℓ
+    double incident = 0.0;         // 入射光の x 方向の傾き n_i sinθ_i (φ = 180° なら負)
+};
+
+struct MetaSite {
+    double x_nm = 0.0, y_nm = 0.0;
+    double size_nm = 0.0;
+    double target_deg = 0.0;       // 構造が与えるべき位相 = 目標 − 入射光の位相 (一様なずれ offset を含まない)
+    double phase_deg = 0.0;        // 選んだ寸法の透過位相 − offset
+    double t0 = 0.0;
+};
+
+enum class MetaDesignError {
+    None,
+    BadSpec,        // 範囲外の値
+    TooMany,        // 点が多すぎる (kMetaMaxSites)
+    Undersampled,   // 隣どうしの目標位相の差が 180° 以上 (格子が粗く波面を作れない)
+    NoLibrary,      // 使える寸法が無い
+};
+constexpr int kMetaMaxSites = 250000;
+
+struct MetaDesign {
+    MetaDesignError   error = MetaDesignError::None;
+    QVector<MetaSite> sites;
+    double offset_deg = 0.0;       // 全体に足した位相 (効率が最大になる値)
+    // 目標の波面に乗る電力の割合の見積り |Σ √T e^{i(φ−φ目標)}|² / N²
+    double efficiency = 0.0;
+    double rmsError_deg = 0.0;     // 位相誤差の二乗平均平方根
+    double step_deg = 0.0;         // 隣どうしの位相の差の最大 (渦光の巻きは含まない)
+    QString toCsv() const;         // x_nm,y_nm,size_nm,target_deg,phase_deg,T0
+};
+
+// 出射側の波面の目標位相 (入射光の位相を含んだ全体)
+double metaTargetPhase_deg(const MetaDesignSpec &s, double x_nm, double y_nm);
+// 構造に入る光がすでに持つ位相 (垂直入射では 0)
+double metaIncidentPhase_deg(const MetaDesignSpec &s, double x_nm);
+
+MetaDesign designMetasurface(const MetaDesignSpec &s, const MetaPhaseLibrary &lib);
+
+// 割り当てた配置を出た光の強度分布 (スカラー回折。各格子点を点光源として足す)。
+//   レンズ : 焦点面 z = f の x 方向の断面 [µm] と、光軸上の断面 [µm]
+//   偏向   : 遠方の xz 面内の角度分布 [°] (出射側の媒質中)。点の並びの繰り返しで
+//            同じ高さの見かけのピークが出る |sinθ| > λ/(2np) は含めない
+//   渦光   : 同、軸の近く
+// 強度は**理想** (同じ開口で透過率 1・位相誤差 0) のピークを 1 とする。偏光・隣接の
+// 結合・1 点の放射の角度依存は含まない。
+struct MetaField {
+    bool    valid = false;
+    bool    angular = false;          // 横軸が角度
+    QVector<QPointF> cut, ideal;      // 横軸 → 強度
+    QVector<QPointF> axial;           // レンズのみ (z → 強度)
+    double  peak = 0.0;               // cut の最大値
+    double  peakPos = 0.0;            // その位置
+    double  fwhm = 0.0, idealFwhm = 0.0;   // 半値全幅 (0 = 範囲内で決まらない)
+    double  unit = 0.0;               // 強度 1 に当たる、規格化前の値
+    double  axialIdealPeak = 0.0;     // レンズ: 理想の光軸上の最大値
+    double  focus_um = 0.0;           // レンズ: 光軸上で最も強い位置
+    double  center = 0.0;             // 渦光: 軸上の強度 (暗いほどよい)
+};
+// lateral = false ならレンズの焦点面の断面 (重い) を省き、光軸上だけ求める
+MetaField metaDesignField(const MetaDesignSpec &s, const MetaDesign &d, bool lateral = true);
+
+// 波長ごとのライブラリ (同じ掃引を複数の波長で解いたもの)
+struct MetaSpectralLibrary {
+    double           freqHz = 0.0;
+    double           exitIndex = 0.0;  // その波長での出射側の屈折率 (0 = 決められない)
+    MetaPhaseLibrary lib;
+    double           incident = 0.0;   // その波長での n_i sinθ_i
+};
+
+// 配置を変えずに別の波長で使ったときの性能
+struct MetaSpectralPoint {
+    double lambda_nm = 0.0;
+    bool   ok = false;         // false = その波長で位相を決められない寸法がある等
+    double position = 0.0;     // レンズ: 光軸上で最も強い位置 [µm]、偏向: 最も強い方向 [°]、
+                               // 渦光: 輪の角度 [°] (軸から、正)
+    // 斜め入射では波長が変わると全体の向きも変わる。レンズ: 焦点の横ずれ [µm]、
+    // 渦光: 輪の中心の方向 [°]、偏向: 0 (position に含まれる)
+    double shift = 0.0;
+    double peak = 0.0;         // そこの強度 (その波長で理想的に設計した場合 = 1)
+};
+QVector<MetaSpectralPoint> metaDesignSpectrum(const MetaDesignSpec &s, const MetaDesign &d,
+                                              const QVector<MetaSpectralLibrary> &libs);
+
+// 層 (1 始まり) の材質 1 の屈折率。分散があればその周波数の値を使う (カーネルの
+// layerEps と同じ式)。無損失の誘電体 (ε > 0、虚部 0) でなければ 0。
+double rcwaLosslessIndex(const OpticalOpts &o, int layer, double freqHz);
+
+// 偏向の 1 周期分 (x 方向に N 個並ぶスーパーセル)。角度は周期 N·p に収まる値
+// (n sinθ = n_i sinθ_i ± λ/(N p)) へ丸める。order = 光を送る回折次数 (+1 / −1)。
+struct MetaSteeringCell {
+    MetaDesignError error = MetaDesignError::None;
+    QVector<double> sizes_nm;
+    double angle_deg = 0.0;        // 丸めた後の角度
+    int    order = 1;
+    double efficiency = 0.0;       // 局所周期近似の見積り
+};
+MetaSteeringCell designSteeringCell(const MetaDesignSpec &s, const MetaPhaseLibrary &lib);
+
+// スーパーセルを o の RCWA 設定へ反映する (0 = 成功、1 = 寸法、2 = 層、
+// 3 = 他の層を繰り返せない)。
+// 横に N 倍長い周期で同じ細かさを保つよう、Nx と格子も N 倍にする。
+// 2D 格子の固有値問題の大きさ 2(2Nx+1)(2Ny+1)。計算時間はほぼ 3 乗で増え、実測で
+// 518 が約 30 秒、2000 は 30 分程度になる。
+constexpr int kMetaMaxCellMatrix = 2000;
+int rcwaMatrixSize(const OpticalOpts &o);
+int applyRcwaMetaSupercell(OpticalOpts &o, int layer, const QVector<double> &sizes_nm);
+
+// レンズの厳密な検証 (grating averaging)。半径 r の付近は角度 atan(r/f) の偏向と
+// みなせるので、いくつかの角度の偏向の 1 周期を orcwa で解き、設計した方向への
+// 透過を開口の面積で平均する。隣の構造との結合が入る。直線偏光では方位によって
+// 偏向の面に対し TE にも TM にもなるので、両者の平均を使う (垂直入射・4 回対称の
+// 構造が前提)。
+//   返り値: 縁より急な角度から順に最大 3 個。空 = 縁の角度でも 1 周期が
+//   maxCells 個を超える。2 個目以降は maxExtra 個以下のものだけ。
+QVector<MetaSteeringCell> metaLensCells(const MetaDesignSpec &s, const MetaPhaseLibrary &lib,
+                                        int maxCells, int maxExtra);
+// samples = (sinθ, 透過率)。θ → 0 では axis (局所周期近似の見積り。寸法が場所で
+// 変わらない極限なので厳密) につなぐ。試料より急な角度は端の値で代用する。
+double metaLensEfficiency(const MetaDesignSpec &s, double axis, QVector<QPointF> samples);
+double metaLensEdgeSin(const MetaDesignSpec &s);      // 縁の sinθ (出射側の媒質中)
+
+// 渦光の同じ検証。半径 r の付近は円周方向への偏向 (n sinθ = |ℓ|λ/(2πr)) と
+// みなせる。レンズと逆に内側ほど急で、縁では 1 周期が長すぎて解けないのが普通
+// なので、解けるうちで最も緩い角度と見積り (θ → 0) の間を直線でつなぐ。位相の
+// 折り返しは 1 周期に 1 か所なので、その損失は sinθ に比例する。
+//   返り値: 緩い (N が大きい) 順に最大 3 個。空 = 縁でも 1 周期が構造 3 個に
+//   満たない (または伝搬しない)、もしくは解ける大きさの 1 周期が無い
+QVector<MetaSteeringCell> metaVortexCells(const MetaDesignSpec &s, const MetaPhaseLibrary &lib,
+                                          int maxCells, int maxExtra);
+// 1 周期が構造 n 個になる半径より内側が開口に占める面積の割合 (0〜1)
+double metaVortexShare(const MetaDesignSpec &s, double n);
+// samples = (sinθ, 透過率)。解いた最も急な角度より内側は、向きを決められないので
+// 透過 0 と数える (控えめな側)。
+double metaVortexEfficiency(const MetaDesignSpec &s, double axis, QVector<QPointF> samples);
+
+// 配置を GDS の多角形にする (図形 = ε1 の領域。円は面積の等しい正 32 角形)。
+GdsLibrary metaDesignToGds(const MetaDesign &d, int metaShape, double crossW_nm);
+
+} // namespace ofd

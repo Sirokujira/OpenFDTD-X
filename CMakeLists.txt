@@ -30,6 +30,9 @@ find_package(Qt6 COMPONENTS Network QUIET)
 option(USE_HDF5   "Enable HDF5 time-series export"            OFF)
 option(USE_LIBIGL "Use libigl for STL import + voxelization"  OFF)
 option(BUILD_TESTS "Build the .ofd round-trip self test"      ON)
+# STEP / IGES の変換ツール ofdx_step2mesh (OpenCASCADE 7.6 以上が要る)。GUI は
+# これをリンクせず QProcess で起動するだけなので、OFF でも GUI は完全に動く
+option(BUILD_STEP2MESH "Build the STEP/IGES to mesh converter (needs OpenCASCADE)" OFF)
 option(BUILD_OPENUWA "Build the OpenUWA standalone underwater app" ON)
 
 if(USE_HDF5)
@@ -51,6 +54,8 @@ endif()
 
 set(CORE_SOURCES
     src/core/Project.cpp
+    src/core/LoadPlacement.cpp
+    src/core/LoadPlacement.h
     src/core/Project.h
     src/core/Domain.h
     # コンポーネントライブラリの部品表とドメイン許可表 (ヘッダのみ)。
@@ -150,6 +155,8 @@ set(CORE_SOURCES
     # (同軸・平行 2 線・等角写像) と突き合わせる
     src/core/EyeDiagram.cpp
     src/core/TransmissionLine.cpp
+    src/core/CoupledLines.cpp
+    src/core/CoupledLines.h
     src/core/TransmissionLine.h
 
     # 受光器 (フォトダイオード) の雑音収支 (ショット / 熱 / RIN) — Qt 非依存。
@@ -166,6 +173,9 @@ set(CORE_SOURCES
     # selftest から解析解 (フレネル / 単層無反射 / 四分の一波長積層) と照合する
     src/optics/ThinFilmStack.cpp
     src/optics/ThinFilmStack.h
+    # ニードル法 (層の挿入による薄膜設計) — ThinFilmTab の最適化設計
+    src/optics/NeedleDesign.cpp
+    src/optics/NeedleDesign.h
 
     # 多層膜の周期記法 (Macleod 記法 `(H L)^12 H`) のパーサ — Qt 非依存
     src/optics/FilmNotation.cpp
@@ -269,6 +279,17 @@ set(CORE_SOURCES
     src/io/CircuitIO.h
     # SPICE ネットリスト (.cir/.sp) の読み取り → 集中定数素子 (R/L/C)。
     # 取り込んだ素子は .ofd の load 行としてカーネルまで届く
+    src/io/GerberIO.cpp
+    src/io/KicadPcb.cpp
+    src/io/PcbBoard.cpp
+    src/io/PcbPeec.cpp
+    src/io/SpiceDeck.cpp
+    src/io/SpiceDeck.h
+    src/io/PcbBoard.h
+    src/io/PcbPeec.h
+    src/io/PhotonicNetlistIO.cpp
+    src/io/PhotonicNetlistIO.h
+    src/io/StrokePath.h
     src/io/SpiceNetlist.cpp
     src/io/SpiceNetlist.h
     src/io/BathymetryIO.cpp
@@ -307,6 +328,9 @@ set(CORE_SOURCES
     # 旧名 StlImporter (型別名として残してある)
     src/io/MeshImporter.cpp
     src/io/MeshImporter.h
+    # STEP / IGES の変換ツール (外部プロセス) の引数・報告・探索
+    src/io/CadConverter.cpp
+    src/io/CadConverter.h
     # 取込メッシュの位相・幾何検査 (重複頂点 / 縮退三角形 / 境界・非多様体辺 /
     # 法線の向き) — Qt Widgets 非依存。GeometryTab「ジオメトリ検査」の検出側の
     # 実体で、selftest から既知メッシュの厳密な期待値と突き合わせる
@@ -399,6 +423,9 @@ set(CORE_SOURCES
     # LensEditorTab のスポットダイアグラム / 光線収差図の計算実体
     src/optics/RayTrace.cpp
     src/optics/RayTrace.h
+    # 実光線追跡による波面収差 (OPD) と Zernike 展開 — LensEditorTab の波面マップ
+    src/optics/Wavefront.cpp
+    src/optics/Wavefront.h
 
     # 非順次 (照明系) モンテカルロ・レイトレーサ — Qt 非依存。
     # IlluminationTab の配光量 (全光束・光学効率・ビーム角・均斉度) の計算実体
@@ -415,6 +442,12 @@ set(CORE_SOURCES
     # orcwa の rcwa_efficiency.csv (書式はカーネルの writer が正)
     src/io/RcwaEfficiency.cpp
     src/io/RcwaEfficiency.h
+    # メタサーフェスの位相ライブラリ (寸法 → 0 次透過率と位相)
+    src/core/MetaPhase.cpp
+    src/core/MetaPhase.h
+    # 位相設計 (場所ごとの寸法の割り当て)
+    src/core/MetaDesign.cpp
+    src/core/MetaDesign.h
     # 参照データの (x, y) CSV — 検証タブと tidy3d タブで共有
     src/io/SeriesCsv.cpp
     src/io/SeriesCsv.h
@@ -452,6 +485,9 @@ set(GUI_SOURCES
 
     src/widgets/SectionBox.cpp
     src/widgets/SectionBox.h
+    # 表示中のタブを計算書 (HTML / PDF) にする
+    src/widgets/TabReport.cpp
+    src/widgets/TabReport.h
     src/widgets/MiniPlot.cpp
     src/widgets/OfdPreviewDialog.cpp
     src/widgets/RefractiveIndexDialog.cpp
@@ -496,6 +532,10 @@ set(GUI_SOURCES
     src/tabs/Post1Tab.h
     src/tabs/Post2Tab.cpp
     src/tabs/Post2Tab.h
+    src/tabs/MetaPhasePanel.cpp
+    src/tabs/MetaPhasePanel.h
+    src/tabs/MetaDesignPanel.cpp
+    src/tabs/MetaDesignPanel.h
     src/tabs/OpticalTab.cpp
     src/tabs/OpticalTab.h
     src/tabs/AcousticTab.cpp
@@ -657,6 +697,31 @@ else()
 endif()
 
 # ── 本体 GUI ────────────────────────────────────────────────────────────────
+# ── STEP / IGES 変換ツール (任意) ───────────────────────────────────────────
+if(BUILD_STEP2MESH)
+    # OCCT の版ファイルは完全一致しか認めないので、下限はここで確かめる
+    find_package(OpenCASCADE REQUIRED)
+    if("${OpenCASCADE_MAJOR_VERSION}.${OpenCASCADE_MINOR_VERSION}" VERSION_LESS 7.6)
+        message(FATAL_ERROR "BUILD_STEP2MESH needs OpenCASCADE 7.6 or later")
+    endif()
+    # OCCT 7.8 で交換用ツールキットの名前が変わった (TKSTEP → TKDESTEP)
+    if(TARGET TKDESTEP)
+        set(OFDX_OCCT_LIBS TKDESTEP TKDEIGES)
+    else()
+        set(OFDX_OCCT_LIBS TKXDESTEP TKXDEIGES TKSTEP TKIGES)
+    endif()
+    list(APPEND OFDX_OCCT_LIBS TKXSBase TKXCAF TKLCAF TKCDF TKMesh TKBO TKPrim
+        TKTopAlgo TKGeomAlgo TKBRep TKG3d TKMath TKernel)
+    function(ofdx_link_occt target)
+        target_include_directories(${target} SYSTEM PRIVATE ${OpenCASCADE_INCLUDE_DIR})
+        target_link_libraries(${target} PRIVATE ${OFDX_OCCT_LIBS})
+        # Qt 非依存なので moc を通さない
+        set_target_properties(${target} PROPERTIES AUTOMOC OFF)
+    endfunction()
+    add_executable(ofdx_step2mesh tools/step2mesh/step2mesh.cpp)
+    ofdx_link_occt(ofdx_step2mesh)
+endif()
+
 qt_add_executable(openfdtd_x src/main.cpp)
 target_link_libraries(openfdtd_x PRIVATE ofdx_gui)
 
@@ -705,6 +770,9 @@ add_library(ofdx_acoustic_core STATIC
     # 低域 FDTD + 高域 幾何音響 のハイブリッド RIR 合成 (音源パルスの
     # 逆フィルタ + 相補な線形位相クロスオーバー)
     src/acoustics/core/HybridRir.cpp
+    # 統計モデルの受聴位置 RIR (直接音 + 離散反射 + 帯域別指数減衰の拡散音)
+    # — ホール解析タブの「各席の可聴化」が使う
+    src/acoustics/core/StatisticalRir.cpp
     src/acoustics/core/Fft.cpp
     src/acoustics/core/FormantEstimator.cpp
     src/acoustics/core/VocalAnalyzer.cpp
@@ -829,6 +897,7 @@ if(BUILD_TESTS)
         vocal
         schroeder
         wav
+        statrir
     )
     foreach(_t IN LISTS OFDX_ACOUSTIC_TESTS)
         add_executable(ofdx_test_${_t} tests/acoustics/test_${_t}.cpp)
@@ -898,6 +967,116 @@ if(BUILD_TESTS)
         MACOSX_BUNDLE    OFF
     )
     add_test(NAME roomac.fitzroy COMMAND ofdx_test_fitzroy)
+
+    # EMC / 屋外騒音 / 遮音設計の計算書 (タブを実際に動かして書き出す)
+    qt_add_executable(ofdx_test_tab_report tests/test_tab_report.cpp)
+    target_include_directories(ofdx_test_tab_report PRIVATE src)
+    target_link_libraries(ofdx_test_tab_report PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_tab_report PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME report.tab_report COMMAND ofdx_test_tab_report)
+    if(UNIX)
+        set_tests_properties(report.tab_report PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # 回路・光回路のファイル (GDS 階層 / KiCad / Gerber / ネットリスト) の取込
+    qt_add_executable(ofdx_test_circuit_files tests/test_circuit_files.cpp)
+    target_include_directories(ofdx_test_circuit_files PRIVATE src)
+    target_link_libraries(ofdx_test_circuit_files PRIVATE ofdx_gui)
+    target_compile_definitions(ofdx_test_circuit_files PRIVATE
+        OFDX_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    set_target_properties(ofdx_test_circuit_files PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME import.circuit_files COMMAND ofdx_test_circuit_files)
+    if(UNIX)
+        set_tests_properties(import.circuit_files PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # SPICE の実行 (等価回路の挿入。PATH に ngspice があれば実行まで)
+    qt_add_executable(ofdx_test_spice_deck tests/test_spice_deck.cpp)
+    target_include_directories(ofdx_test_spice_deck PRIVATE src)
+    target_link_libraries(ofdx_test_spice_deck PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_spice_deck PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME circuit.spice_deck COMMAND ofdx_test_spice_deck)
+    if(UNIX)
+        set_tests_properties(circuit.spice_deck PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # 結合線路のクロストーク (core/CoupledLines)
+    qt_add_executable(ofdx_test_coupled_lines tests/test_coupled_lines.cpp)
+    target_include_directories(ofdx_test_coupled_lines PRIVATE src)
+    target_link_libraries(ofdx_test_coupled_lines PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_coupled_lines PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME circuit.coupled_lines COMMAND ofdx_test_coupled_lines)
+    if(UNIX)
+        set_tests_properties(circuit.coupled_lines PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # 基板 → PEEC の導体網 (接続・直流抵抗。OFDX_PEEC_BIN があれば実カーネルも)
+    qt_add_executable(ofdx_test_pcb_peec tests/test_pcb_peec.cpp)
+    target_include_directories(ofdx_test_pcb_peec PRIVATE src)
+    target_link_libraries(ofdx_test_pcb_peec PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_pcb_peec PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME import.pcb_peec COMMAND ofdx_test_pcb_peec)
+    if(UNIX)
+        set_tests_properties(import.pcb_peec PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # 形状タブの部品ごとの材料割当と小部品の除外 (タブを実際に動かす)
+    qt_add_executable(ofdx_test_part_assignment tests/test_part_assignment.cpp)
+    target_include_directories(ofdx_test_part_assignment PRIVATE src)
+    target_link_libraries(ofdx_test_part_assignment PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_part_assignment PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME geometry.part_assignment COMMAND ofdx_test_part_assignment)
+    if(UNIX)      # 画面の無い環境でも動くように (Windows は既定のまま)
+        set_tests_properties(geometry.part_assignment PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # STEP / IGES の変換を通しで見る: 体積が閉形式で分かる CAD を作り、
+    # ツールで変換し、GUI と同じ MeshImporter / MeshDiagnostics で読んで比べる
+    if(BUILD_STEP2MESH)
+        add_executable(ofdx_make_cad_samples tests/make_cad_samples.cpp)
+        ofdx_link_occt(ofdx_make_cad_samples)
+        qt_add_executable(ofdx_test_step2mesh tests/test_step2mesh.cpp)
+        target_include_directories(ofdx_test_step2mesh PRIVATE src)
+        target_link_libraries(ofdx_test_step2mesh PRIVATE ofdx_gui)
+        set_target_properties(ofdx_test_step2mesh PROPERTIES
+            WIN32_EXECUTABLE OFF
+            MACOSX_BUNDLE    OFF
+        )
+        # 色のある STEP を実際のタブへ取り込む (割当の方式「色から」)
+        add_test(NAME geometry.part_colors COMMAND ofdx_test_part_assignment
+            $<TARGET_FILE:ofdx_step2mesh> $<TARGET_FILE:ofdx_make_cad_samples>)
+        if(UNIX)
+            set_tests_properties(geometry.part_colors PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        endif()
+        add_test(NAME cad.step2mesh COMMAND ofdx_test_step2mesh
+            $<TARGET_FILE:ofdx_step2mesh> $<TARGET_FILE:ofdx_make_cad_samples>
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cad)
+    endif()
 
     # Runner の MPI 統合テスト (実カーネルを mpiexec 経由で起動する)。
     # selftest は Runner の純関数だけを見るので、実際に mpiexec を起動して

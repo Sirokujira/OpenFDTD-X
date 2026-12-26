@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QSet>
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include <functional>
 #include <cstdio>
@@ -75,6 +76,8 @@
 #include "optics/MaterialDispersion.h"
 #include "optics/FilmNotation.h"
 #include "optics/ThinFilmStack.h"
+#include "optics/NeedleDesign.h"
+#include "io/CadConverter.h"
 #include "core/RirAutoAssign.h"
 #include "core/RoomAcoustics.h"
 #include "core/FdtdVerification.h"
@@ -108,6 +111,10 @@
 #include "core/SeriesCompare.h"
 #include "em/Directivity.h"
 #include "io/RcwaEfficiency.h"
+#include "core/MetaPhase.h"
+#include "core/MetaDesign.h"
+#include <QEventLoop>
+#include <complex>
 #include "io/SeriesCsv.h"
 #include "io/BandSpectrumCsv.h"
 #include "optics/DispersionModels.h"
@@ -118,6 +125,7 @@
 #include "io/Tidy3dExporter.h"
 #include "optics/IlluminationTrace.h"
 #include "optics/RayTrace.h"
+#include "optics/Wavefront.h"
 #include "optics/SeidelAberration.h"
 #include "core/SolverSelection.h"
 #include "em/SarMetrics.h"
@@ -819,7 +827,34 @@ static void compareProjects(const Project &a, const Project &b)
               nearlyEq(x.fill, y.fill) &&
               nearlyEq(x.thickness_nm, y.thickness_nm),
               "rcwalayer params round-trip");
+        check(nearlyEq(x.eps1i, y.eps1i) && nearlyEq(x.eps2i, y.eps2i) &&
+              nearlyEq(x.fill_y, y.fill_y),
+              "rcwalayer loss / fill_y round-trip");
     }
+    check(oa.rcwa2d == ob.rcwa2d, "rcwa 2D flag round-trip");
+    check(nearlyEq(oa.rcwaTheta_deg, ob.rcwaTheta_deg) &&
+          nearlyEq(oa.rcwaPhi_deg, ob.rcwaPhi_deg),
+          "rcwa incidence round-trip");
+    check(oa.rcwaPoles.size() == ob.rcwaPoles.size(),
+          "rcwadispersion count round-trip");
+    for (int i = 0; i < qMin(oa.rcwaPoles.size(), ob.rcwaPoles.size()); ++i) {
+        const RcwaPole &x = oa.rcwaPoles[i], &y = ob.rcwaPoles[i];
+        check(x.layer == y.layer && x.side == y.side &&
+              nearlyEq(x.einf, y.einf) && nearlyEq(x.ae_rad_s, y.ae_rad_s) &&
+              nearlyEq(x.be_rad_s, y.be_rad_s) &&
+              nearlyEq(x.ce_rad_s, y.ce_rad_s),
+              "rcwadispersion params round-trip");
+    }
+    check(oa.rcwaShapes.size() == ob.rcwaShapes.size(),
+          "rcwashape count round-trip");
+    for (int i = 0; i < qMin(oa.rcwaShapes.size(), ob.rcwaShapes.size()); ++i) {
+        const RcwaShape &x = oa.rcwaShapes[i], &y = ob.rcwaShapes[i];
+        check(x.layer == y.layer && x.ellipse == y.ellipse && x.rect == y.rect &&
+              nearlyEq(x.cx_nm, y.cx_nm) && nearlyEq(x.cy_nm, y.cy_nm) &&
+              nearlyEq(x.rx_nm, y.rx_nm) && nearlyEq(x.ry_nm, y.ry_nm),
+              "rcwashape params round-trip");
+    }
+    check(oa.rcwaRaster == ob.rcwaRaster, "rcwaraster round-trip");
 }
 
 
@@ -2203,6 +2238,41 @@ static void testOperaAcousticSettings()
                       "schema: 版が違っても中身が同じなら結果は同一 "
                       "(読み手は版で分岐しない)");
             }
+
+            // 1.0 → 1.1 の書き戻しでも、他ツールが書いた未知キーは
+            // 逐語で残る (版の更新が ofdxExtra 差分を壊さないこと)
+            QTemporaryFile extra;
+            extra.setFileTemplate(QDir::tempPath() + "/ofdx_schema_x_XXXXXX.ofdx");
+            if (extra.open()) {
+                extra.write("{ \"schemaVersion\": \"1.0\","
+                            "  \"domain\": \"acoustic\", \"future_key\": 42 }");
+                extra.flush();
+                Project s;
+                check(OfdxIO::load(extra.fileName(), s),
+                      "schema: 未知キーつき 1.0 ファイルを読める");
+                const QByteArray re = OfdxIO::serialize(s);
+                check(re.contains("\"schemaVersion\": \"1.1\""),
+                      "schema: 未知キーがあっても 1.1 へ上がる");
+                check(QJsonDocument::fromJson(re).object()
+                          .value("future_key").toInt() == 42,
+                      "schema: 版の更新で未知キーを失わない");
+            }
+        }
+
+        // 未知の将来バージョンも「読める範囲で読む」(版で分岐しないことの
+        // 裏返し — 知らない版を拒否しないこと)
+        QTemporaryFile future;
+        future.setFileTemplate(QDir::tempPath() + "/ofdx_schema_f_XXXXXX.ofdx");
+        if (future.open()) {
+            future.write("{ \"schemaVersion\": \"9.9\", \"domain\": \"acoustic\","
+                         "  \"acoustic\": { \"opera_analysis\": {"
+                         "      \"enabled\": true, \"band_mode\": 1 } } }");
+            future.flush();
+            Project t;
+            check(OfdxIO::load(future.fileName(), t),
+                  "schema: 未知の将来版でも読み込みは成功する");
+            check(t.operaAcoustic().enabled && t.operaAcoustic().bandMode == 1,
+                  "schema: 未知の将来版でもキーの中身は読める");
         }
     }
 }
@@ -3511,6 +3581,39 @@ static void testAudioEditEngine()
         // 4800 + round(4410·160/147) − 480 = 9120
         check(std::llabs((long long)cc.sampleCount() - 9120) <= 1,
               "crossfade length after resampling");
+        // 変換できる fs 比なら error は空 (呼び出し側の失敗判定が誤爆しない)。
+        // 事前に入っていた文字列も消す (前回の失敗理由を持ち越さない)
+        {
+            std::string err = "stale";
+            const AudioBuffer ok = crossfadeConcat(a48, b441, 0.01, &err);
+            check(err.empty(), "crossfade convertible fs leaves error empty");
+            check(ok.sampleCount() == cc.sampleCount(),
+                  "crossfade with error arg gives the same result");
+        }
+        // 変換できない fs 比 (96001 Hz → 48000 Hz: 比 48000/96001 は素因数に
+        // 分けられず 1 段の上限 65536 を超える) では**結合しない**。b を
+        // a の fs のまま並べると音程・速度が黙ってずれる (約 2 倍速)。
+        // 整数 fs の実 WAV でも起こる比なので、非整数 fs だけの話ではない
+        {
+            const AudioBuffer b96001 =
+                generateSignal(SignalKind::Sine, 1000, 0, 0.1, 0.5, 96001.0);
+            std::string err;
+            const AudioBuffer bad = crossfadeConcat(a48, b96001, 0.01, &err);
+            check(!err.empty(), "crossfade unconvertible fs reports error");
+            check(err.find("96001") != std::string::npos,
+                  "crossfade error names the offending fs");
+            bool same = bad.sampleRateHz == a48.sampleRateHz &&
+                        bad.channelCount() == a48.channelCount() &&
+                        bad.sampleCount() == a48.sampleCount();
+            for (std::size_t c = 0; same && c < a48.channelCount(); ++c)
+                same = bad.channels[c] == a48.channels[c];
+            check(same, "crossfade unconvertible fs returns a bit-identical "
+                        "(no wrong-speed append)");
+            // error を受け取らない呼び出しでも誤速度の結合はしない
+            const AudioBuffer bad2 = crossfadeConcat(a48, b96001, 0.01);
+            check(bad2.sampleCount() == a48.sampleCount(),
+                  "crossfade unconvertible fs without error arg still refuses");
+        }
         // チャンネル数不一致は多い方に合わせ、モノは複製する
         AudioBuffer st2;
         st2.sampleRateHz = 1000.0;
@@ -4259,6 +4362,94 @@ static void testAudioEditEngine()
 // QtAcousticAdapter は calibrationState==Absolute のときだけオフセットを
 // 分析コアへ渡す。Relative / Uncalibrated では 0 (未校正なのに SPL が
 // ずれるのを防ぐ — CLAUDE.md 絶対規則 6)。RIR / 歌声の両経路で同じ規則。
+// 歌声分析の非同期化 (VocalAnalysisTab) — 完了時に「実行中に入力が
+// 変わったか」を判定する QtAcousticAdapter::vocalInputsEqual の検査。
+// 分析が読む設定の変化は必ず検出し (偽の「同じ」は古い結果を今の設定の
+// 結果として見せる)、読まない設定の変化では結果を捨てない (他タブの編集で
+// 毎回破棄されると非同期化が台無し)。後者は実ファイルの分析結果が実際に
+// 一致することまで確かめる。
+static void testVocalInputsEqual()
+{
+    g_file = "vocal-async";
+    using acoustics::AudioBuffer;
+    using audioedit::SignalKind;
+
+    OperaAcousticSettings base;
+    base.voicePath = "/tmp/aria.wav";
+    base.calibrationState = 0;           // Absolute (オフセットが効く)
+    base.calibrationOffsetDb = 94.0;
+    check(QtAcousticAdapter::vocalInputsEqual(base, base),
+          "vocal-eq: reflexive");
+
+    // 分析が読む設定 — どれが変わっても「違う」
+    {
+        OperaAcousticSettings t = base; t.voicePath = "/tmp/other.wav";
+        check(!QtAcousticAdapter::vocalInputsEqual(base, t), "vocal-eq: voicePath");
+        t = base; t.channelMode = 0;
+        check(!QtAcousticAdapter::vocalInputsEqual(base, t), "vocal-eq: channelMode");
+        t = base; t.voiceType = 3;
+        check(!QtAcousticAdapter::vocalInputsEqual(base, t), "vocal-eq: voiceType");
+        t = base; t.vocalF0MinHz = 120.0;
+        check(!QtAcousticAdapter::vocalInputsEqual(base, t), "vocal-eq: f0 min");
+        t = base; t.vocalF0MaxHz = 900.0;
+        check(!QtAcousticAdapter::vocalInputsEqual(base, t), "vocal-eq: f0 max");
+        t = base; t.calibrationState = 2;
+        check(!QtAcousticAdapter::vocalInputsEqual(base, t),
+              "vocal-eq: calibration state");
+        t = base; t.calibrationOffsetDb = 90.0;   // Absolute なので効く
+        check(!QtAcousticAdapter::vocalInputsEqual(base, t),
+              "vocal-eq: offset matters when Absolute");
+    }
+    // 分析が読まない設定 — 変わっても「同じ」(結果を捨てない)
+    {
+        OperaAcousticSettings t = base;
+        t.rirPath = "/tmp/hall.wav";
+        t.bandMode = 3;
+        t.directSoundMethod = 0;
+        t.noiseCorrection = !base.noiseCorrection;
+        t.stConditionDeclared = true;
+        t.auralizationDryFile = "/tmp/dry.wav";
+        t.solverThreads = 16;
+        check(QtAcousticAdapter::vocalInputsEqual(base, t),
+              "vocal-eq: unrelated (RIR / auralization / solver) edits ignored");
+        // Relative / Uncalibrated ではオフセットは分析に渡らない (0 に落ちる)
+        OperaAcousticSettings r1 = base, r2 = base;
+        r1.calibrationState = r2.calibrationState = 1;
+        r2.calibrationOffsetDb = 10.0;
+        check(QtAcousticAdapter::vocalInputsEqual(r1, r2),
+              "vocal-eq: unused offset ignored when not Absolute");
+    }
+
+    // 「同じ」と判定した 2 つの設定で、実ファイルの分析結果が実際に一致する
+    QTemporaryDir dir;
+    check(dir.isValid(), "vocal-eq: temp dir");
+    if (!dir.isValid()) return;
+    const QString wav = dir.filePath("voice.wav");
+    const AudioBuffer v =
+        audioedit::generateSignal(SignalKind::Sine, 220.0, 0, 1.0, 0.3, 48000.0);
+    check(acoustics::writeWavFile(wav.toStdString(), v).success(),
+          "vocal-eq: voice written");
+    OperaAcousticSettings a = base;
+    a.voicePath = wav;
+    OperaAcousticSettings b = a;
+    b.rirPath = "/tmp/hall.wav";
+    b.bandMode = 2;
+    check(QtAcousticAdapter::vocalInputsEqual(a, b), "vocal-eq: pair is equal");
+    const auto ra = QtAcousticAdapter::analyzeVocalFile(a.voicePath, a);
+    const auto rb = QtAcousticAdapter::analyzeVocalFile(b.voicePath, b);
+    check(ra.success() && rb.success(), "vocal-eq: both analyses succeed");
+    if (ra.success() && rb.success()) {
+        const acoustics::VocalAnalysisResult &x = ra.value(), &y = rb.value();
+        check(x.voicedFrameCount == y.voicedFrameCount
+                  && x.f0MedianHz.valid == y.f0MedianHz.valid
+                  && x.f0MedianHz.value == y.f0MedianHz.value
+                  && x.hnrDb.value == y.hnrDb.value,
+              "vocal-eq: equal inputs give bit-identical results");
+        check(x.f0MedianHz.valid && std::fabs(x.f0MedianHz.value - 220.0) < 2.0,
+              "vocal-eq: analysis really ran (F0 median ~220 Hz)");
+    }
+}
+
 static void testCalibrationOffsetGate()
 {
     g_file = "calib-offset";
@@ -5510,6 +5701,1457 @@ static void testOnnActivation()
     }
 }
 
+// RCWA の拡張キー (OpenRCWA の 2D 格子・損失・分散) — .ofd/.ofdx 永続化。
+// キー仕様は OpenRCWA/sol/input_data.c が正:
+//   rcwa           = <Nx> <Λx[m]> [<Ny> <Λy[m]>]
+//   rcwalayer      = <eps1r> <eps2r> <fill> <厚さ[m]> [<eps1i> <eps2i> [<fill_y>]]
+//   rcwadispersion = <layer> <side> <einf> <ae> <be> <ce>   [rad/s]
+// 既定値のままなら .ofd / .ofdx の出力は従来と 1 バイトも変えない。
+static void testRcwaExtensions()
+{
+    g_file = "rcwa-ext";
+    auto stack3 = [] {
+        return QVector<RcwaLayer>{ RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                                   RcwaLayer{ 4.0, 1.0, 0.5, 200.0 },
+                                   RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+    };
+
+    // (a) 妥当性: 損失のある金属 (実部負・虚部正) は有効、利得 (虚部負) は無効
+    {
+        RcwaLayer metal{ -17.74, -17.74, 0.5, 30.0 };
+        metal.eps1i = metal.eps2i = 0.18;
+        check(isValidRcwaLayer(metal), "rcwa-ext: lossy metal layer valid");
+        RcwaLayer gain{ 2.25, 2.25, 0.5, 30.0 };
+        gain.eps1i = -0.1;
+        check(!isValidRcwaLayer(gain), "rcwa-ext: gain (negative imag) invalid");
+        RcwaLayer lossless{ -1.0, 2.25, 0.5, 0.0 };
+        check(!isValidRcwaLayer(lossless),
+              "rcwa-ext: negative real eps without loss still invalid");
+        RcwaLayer fy{ 1.0, 1.0, 0.5, 0.0 };
+        fy.fill_y = 1.5;
+        check(!isValidRcwaLayer(fy), "rcwa-ext: fill_y > 1 invalid");
+        fy.fill_y = 0.0;
+        check(isValidRcwaLayer(fy), "rcwa-ext: fill_y 0 valid");
+        RcwaPole q;                     // 既定: 層 1, eps1, einf=1
+        check(isValidRcwaPole(q, 3), "rcwa-ext: default pole valid");
+        q.layer = 4;
+        check(!isValidRcwaPole(q, 3), "rcwa-ext: pole layer out of range invalid");
+        q.layer = 2; q.side = 3;
+        check(!isValidRcwaPole(q, 3), "rcwa-ext: pole side 3 invalid");
+        q.side = 2; q.be_rad_s = -1.0;
+        check(!isValidRcwaPole(q, 3), "rcwa-ext: pole negative be (gain) invalid");
+        q.be_rad_s = 0.0; q.ce_rad_s = -1.0;
+        check(!isValidRcwaPole(q, 3), "rcwa-ext: pole negative ce invalid");
+    }
+
+    // (b) 既定値のままなら出力は従来どおり (1D・虚部なし・分散なし)
+    {
+        Project p;
+        OpticalOpts &o = p.optical();
+        o.solver = OpticalSolver::RCWA;
+        o.rcwaNx = 5;
+        o.rcwaPeriodX = 300.0;
+        o.rcwaNy = 7;                   // rcwa2d=false なら書かれない
+        o.rcwaPeriodY = 400.0;
+        o.rcwaLayerList = stack3();
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("\nrcwa = 5 3e-07\n"),
+              "rcwa-ext: 1D rcwa line unchanged by default");
+        check(out.contains("\nrcwalayer = 4 1 0.5 2e-07\n"),
+              "rcwa-ext: rcwalayer line unchanged by default");
+        check(!out.contains("rcwadispersion"),
+              "rcwa-ext: no rcwadispersion line by default");
+    }
+
+    // (c) 損失 (虚部) は組で書き、fill_y は既定なら書かない
+    {
+        Project p;
+        OpticalOpts &o = p.optical();
+        o.solver = OpticalSolver::RCWA;
+        o.rcwaNx = 5;
+        o.rcwaPeriodX = 300.0;
+        o.rcwaLayerList = stack3();
+        o.rcwaLayerList[1].eps1i = 0.25;
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("\nrcwa = 5 3e-07\n"), "rcwa-ext: lossy layer keeps 1D");
+        check(out.contains("\nrcwalayer = 4 1 0.5 2e-07 0.25 0\n"),
+              "rcwa-ext: imaginary parts written as a pair");
+        check(out.contains("\nrcwalayer = 1 1 0.5 0\n"),
+              "rcwa-ext: lossless layer line unchanged");
+    }
+
+    // (d) 2D: fill_y < 1 の層があれば Ny Λy を書く (rcwa2d に関わらず)
+    {
+        Project p;
+        OpticalOpts &o = p.optical();
+        o.solver = OpticalSolver::RCWA;
+        o.rcwaNx = 4;
+        o.rcwaNy = 3;
+        o.rcwaPeriodX = 500.0;
+        o.rcwaPeriodY = 400.0;
+        o.rcwaLayerList = stack3();
+        o.rcwaLayerList[1].fill_y = 0.6;
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("\nrcwa = 4 5e-07 3 4e-07\n"),
+              "rcwa-ext: fill_y < 1 forces 2D rcwa line");
+        check(out.contains("\nrcwalayer = 4 1 0.5 2e-07 0 0 0.6\n"),
+              "rcwa-ext: fill_y written after the imaginary pair");
+
+        // rcwa2d だけを立てても 2D (層は y 一様のまま)
+        o.rcwaLayerList = stack3();
+        o.rcwa2d = true;
+        const QString out2 = OfdIO::serialize(p);
+        check(out2.contains("\nrcwa = 4 5e-07 3 4e-07\n"),
+              "rcwa-ext: 2D flag writes Ny and period_y");
+        check(out2.contains("\nrcwalayer = 4 1 0.5 2e-07\n"),
+              "rcwa-ext: y-uniform layers keep the short form in 2D");
+
+        // FMM は x/y とも fmmHarmonics
+        o.solver = OpticalSolver::FMM;
+        o.fmmHarmonics = 9;
+        check(OfdIO::serialize(p).contains("\nrcwa = 9 5e-07 9 4e-07\n"),
+              "rcwa-ext: FMM 2D uses fmmHarmonics for both axes");
+    }
+
+    // (e) 分散極: rcwadispersion 行。不正な極があれば RCWA 設定を丸ごと出さない
+    {
+        Project p;
+        OpticalOpts &o = p.optical();
+        o.solver = OpticalSolver::RCWA;
+        o.rcwaNx = 2;
+        o.rcwaPeriodX = 500.0;
+        o.rcwaLayerList = stack3();
+        RcwaPole q;
+        q.layer = 2; q.side = 1; q.einf = 1.0;
+        q.ae_rad_s = 1.36e16; q.be_rad_s = 3.0e13; q.ce_rad_s = 0.0;
+        o.rcwaPoles = { q };
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("\nrcwadispersion = 2 1 1 1.36e+16 3e+13 0\n"),
+              "rcwa-ext: rcwadispersion line emitted");
+        check(out.indexOf("rcwadispersion") > out.lastIndexOf("rcwalayer"),
+              "rcwa-ext: rcwadispersion written after the layers");
+        check(out.startsWith("OpenRCWA 4 2\n"), "rcwa-ext: header stays OpenRCWA");
+
+        o.rcwaPoles[0].layer = 9;       // 範囲外
+        Project legacy;
+        legacy.optical().solver = OpticalSolver::RCWA;
+        legacy.optical().rcwaNx = 2;
+        legacy.optical().rcwaPeriodX = 500.0;
+        check(OfdIO::serialize(p) == OfdIO::serialize(legacy),
+              "rcwa-ext: invalid pole keeps output byte-identical (no RCWA)");
+        check(!isValidRcwaConfig(o.rcwaLayerList, o.rcwaPoles),
+              "rcwa-ext: config with an invalid pole is invalid");
+    }
+
+    // (f) .ofd の読み込み → 再シリアライズで一致 (2D / 損失 / 分散)
+    {
+        const QString text =
+            "OpenRCWA 4 2\n"
+            "rcwa = 4 5.0e-7 3 4.0e-7\n"
+            "rcwalayer = 1.0 1.0 0.5 0\n"
+            "rcwalayer = 2.25 1.0 0.6 2.0e-7 0.1 0 0.4\n"
+            "rcwalayer = 2.25 2.25 0.5 0\n"
+            "rcwadispersion = 2 1 1.0 1.36e16 3.0e13 0.0\n"
+            "rcwadispersion = 2 2 2.0 3.0e15 2.0e14 4.0e15\n"
+            "end\n";
+        Project p;
+        QString err;
+        check(OfdIO::parse(text, p, &err), "rcwa-ext: parse extended rcwa file");
+        const OpticalOpts &o = p.optical();
+        check(o.rcwa2d && o.rcwaNx == 4 && o.rcwaNy == 3 &&
+              nearlyEq(o.rcwaPeriodX, 500.0) && nearlyEq(o.rcwaPeriodY, 400.0),
+              "rcwa-ext: 2D rcwa line parsed (m -> nm)");
+        check(o.rcwaLayerList.size() == 3, "rcwa-ext: three layers parsed");
+        if (o.rcwaLayerList.size() == 3)
+            check(nearlyEq(o.rcwaLayerList[1].eps1i, 0.1) &&
+                  nearlyEq(o.rcwaLayerList[1].eps2i, 0.0) &&
+                  nearlyEq(o.rcwaLayerList[1].fill_y, 0.4) &&
+                  nearlyEq(o.rcwaLayerList[0].fill_y, 1.0),
+                  "rcwa-ext: imaginary parts and fill_y parsed");
+        check(o.rcwaPoles.size() == 2, "rcwa-ext: two poles parsed");
+        if (o.rcwaPoles.size() == 2)
+            check(o.rcwaPoles[1].layer == 2 && o.rcwaPoles[1].side == 2 &&
+                  nearlyEq(o.rcwaPoles[1].einf, 2.0) &&
+                  nearlyEq(o.rcwaPoles[1].ae_rad_s, 3.0e15) &&
+                  nearlyEq(o.rcwaPoles[1].be_rad_s, 2.0e14) &&
+                  nearlyEq(o.rcwaPoles[1].ce_rad_s, 4.0e15),
+                  "rcwa-ext: pole parameters parsed");
+        check(p.extraLines().isEmpty(),
+              "rcwa-ext: extended keys not duplicated into extraLines");
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("\nrcwa = 4 5e-07 3 4e-07\n") &&
+              out.contains("\nrcwalayer = 2.25 1 0.6 2e-07 0.1 0 0.4\n") &&
+              out.contains("\nrcwadispersion = 2 2 2 3e+15 2e+14 4e+15\n"),
+              "rcwa-ext: reserialize keeps the extended keys");
+        Project p2;
+        check(OfdIO::parse(out, p2, &err), "rcwa-ext: reparse");
+        compareProjects(p, p2);
+    }
+
+    // (g) .ofdx: 新キーのラウンドトリップ / 既定値ならキーを書かない / 旧ファイル互換
+    {
+        Project p1;
+        OpticalOpts &o = p1.optical();
+        o.solver = OpticalSolver::RCWA;
+        o.rcwaLayerList = stack3();
+        const QJsonObject plain = QJsonDocument::fromJson(OfdxIO::serialize(p1))
+                                      .object().value("optical").toObject()
+                                      .value("rcwa").toObject();
+        check(!plain.contains("two_d") && !plain.contains("dispersion"),
+              "rcwa-ext ofdx: no new rcwa keys by default");
+        check(!plain.value("layer_list").toArray().at(1).toObject().contains("eps1i") &&
+              !plain.value("layer_list").toArray().at(1).toObject().contains("fill_y"),
+              "rcwa-ext ofdx: no new layer keys by default");
+
+        o.rcwa2d = true;
+        o.rcwaLayerList[1].eps1i = 0.3;
+        o.rcwaLayerList[1].fill_y = 0.7;
+        RcwaPole q;
+        q.layer = 2; q.side = 2; q.ae_rad_s = 1e15; q.be_rad_s = 1e13;
+        o.rcwaPoles = { q };
+        QTemporaryFile f;
+        f.setFileTemplate(QDir::tempPath() + "/ofdx_rcwa_ext_XXXXXX.ofdx");
+        if (f.open()) {
+            check(OfdxIO::save(f.fileName(), p1), "rcwa-ext ofdx save");
+            Project p2;
+            check(OfdxIO::load(f.fileName(), p2), "rcwa-ext ofdx load");
+            const OpticalOpts &r = p2.optical();
+            check(r.rcwa2d, "rcwa-ext ofdx 2D flag");
+            check(r.rcwaLayerList.size() == 3 &&
+                  nearlyEq(r.rcwaLayerList[1].eps1i, 0.3) &&
+                  nearlyEq(r.rcwaLayerList[1].fill_y, 0.7),
+                  "rcwa-ext ofdx layer loss / fill_y");
+            check(r.rcwaPoles.size() == 1 && r.rcwaPoles[0].layer == 2 &&
+                  r.rcwaPoles[0].side == 2 &&
+                  nearlyEq(r.rcwaPoles[0].ae_rad_s, 1e15) &&
+                  nearlyEq(r.rcwaPoles[0].be_rad_s, 1e13),
+                  "rcwa-ext ofdx poles");
+        }
+
+        QTemporaryFile old;
+        old.setFileTemplate(QDir::tempPath() + "/ofdx_rcwa_ext_old_XXXXXX.ofdx");
+        if (old.open()) {
+            old.write("{ \"schemaVersion\": \"1.0\", \"domain\": \"optical\","
+                      "  \"optical\": { \"solver\": 1, \"rcwa\": { \"nx\": 5,"
+                      "   \"layer_list\": [ {\"eps1\": 1, \"eps2\": 1, \"fill\": 0.5,"
+                      "   \"thickness_nm\": 0} ] } } }");
+            old.flush();
+            Project p3;
+            check(OfdxIO::load(old.fileName(), p3), "rcwa-ext legacy ofdx load");
+            const OpticalOpts &r = p3.optical();
+            check(!r.rcwa2d && r.rcwaPoles.isEmpty() &&
+                  r.rcwaLayerList.size() == 1 &&
+                  r.rcwaLayerList[0].eps1i == 0.0 &&
+                  r.rcwaLayerList[0].fill_y == 1.0,
+                  "rcwa-ext legacy ofdx leaves new fields at defaults");
+        }
+    }
+}
+
+// RCWA / FMM の入射角 (rcwaincidence = θ φ)。FDTD の平面波 (planewave) とは
+// θ の意味が違う (planewave は波が来る方向で既定 θ = 90°、RCWA は法線からの
+// 入射角で −90 < θ < 90) ので、別のキー・別のモデルで持つ。
+static void testRcwaIncidence()
+{
+    g_file = "rcwa-inc";
+    auto rcwaProject = [](Project &p) {
+        OpticalOpts &o = p.optical();
+        o.solver = OpticalSolver::RCWA;
+        o.rcwaNx = 5;
+        o.rcwaPeriodX = 300.0;
+        o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                            RcwaLayer{ 4.0, 1.0, 0.5, 200.0 },
+                            RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+    };
+
+    // (a) 妥当性: −90 < θ < 90、有限値
+    check(isValidRcwaIncidence(0.0, 0.0), "rcwa-inc: normal incidence valid");
+    check(isValidRcwaIncidence(89.9, 270.0), "rcwa-inc: 89.9 deg valid");
+    check(isValidRcwaIncidence(-45.0, 0.0), "rcwa-inc: negative theta valid");
+    check(!isValidRcwaIncidence(90.0, 0.0), "rcwa-inc: 90 deg invalid");
+    check(!isValidRcwaIncidence(-90.0, 0.0), "rcwa-inc: -90 deg invalid");
+    check(!isValidRcwaIncidence(std::nan(""), 0.0), "rcwa-inc: NaN theta invalid");
+    check(!isValidRcwaIncidence(30.0, INFINITY), "rcwa-inc: infinite phi invalid");
+    // 書く条件: 角度が既定以外、または FDTD の平面波が有効
+    check(!rcwaWritesIncidence(0.0, 0.0, false), "rcwa-inc: default writes nothing");
+    check(rcwaWritesIncidence(30.0, 0.0, false), "rcwa-inc: theta writes the line");
+    check(rcwaWritesIncidence(0.0, 15.0, false), "rcwa-inc: phi writes the line");
+    check(rcwaWritesIncidence(0.0, 0.0, true),
+          "rcwa-inc: enabled plane wave forces the line");
+
+    // (b) 既定値なら行を書かない (従来とバイト一致)
+    {
+        Project p;
+        rcwaProject(p);
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("\nrcwalayer = 2.25 2.25 0.5 0\n") &&
+              !out.contains("rcwaincidence") && !out.contains("planewave"),
+              "rcwa-inc: no incidence line by default");
+    }
+
+    // (c) 角度を書く。FDTD の平面波 (無効) の行は出ない
+    {
+        Project p;
+        rcwaProject(p);
+        p.optical().rcwaTheta_deg = 30.0;
+        p.optical().rcwaPhi_deg = 20.0;
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("\nrcwaincidence = 30 20\n"),
+              "rcwa-inc: rcwaincidence = theta phi written");
+        check(!out.contains("planewave"),
+              "rcwa-inc: the FDTD plane wave stays out of the file");
+        check(out.indexOf("rcwaincidence") > out.lastIndexOf("rcwalayer"),
+              "rcwa-inc: incidence follows the layer lines");
+
+        Project p2;
+        QString err;
+        check(OfdIO::parse(out, p2, &err), "rcwa-inc: reparse");
+        check(nearlyEq(p2.optical().rcwaTheta_deg, 30.0) &&
+              nearlyEq(p2.optical().rcwaPhi_deg, 20.0),
+              "rcwa-inc: angles parsed");
+        check(!p2.planewave().enabled,
+              "rcwa-inc: parsing does not enable the FDTD plane wave");
+        check(p2.extraLines().isEmpty(),
+              "rcwa-inc: rcwaincidence is not kept as an unknown line");
+        check(OfdIO::serialize(p2) == out, "rcwa-inc: reserialize is byte-identical");
+        compareProjects(p, p2);
+    }
+
+    // (d) FDTD の平面波が有効 (既定 θ = 90°) でも RCWA の角度を明示する。
+    //     書かないと orcwa は planewave の θ = 90° を RCWA の角度として読み、
+    //     「theta must be within (-90, 90)」で止まる。planewave 行と FDTD の
+    //     モデルには触れない
+    {
+        Project p;
+        rcwaProject(p);
+        p.planewave().enabled = true;
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("\nplanewave = 90 0 1\n"),
+              "rcwa-inc: FDTD plane-wave line unchanged");
+        check(out.contains("\nrcwaincidence = 0 0\n"),
+              "rcwa-inc: explicit normal incidence when the plane wave is on");
+        check(p.planewave().theta == 90.0 && p.planewave().phi == 0.0,
+              "rcwa-inc: the FDTD plane-wave model is untouched");
+        Project p2;
+        QString err;
+        check(OfdIO::parse(out, p2, &err) && p2.planewave().enabled &&
+                  nearlyEq(p2.planewave().theta, 90.0) &&
+                  p2.optical().rcwaTheta_deg == 0.0,
+              "rcwa-inc: plane wave and RCWA angle parsed apart");
+        check(OfdIO::serialize(p2) == out,
+              "rcwa-inc: plane wave + incidence reserialize byte-identical");
+    }
+
+    // (e) RCWA 行を書かないとき (FDTD ソルバー / 不正な層) は角度も書かない。
+    //     FMM は RCWA と同じ orcwa なので同じ角度を書く
+    {
+        Project p;
+        rcwaProject(p);
+        p.optical().rcwaTheta_deg = 30.0;
+        p.optical().solver = OpticalSolver::FDTD;
+        check(!OfdIO::serialize(p).contains("rcwaincidence"),
+              "rcwa-inc: FDTD solver writes no incidence");
+        p.optical().solver = OpticalSolver::RCWA;
+        p.optical().rcwaLayerList[1].fill = 2.0;     // 不正な層
+        check(!OfdIO::serialize(p).contains("rcwaincidence"),
+              "rcwa-inc: invalid stack writes no incidence");
+        p.optical().rcwaLayerList[1].fill = 0.5;
+        p.optical().solver = OpticalSolver::FMM;
+        check(OfdIO::serialize(p).contains("\nrcwaincidence = 30 0\n"),
+              "rcwa-inc: FMM writes the same incidence");
+    }
+
+    // (f) .ofdx: 既定ならキーを書かない / ラウンドトリップ / 旧ファイル互換
+    {
+        Project p1;
+        rcwaProject(p1);
+        const QJsonObject plain = QJsonDocument::fromJson(OfdxIO::serialize(p1))
+                                      .object().value("optical").toObject()
+                                      .value("rcwa").toObject();
+        check(!plain.contains("incidence"), "rcwa-inc ofdx: no key by default");
+        p1.optical().rcwaTheta_deg = -12.5;
+        p1.optical().rcwaPhi_deg = 45.0;
+        QTemporaryFile f;
+        f.setFileTemplate(QDir::tempPath() + "/ofdx_rcwa_inc_XXXXXX.ofdx");
+        if (f.open()) {
+            check(OfdxIO::save(f.fileName(), p1), "rcwa-inc ofdx save");
+            Project p2;
+            check(OfdxIO::load(f.fileName(), p2), "rcwa-inc ofdx load");
+            check(nearlyEq(p2.optical().rcwaTheta_deg, -12.5) &&
+                  nearlyEq(p2.optical().rcwaPhi_deg, 45.0),
+                  "rcwa-inc ofdx angles");
+        }
+        QTemporaryFile old;
+        old.setFileTemplate(QDir::tempPath() + "/ofdx_rcwa_inc_old_XXXXXX.ofdx");
+        if (old.open()) {
+            old.write("{ \"schemaVersion\": \"1.0\", \"domain\": \"optical\","
+                      "  \"optical\": { \"solver\": 1, \"rcwa\": { \"nx\": 5 } } }");
+            old.flush();
+            Project p3;
+            check(OfdxIO::load(old.fileName(), p3) &&
+                      p3.optical().rcwaTheta_deg == 0.0 &&
+                      p3.optical().rcwaPhi_deg == 0.0,
+                  "rcwa-inc legacy ofdx keeps normal incidence");
+        }
+    }
+}
+
+// フォトニック結晶の格子 (光タブ PhC 節) → RCWA の長方形セルと円。
+// 最近接距離 (周期像を含めて) と充填率を格子の定義と突き合わせる。
+static void testRcwaLatticeCell()
+{
+    g_file = "rcwa-lattice";
+    const double a = 430.0, ra = 0.3, s3 = std::sqrt(3.0);
+    // セル内の全円と周期像 (±1 セル) の中心間距離から、最初の円の
+    // 最近接距離と配位数を求める (距離が最小値の 1e-9 以内を数える)
+    auto neighbours = [](const RcwaLatticeCell &c, int *coord) {
+        QVector<double> ds;
+        const RcwaShape &o = c.shapes.first();
+        for (const RcwaShape &sh : c.shapes)
+            for (int i = -1; i <= 1; ++i)
+                for (int j = -1; j <= 1; ++j) {
+                    const double dx = sh.cx_nm + i * c.periodX_nm - o.cx_nm;
+                    const double dy = sh.cy_nm + j * c.periodY_nm - o.cy_nm;
+                    const double d = std::hypot(dx, dy);
+                    if (d > 1e-9) ds.push_back(d);
+                }
+        const double dmin = *std::min_element(ds.begin(), ds.end());
+        int n = 0;
+        for (double d : ds) if (d < dmin * (1.0 + 1e-9)) ++n;
+        *coord = n;
+        return dmin;
+    };
+    auto fill = [](const RcwaLatticeCell &c) {
+        double area = 0.0;
+        for (const RcwaShape &sh : c.shapes) area += M_PI * sh.rx_nm * sh.rx_nm;
+        return area / (c.periodX_nm * c.periodY_nm);
+    };
+    auto allCircles = [](const RcwaLatticeCell &c, int layer, double r) {
+        bool ok = !c.shapes.isEmpty();
+        for (const RcwaShape &sh : c.shapes)
+            ok = ok && sh.layer == layer && !sh.ellipse &&
+                 nearlyEq(sh.rx_nm, r) && nearlyEq(sh.ry_nm, r) &&
+                 sh.cx_nm >= 0.0 && sh.cx_nm < c.periodX_nm &&
+                 sh.cy_nm >= 0.0 && sh.cy_nm < c.periodY_nm;
+        return ok;
+    };
+
+    // (a) 正方: Λ = a、円 1 つ、最近接 a で 4 配位、充填率 π(r/a)²
+    {
+        RcwaLatticeCell c;
+        check(rcwaLatticeCell(1, a, ra, 2, &c), "rcwa-lattice: square ok");
+        int n = 0;
+        check(nearlyEq(c.periodX_nm, a) && nearlyEq(c.periodY_nm, a) &&
+                  c.shapes.size() == 1,
+              "rcwa-lattice: square cell is a x a with one circle");
+        check(nearlyEq(neighbours(c, &n), a) && n == 4,
+              "rcwa-lattice: square nearest neighbours = 4 at a");
+        check(nearlyEq(fill(c), M_PI * ra * ra), "rcwa-lattice: square fill = pi (r/a)^2");
+        check(allCircles(c, 2, ra * a), "rcwa-lattice: square circle r = (r/a) a in cell");
+    }
+    // (b) 三角: Λx = a, Λy = √3a、円 2 つ、最近接 a で 6 配位、
+    //     充填率 2π(r/a)²/√3
+    {
+        RcwaLatticeCell c;
+        check(rcwaLatticeCell(0, a, ra, 3, &c), "rcwa-lattice: triangular ok");
+        int n = 0;
+        check(nearlyEq(c.periodX_nm, a) && nearlyEq(c.periodY_nm, s3 * a) &&
+                  c.shapes.size() == 2,
+              "rcwa-lattice: triangular cell is a x sqrt3 a with two circles");
+        check(nearlyEq(neighbours(c, &n), a) && n == 6,
+              "rcwa-lattice: triangular nearest neighbours = 6 at a");
+        check(nearlyEq(fill(c), 2.0 * M_PI * ra * ra / s3),
+              "rcwa-lattice: triangular fill = 2 pi (r/a)^2 / sqrt3");
+        check(allCircles(c, 3, ra * a), "rcwa-lattice: triangular circles in cell");
+    }
+    // (c) ハニカム: 三角格子 a に 2 点の基底 → 円 4 つ、最近接 a/√3 で 3 配位、
+    //     充填率は三角の 2 倍
+    {
+        RcwaLatticeCell c;
+        const double rh = 0.25;          // 2r < a/√3 で円が重ならない
+        check(rcwaLatticeCell(2, a, rh, 2, &c), "rcwa-lattice: honeycomb ok");
+        int n = 0;
+        check(nearlyEq(c.periodX_nm, a) && nearlyEq(c.periodY_nm, s3 * a) &&
+                  c.shapes.size() == 4,
+              "rcwa-lattice: honeycomb cell is a x sqrt3 a with four circles");
+        check(nearlyEq(neighbours(c, &n), a / s3) && n == 3,
+              "rcwa-lattice: honeycomb nearest neighbours = 3 at a/sqrt3");
+        check(nearlyEq(fill(c), 4.0 * M_PI * rh * rh / s3),
+              "rcwa-lattice: honeycomb fill = 4 pi (r/a)^2 / sqrt3");
+        check(allCircles(c, 2, rh * a), "rcwa-lattice: honeycomb circles in cell");
+        // 全ての円が 3 配位 (2 つの副格子が等価)
+        bool all3 = true;
+        for (int k = 0; k < c.shapes.size(); ++k) {
+            RcwaLatticeCell rot = c;
+            std::swap(rot.shapes[0], rot.shapes[k]);
+            int nk = 0;
+            all3 = all3 && nearlyEq(neighbours(rot, &nk), a / s3) && nk == 3;
+        }
+        check(all3, "rcwa-lattice: every honeycomb site has 3 neighbours");
+    }
+    // (d) 不正値は拒否 (出力を変えない)
+    {
+        RcwaLatticeCell c;
+        c.periodX_nm = 7.0;
+        check(!rcwaLatticeCell(0, 0.0, ra, 2, &c), "rcwa-lattice: a = 0 rejected");
+        check(!rcwaLatticeCell(0, -a, ra, 2, &c), "rcwa-lattice: a < 0 rejected");
+        check(!rcwaLatticeCell(0, a, 0.0, 2, &c), "rcwa-lattice: r/a = 0 rejected");
+        check(!rcwaLatticeCell(0, a, 1.01, 2, &c), "rcwa-lattice: r/a > 1 rejected");
+        check(rcwaLatticeCell(1, a, 1.0, 2, &c), "rcwa-lattice: r/a = 1 accepted");
+        c.periodX_nm = 7.0;
+        check(!rcwaLatticeCell(3, a, ra, 2, &c), "rcwa-lattice: unknown lattice rejected");
+        check(!rcwaLatticeCell(0, std::nan(""), ra, 2, &c),
+              "rcwa-lattice: NaN a rejected");
+        check(!rcwaLatticeCell(0, a, std::numeric_limits<double>::infinity(), 2, &c),
+              "rcwa-lattice: infinite r/a rejected");
+        check(!rcwaLatticeCell(0, a, ra, 2, nullptr), "rcwa-lattice: null output rejected");
+        check(c.periodX_nm == 7.0, "rcwa-lattice: rejected input leaves output untouched");
+    }
+    // (e) 反映: 周期・2D フラグを設定し、対象層の形状だけ置き換える。
+    //     生成した形状はすべて isValidRcwaOptions を満たす
+    {
+        Project p;
+        OpticalOpts &o = p.optical();
+        o.solver = OpticalSolver::RCWA;
+        o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                            RcwaLayer{ 1.0, 4.0, 0.5, 200.0 },
+                            RcwaLayer{ 4.0, 1.0, 0.5, 100.0 },
+                            RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+        RcwaShape keep;
+        keep.layer = 3; keep.cx_nm = 10.0; keep.cy_nm = 20.0; keep.rx_nm = keep.ry_nm = 50.0;
+        RcwaShape old2 = keep;
+        old2.layer = 2;
+        o.rcwaShapes = { old2, keep };
+        o.phcLattice = 0; o.phcA_nm = a; o.phcRoverA = ra;
+        check(applyRcwaLattice(o, 2) == 0, "rcwa-lattice: apply ok");
+        check(nearlyEq(o.rcwaPeriodX, a) && nearlyEq(o.rcwaPeriodY, s3 * a) && o.rcwa2d,
+              "rcwa-lattice: apply sets the periods and the 2D flag");
+        int n2 = 0, n3 = 0;
+        for (const RcwaShape &sh : o.rcwaShapes) {
+            if (sh.layer == 2) ++n2;
+            if (sh.layer == 3) ++n3;
+        }
+        check(n2 == 2 && n3 == 1, "rcwa-lattice: apply replaces only the target layer");
+        bool kept = false;
+        for (const RcwaShape &sh : o.rcwaShapes)
+            if (sh.layer == 3 && sh.cx_nm == 10.0 && sh.cy_nm == 20.0 && sh.rx_nm == 50.0)
+                kept = true;
+        check(kept, "rcwa-lattice: other layers' shapes are kept");
+        check(isValidRcwaOptions(o), "rcwa-lattice: applied options are valid");
+        check(applyRcwaLattice(o, 2) == 0 && o.rcwaShapes.size() == 3,
+              "rcwa-lattice: applying twice does not duplicate");
+        o.phcLattice = 2; o.phcRoverA = 0.25;
+        check(applyRcwaLattice(o, 2) == 0 && isValidRcwaOptions(o) &&
+                  o.rcwaShapes.size() == 5,
+              "rcwa-lattice: honeycomb applied and valid");
+        const QString out = OfdIO::serialize(p);
+        check(out.count("rcwashape = 2 circle") == 4,
+              "rcwa-lattice: four circle lines for layer 2");
+        check(out.count("rcwashape = 3 circle") == 1,
+              "rcwa-lattice: layer 3 line kept in output");
+
+        // 層が範囲外なら何も変えない
+        const QVector<RcwaShape> before = o.rcwaShapes;
+        const double px = o.rcwaPeriodX;
+        o.phcLattice = 1;
+        check(applyRcwaLattice(o, 1) == 2 && applyRcwaLattice(o, 4) == 2,
+              "rcwa-lattice: semi-infinite layers rejected");
+        o.phcA_nm = -1.0;
+        check(applyRcwaLattice(o, 2) == 1, "rcwa-lattice: bad lattice rejected");
+        check(o.rcwaShapes.size() == before.size() && o.rcwaPeriodX == px,
+              "rcwa-lattice: rejected apply changes nothing");
+        Project q;
+        q.optical().rcwaLayerList = { RcwaLayer{}, RcwaLayer{} };
+        check(applyRcwaLattice(q.optical(), 2) == 2,
+              "rcwa-lattice: two-layer stack has no target layer");
+    }
+    // (f) 既定の PhC 設定は出力に影響しない (ボタンを押すまで何も書かない)
+    {
+        Project p, q;
+        p.optical().solver = q.optical().solver = OpticalSolver::RCWA;
+        q.optical().phcLattice = 2;
+        q.optical().phcA_nm = 500.0;
+        q.optical().phcRoverA = 0.2;
+        check(OfdIO::serialize(p) == OfdIO::serialize(q),
+              "rcwa-lattice: PhC settings alone do not change the .ofd");
+    }
+}
+
+// RCWA の矩形 (rcwashape rect) と、メタサーフェス節 → RCWA の単位セル。
+static void testRcwaMetaCell()
+{
+    g_file = "rcwa-meta";
+    const double nan = std::nan("");
+    auto stack = [](Project &p) {
+        OpticalOpts &o = p.optical();
+        o.solver = OpticalSolver::RCWA;
+        o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                            RcwaLayer{ 4.0, 1.0, 0.5, 200.0 },
+                            RcwaLayer{ 1.0, 4.0, 0.5, 100.0 },
+                            RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+    };
+
+    // (a) 矩形の妥当性 (全幅 ≤ 周期) と .ofd / .ofdx の往復
+    {
+        RcwaShape q;
+        q.layer = 2; q.rect = true;
+        q.cx_nm = 250.0; q.cy_nm = 200.0; q.rx_nm = 500.0; q.ry_nm = 100.0;
+        check(isValidRcwaShape(q, 3, 500, 400), "rcwa-meta: rect wx = period valid");
+        q.ry_nm = 401.0;
+        check(!isValidRcwaShape(q, 3, 500, 400), "rcwa-meta: rect wy > period invalid");
+        q.ry_nm = 0.0;
+        check(!isValidRcwaShape(q, 3, 500, 400), "rcwa-meta: rect wy = 0 invalid");
+        q.ry_nm = 100.0;
+
+        Project p;
+        stack(p);
+        p.optical().rcwaPeriodX = 500.0;
+        p.optical().rcwaPeriodY = 400.0;
+        p.optical().rcwa2d = true;
+        p.optical().rcwaShapes = { q };
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("\nrcwashape = 2 rect 2.5e-07 2e-07 5e-07 1e-07\n"),
+              "rcwa-meta: rect line (layer rect cx cy wx wy in m, full widths)");
+        QTemporaryDir dir;
+        const QString ofdPath = dir.filePath("r.ofd"), ofdxPath = dir.filePath("r.ofdx");
+        QFile f(ofdPath);
+        check(f.open(QIODevice::WriteOnly | QIODevice::Text), "rcwa-meta: temp file");
+        f.write(out.toUtf8());
+        f.close();
+        Project p2;
+        QString err;
+        check(OfdIO::load(ofdPath, p2, &err), "rcwa-meta: rect .ofd loads");
+        check(p2.extraLines().isEmpty(), "rcwa-meta: rect line is not an unknown line");
+        compareProjects(p, p2);
+        check(OfdIO::serialize(p2) == out, "rcwa-meta: rect .ofd byte round-trip");
+        check(OfdxIO::save(ofdxPath, p), "rcwa-meta: rect .ofdx saves");
+        Project p3;
+        stack(p3);
+        check(OfdxIO::load(ofdxPath, p3), "rcwa-meta: rect .ofdx loads");
+        check(p3.optical().rcwaShapes.size() == 1 && p3.optical().rcwaShapes[0].rect &&
+                  !p3.optical().rcwaShapes[0].ellipse &&
+                  p3.optical().rcwaShapes[0].rx_nm == 500.0 &&
+                  p3.optical().rcwaShapes[0].ry_nm == 100.0,
+              "rcwa-meta: rect .ofdx round-trip");
+    }
+    // (b) 単位セル: 柱・穴は直径 D の円 1 つ、十字は L × W と W × L の矩形
+    {
+        RcwaLatticeCell c;
+        for (int shape : { 0, 1 }) {
+            check(rcwaMetaCell(shape, 400, 200, nan, nan, 3, &c) &&
+                      c.periodX_nm == 400 && c.periodY_nm == 400 && c.shapes.size() == 1 &&
+                      !c.shapes[0].rect && !c.shapes[0].ellipse && c.shapes[0].layer == 3 &&
+                      c.shapes[0].rx_nm == 100 && c.shapes[0].cx_nm == 200 &&
+                      c.shapes[0].cy_nm == 200,
+                  "rcwa-meta: pillar / hole = centered circle of radius D/2");
+        }
+        check(rcwaMetaCell(2, 400, nan, 300, 100, 2, &c) && c.shapes.size() == 2 &&
+                  c.shapes[0].rect && c.shapes[1].rect &&
+                  c.shapes[0].rx_nm == 300 && c.shapes[0].ry_nm == 100 &&
+                  c.shapes[1].rx_nm == 100 && c.shapes[1].ry_nm == 300 &&
+                  c.shapes[0].cx_nm == 200 && c.shapes[1].cy_nm == 200,
+              "rcwa-meta: cross = two centered rectangles");
+        check(rcwaMetaCell(0, 400, 400, 0, 0, 2, &c), "rcwa-meta: D = period accepted");
+        check(rcwaMetaCell(2, 400, 0, 400, 400, 2, &c), "rcwa-meta: L = W = period accepted");
+        c.periodX_nm = 7.0;
+        check(!rcwaMetaCell(0, 400, 401, 0, 0, 2, &c) && !rcwaMetaCell(1, 400, 0, 0, 0, 2, &c) &&
+                  !rcwaMetaCell(0, 400, nan, 0, 0, 2, &c),
+              "rcwa-meta: bad diameter rejected");
+        check(!rcwaMetaCell(2, 400, 0, 401, 100, 2, &c) &&
+                  !rcwaMetaCell(2, 400, 0, 100, 200, 2, &c) &&
+                  !rcwaMetaCell(2, 400, 0, 300, 0, 2, &c) &&
+                  !rcwaMetaCell(2, 400, 0, nan, 100, 2, &c),
+              "rcwa-meta: bad cross sizes rejected");
+        check(!rcwaMetaCell(0, 0, 1, 0, 0, 2, &c) && !rcwaMetaCell(0, nan, 1, 0, 0, 2, &c) &&
+                  !rcwaMetaCell(3, 400, 200, 300, 100, 2, &c) &&
+                  !rcwaMetaCell(0, 400, 200, 300, 100, 2, nullptr),
+              "rcwa-meta: bad period / shape / output rejected");
+        check(c.periodX_nm == 7.0, "rcwa-meta: rejected input leaves output untouched");
+    }
+    // (c) 反映: 対象層だけ置き換え、誘電率は変えない。食い違いは判定できる
+    {
+        Project p;
+        stack(p);
+        OpticalOpts &o = p.optical();
+        RcwaShape keep;
+        keep.layer = 3; keep.rx_nm = keep.ry_nm = 50.0;
+        RcwaShape old = keep;
+        old.layer = 2;
+        o.rcwaShapes = { old, keep };
+        o.metaShape = 2;
+        check(applyRcwaMetasurface(o, 2) == 0 && applyRcwaMetasurface(o, 2) == 0,
+              "rcwa-meta: apply ok (twice)");
+        check(o.rcwaPeriodX == 400 && o.rcwaPeriodY == 400 && o.rcwa2d &&
+                  o.rcwaShapes.size() == 3 && o.rcwaShapes[0].layer == 3 &&
+                  o.rcwaShapes[1].rect && o.rcwaShapes[2].rect && isValidRcwaOptions(o),
+              "rcwa-meta: apply replaces only the target layer and is valid");
+        check(o.rcwaLayerList[1].eps1 == 4.0 && o.rcwaLayerList[1].eps2 == 1.0,
+              "rcwa-meta: apply keeps the permittivities");
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("\nrcwashape = 2 rect 2e-07 2e-07 3e-07 1e-07\n") &&
+                  out.contains("\nrcwashape = 2 rect 2e-07 2e-07 1e-07 3e-07\n"),
+              "rcwa-meta: cross lines");
+        check(rcwaMetaContrastOk(o, 2) && !rcwaMetaContrastOk(o, 3),
+              "rcwa-meta: cross needs eps1 > eps2");
+        o.metaShape = 1;
+        check(!rcwaMetaContrastOk(o, 2) && rcwaMetaContrastOk(o, 3),
+              "rcwa-meta: hole needs eps1 < eps2");
+        RcwaPole pole;
+        pole.layer = 2;
+        o.rcwaPoles = { pole };
+        check(rcwaMetaContrastOk(o, 2), "rcwa-meta: dispersive layer is not judged");
+        check(applyRcwaMetasurface(o, 1) == 2 && applyRcwaMetasurface(o, 4) == 2,
+              "rcwa-meta: semi-infinite layers rejected");
+        o.metaDiameter_nm = 500.0;
+        check(applyRcwaMetasurface(o, 2) == 1 && o.rcwaShapes.size() == 3 &&
+                  o.rcwaShapes[1].rect,
+              "rcwa-meta: rejected apply changes nothing");
+    }
+    // (d) 既定の寸法は .ofdx に書かず、.ofd は寸法では変わらない
+    {
+        Project p, q;
+        p.optical().solver = q.optical().solver = OpticalSolver::RCWA;
+        q.optical().metaDiameter_nm = 123.0;
+        q.optical().metaCrossL_nm = 321.0;
+        q.optical().metaCrossW_nm = 45.0;
+        check(OfdIO::serialize(p) == OfdIO::serialize(q),
+              "rcwa-meta: metasurface sizes alone do not change the .ofd");
+        QTemporaryDir dir;
+        auto meta = [&dir](const Project &pr) {
+            const QString path = dir.filePath("m.ofdx");
+            OfdxIO::save(path, pr);
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly)) return QJsonObject();
+            return QJsonDocument::fromJson(f.readAll()).object()
+                .value("optical").toObject().value("metasurface").toObject();
+        };
+        check(meta(p).size() == 3 && meta(p).contains("period_nm"),
+              "rcwa-meta: default sizes write no new .ofdx keys");
+        check(meta(q).size() == 6 && meta(q).value("diameter_nm").toDouble() == 123.0,
+              "rcwa-meta: changed sizes are written");
+    }
+}
+
+// メタサーフェスの位相ライブラリ: 複素振幅 CSV の読み取り、寸法の掃引、位相の展開
+static void testMetaPhase()
+{
+    g_file = "meta-phase";
+    // 書式はカーネルの writer が正 (17 列)
+    const rcwa::Amplitudes a = rcwa::parseAmplitudes(QStringLiteral(
+        "frequency[Hz],lambda[m],pol,m,n,rx_re,rx_im,ry_re,ry_im,rz_re,rz_im,"
+        "tx_re,tx_im,ty_re,ty_im,tz_re,tz_im\n"
+        "4e14,7.5e-07,TE,0,0,1,2,3,4,5,6,7,8,9,10,11,12\n"
+        "4e14,7.5e-07,TM,-1,1,1,2,3,4,5,6,7,8,9,10,11,-12\n"
+        "4e14,7.5e-07,TE,0,0,1,2,3,4,5,6,7,8,9,10,11\n"
+        "4e14,7.5e-07,XX,0,0,1,2,3,4,5,6,7,8,9,10,11,12\n"
+        "4e14,7.5e-07,TE,0,0,1,2,3,4,5,6,7,8,9,nan,11,12\n"));
+    check(a.points.size() == 2 && a.points[0].te && !a.points[1].te,
+          "meta-phase: header, short, unknown-pol and nan rows are dropped");
+    check(a.points.size() == 2
+              && a.points[0].r[0] == std::complex<double>(1, 2)
+              && a.points[0].r[2] == std::complex<double>(5, 6)
+              && a.points[0].t[0] == std::complex<double>(7, 8)
+              && a.points[1].t[2] == std::complex<double>(11, -12)
+              && a.points[1].m == -1 && a.points[1].n == 1,
+          "meta-phase: the 17 columns land where the kernel writes them");
+    check(!rcwa::readAmplitudes(QStringLiteral("/nonexistent/a.csv")).valid(),
+          "meta-phase: a missing file (older orcwa) yields nothing");
+
+    // 位相の展開: 真の位相 50° 刻みで 0 → 400° を (−180, 180] に畳んで渡す
+    const double pi = 3.14159265358979323846, f0 = 4e14;
+    auto run = [&](double size, double deg, double ux, double uy, double t0, bool te) {
+        MetaPhaseRun r;
+        r.size_nm = size;
+        rcwa::AmplitudePoint p;
+        p.freqHz = f0;
+        p.te = te;
+        const std::complex<double> v = std::polar(std::sqrt(t0), deg * pi / 180.0);
+        p.t[0] = v * ux;
+        p.t[1] = v * uy;
+        r.amps.points = { p };
+        rcwa::OrderPoint o;
+        o.freqHz = f0;
+        o.te = te;
+        o.t = t0;
+        r.orders.points = { o };
+        return r;
+    };
+    QVector<MetaPhaseRun> runs;
+    for (int i = 0; i <= 8; ++i) runs.push_back(run(100 + 10 * i, 50.0 * i, 0, 1, 0.9 - 0.05 * i, true));
+    const MetaPhaseLibrary lib = buildMetaPhaseLibrary(runs, f0, true, 0.0, 30.0);
+    check(lib.validCount() == 9 && nearlyEq(lib.coverage_deg(), 400.0)
+              && nearlyEq(lib.maxStep_deg(), 50.0) && nearlyEq(lib.points[8].phase_deg, 400.0),
+          "meta-phase: the phase is unwrapped across +-180 deg in size order");
+    check(nearlyEq(lib.minT0(), 0.5) && nearlyEq(lib.points[2].t0, 0.8),
+          "meta-phase: the zero-order transmittance comes from rcwa_orders.csv");
+    check(buildMetaPhaseLibrary(runs, f0, false, 0, 0).validCount() == 0
+              && buildMetaPhaseLibrary(runs, 1.1 * f0, true, 0, 0).validCount() == 0,
+          "meta-phase: another polarization or frequency is never mixed in");
+    // 欠けた点・振幅 0 の点は値を作らず、次の点は前の有効点から展開する
+    runs[3].amps.points.clear();
+    runs[5].amps.points[0].t[1] = 0.0;
+    const MetaPhaseLibrary gap = buildMetaPhaseLibrary(runs, f0, true, 0, 0);
+    check(gap.points.size() == 9 && gap.validCount() == 7 && !gap.points[3].ok
+              && !gap.points[5].ok && nearlyEq(gap.points[8].phase_deg, 400.0),
+          "meta-phase: missing points stay missing and do not break the unwrapping");
+    check(gap.toCsv().split(QLatin1Char('\n')).value(4) == QStringLiteral("130,failed,,")
+              && gap.toCsv().startsWith(QStringLiteral("size_nm,status,T0,phase_deg\n")),
+          "meta-phase: the CSV leaves failed values blank");
+    // 斜め入射: 偏波の横成分 (TE = (−sinφ, cosφ), TM ∝ (cosφ, sinφ)) へ射影する
+    const double c = std::cos(pi / 6), s = std::sin(pi / 6);
+    check(nearlyEq(buildMetaPhaseLibrary({ run(1, 70, -s, c, 0.5, true) }, f0, true, 20, 30)
+                       .points[0].phase_deg, 70.0)
+              && nearlyEq(buildMetaPhaseLibrary({ run(1, 70, c, s, 0.5, false) }, f0, false, 20, 30)
+                              .points[0].phase_deg, 70.0),
+          "meta-phase: oblique incidence projects onto the incident polarization");
+    check(MetaPhaseLibrary().coverage_deg() == 0.0 && MetaPhaseLibrary().minT0() == 0.0,
+          "meta-phase: an empty library reports zero");
+
+    // 掃引: 選んだ形の寸法だけを変えて対象層へ反映する
+    Project p;
+    OpticalOpts &o = p.optical();
+    o.solver = OpticalSolver::RCWA;
+    o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 }, RcwaLayer{ 1.0, 1.0, 0.5, 50.0 },
+                        RcwaLayer{ 4.0, 1.0, 0.5, 200.0 }, RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+    SweepRunner::applyPoint(p, SweepKind::MetaSize, 240.0, 3);
+    check(o.rcwaShapes.size() == 1 && o.rcwaShapes[0].layer == 3
+              && nearlyEq(o.rcwaShapes[0].rx_nm, 120.0) && !p.planewave().enabled,
+          "meta-phase: the sweep applies the diameter to the target layer");
+    o.metaShape = 2;
+    SweepRunner::applyPoint(p, SweepKind::MetaSize, 250.0, 3);
+    check(o.rcwaShapes.size() == 2 && nearlyEq(o.rcwaShapes[0].rx_nm, 250.0)
+              && nearlyEq(o.rcwaShapes[0].ry_nm, 100.0) && nearlyEq(o.metaDiameter_nm, 240.0),
+          "meta-phase: a cross sweeps the arm length and keeps the width");
+    check(SweepRunner::metaValuesOk(p, { 100.0, 400.0 }, 3)
+              && !SweepRunner::metaValuesOk(p, { 90.0, 200.0 }, 3)
+              && !SweepRunner::metaValuesOk(p, { 100.0, 401.0 }, 3)
+              && !SweepRunner::metaValuesOk(p, { 100.0, 200.0 }, 4)
+              && !SweepRunner::metaValuesOk(p, {}, 3),
+          "meta-phase: sizes beyond the cell and outer layers are refused up front");
+    {
+        QTemporaryDir dir;
+        SweepRunner sr;
+        SweepConfig cfg;
+        cfg.kind = SweepKind::MetaSize;
+        cfg.from = 100.0;
+        cfg.to = 900.0;
+        cfg.points = 3;
+        cfg.metaLayer = 3;
+        cfg.baseDir = dir.filePath("s");
+        check(!sr.start(p, cfg) && !QDir(cfg.baseDir).exists(),
+              "meta-phase: an out-of-range sweep does not start");
+    }
+    check(SweepRunner::pointLabel(SweepKind::MetaSize, 187.5) == QStringLiteral("187.5 nm"),
+          "meta-phase: point labels are in nm");
+}
+
+// メタサーフェスの位相設計: 目標位相、寸法の割り当て、スーパーセル、GDS
+static void testMetaDesign()
+{
+    g_file = "meta-design";
+    const double pi = 3.14159265358979323846;
+    // 直径 100 → 340 nm で位相 0 → 360°、透過率 1 の理想的なライブラリ
+    auto ideal = [](double span, double t0) {
+        MetaPhaseLibrary l;
+        for (int i = 0; i <= 12; ++i)
+            l.points.push_back({ 100.0 + 20.0 * i, true, t0, span * i / 12.0 });
+        return l;
+    };
+    const MetaPhaseLibrary full = ideal(360.0, 1.0);
+    MetaDesignSpec s;
+    s.period_nm = 400.0;
+    s.lambda_nm = 900.0;
+    s.exitIndex = 1.5;
+    s.aperture_um = 20.0;
+    s.focal_um = 30.0;
+
+    // レンズ: 位相 + 焦点までの光路 = 一定 (exp(-iωt) では位相と光路が足し算)
+    bool flat = true;
+    for (const double x : { 0.0, 2000.0, 7000.0, 9900.0 })
+        flat = flat && std::fabs(metaTargetPhase_deg(s, x, 0.5 * x)
+                                 + 360.0 * 1.5 / 900.0 * (std::hypot(std::hypot(x, 0.5 * x), 3e4) - 3e4)) < 1e-6;
+    check(flat, "meta-design: lens phase plus the path to the focus is constant");
+    const MetaDesign lens = designMetasurface(s, full);
+    check(lens.error == MetaDesignError::None && lens.sites.size() > 1900
+              && lens.sites.size() < 2000 && lens.efficiency > 0.999 && lens.rmsError_deg < 1.0,
+          "meta-design: a full-range library reproduces the lens phase");
+    bool inside = true, sizes = true;
+    double sx = 0.0;
+    for (const MetaSite &q : lens.sites) {
+        inside = inside && std::hypot(q.x_nm, q.y_nm) <= 10000.0;
+        sizes = sizes && q.size_nm >= 100.0 && q.size_nm <= 340.0;
+        sx += q.x_nm;
+    }
+    check(inside && sizes && std::fabs(sx) < 1e-3,
+          "meta-design: sites fill the circular aperture symmetrically");
+    // 割り当てた位相から球面波を足し合わせると、軸上の強度は z = f で最大になる
+    auto axis = [&](double z) {
+        std::complex<double> u = 0.0;
+        for (const MetaSite &q : lens.sites) {
+            const double r = std::sqrt(q.x_nm * q.x_nm + q.y_nm * q.y_nm + z * z);
+            u += std::polar(z / (r * r), q.phase_deg * pi / 180.0 + 2 * pi * 1.5 / 900.0 * r);
+        }
+        return std::norm(u);
+    };
+    check(axis(3e4) > 1.5 * axis(2.4e4) && axis(3e4) > 1.5 * axis(3.8e4),
+          "meta-design: the assigned phases focus at the requested distance");
+
+    // 偏向: x 方向の傾きが k sinθ
+    s.kind = MetaPhaseKind::Steering;
+    s.angle_deg = -20.0;
+    check(nearlyEq(metaTargetPhase_deg(s, 900.0, 123.0), 360.0 * 1.5 * std::sin(-20.0 * pi / 180.0)),
+          "meta-design: steering is a linear phase along x in the exit medium");
+    // 渦光: 1 周で 360° × ℓ
+    s.kind = MetaPhaseKind::Vortex;
+    s.charge = 2;
+    check(nearlyEq(metaTargetPhase_deg(s, 0.0, 5.0), 180.0)
+              && designMetasurface(s, full).efficiency > 0.999,
+          "meta-design: the vortex phase winds by 360 deg times the charge");
+
+    // 位相の範囲・透過率が足りなければ見積りが下がる
+    s.kind = MetaPhaseKind::Lens;
+    const MetaDesign half = designMetasurface(s, ideal(180.0, 1.0));
+    check(half.efficiency < 0.8 && half.efficiency > 0.3 && half.rmsError_deg > 20.0,
+          "meta-design: a 180 deg library gives a clearly lower estimate");
+    check(std::fabs(designMetasurface(s, ideal(360.0, 0.64)).efficiency - 0.64) < 1e-3,
+          "meta-design: the estimate scales with the transmittance");
+    // 失敗した点と、位相が飛ぶ区間は補間しない
+    MetaPhaseLibrary holes;
+    holes.points = { { 100, true, 1, 0 }, { 200, false, 0, 0 }, { 300, true, 1, 90 },
+                     { 310, true, 1, 260 } };
+    bool onlyPoints = true;
+    for (const MetaSite &q : designMetasurface(s, holes).sites)
+        onlyPoints = onlyPoints && (q.size_nm == 100 || q.size_nm == 300 || q.size_nm == 310);
+    check(onlyPoints, "meta-design: failed points and phase jumps are not interpolated");
+
+    // 設計できない条件
+    auto err = [&](MetaDesignSpec q) { return designMetasurface(q, full).error; };
+    MetaDesignSpec q = s;
+    q.focal_um = 2.0;
+    check(err(q) == MetaDesignError::Undersampled, "meta-design: too coarse a lattice is refused");
+    q = s; q.focal_um = 0.0;
+    check(err(q) == MetaDesignError::BadSpec, "meta-design: a zero focal length is refused");
+    q = s; q.focal_um = std::nan("");
+    check(err(q) == MetaDesignError::BadSpec, "meta-design: nan is refused");
+    q = s; q.aperture_um = 400.0; q.focal_um = 1e5;
+    check(err(q) == MetaDesignError::TooMany, "meta-design: too many sites are refused");
+    q = s; q.kind = MetaPhaseKind::Vortex; q.charge = 0;
+    check(err(q) == MetaDesignError::BadSpec, "meta-design: charge 0 is refused");
+    check(designMetasurface(s, MetaPhaseLibrary()).error == MetaDesignError::NoLibrary,
+          "meta-design: an empty library is refused");
+
+    // 出た光の分布 (スカラー回折)。円形開口の既知の値と比べる
+    {
+        MetaDesignSpec w = s;
+        w.kind = MetaPhaseKind::Lens;
+        w.exitIndex = 1.0;
+        w.aperture_um = 20.0;
+        w.focal_um = 60.0;                    // sinα = 0.164 (近軸とみなせる)
+        const MetaField a = metaDesignField(w, designMetasurface(w, full));
+        const double airy = 0.5145 * 0.9 / std::sin(std::atan(10.0 / 60.0));   // エアリー円盤
+        check(a.valid && !a.angular && std::fabs(a.idealFwhm / airy - 1.0) < 0.03
+                  && std::fabs(a.fwhm / airy - 1.0) < 0.03 && std::fabs(a.peakPos) < 1e-9
+                  && a.peak > 0.99 && a.peak < 1.01,
+              "meta-design: a lens focuses to the Airy width with full peak intensity");
+        // 光軸上: 近軸の閉形式 I ∝ (1/z²) sinc²(ψ/2), ψ = (k a²/2)(1/z − 1/f)。
+        // 開口が小さいと最大は焦点よりレンズ側に来る (焦点シフト)
+        auto shifted = [&](double a_um, double f_um) {
+            double best = -1.0, at = 0.0;
+            for (double z = 0.2 * f_um; z < 1.5 * f_um; z += 0.001 * f_um) {
+                const double h = 0.5 * pi / 0.9 * a_um * a_um * (1.0 / z - 1.0 / f_um);
+                const double sc = std::fabs(h) < 1e-9 ? 1.0 : std::sin(h) / h;
+                if (sc * sc / (z * z) > best) { best = sc * sc / (z * z); at = z; }
+            }
+            return at;
+        };
+        check(shifted(10.0, 60.0) < 52.0 && std::fabs(a.focus_um / shifted(10.0, 60.0) - 1.0) < 0.04,
+              "meta-design: the axial maximum shows the known focal shift");
+        MetaDesignSpec big = w;
+        big.aperture_um = 60.0;
+        big.focal_um = 90.0;
+        check(std::fabs(metaDesignField(big, designMetasurface(big, full)).focus_um - 90.0) < 1.5,
+              "meta-design: a larger lens is brightest at the designed focal length");
+        const MetaDesign dh = designMetasurface(w, ideal(180.0, 1.0));
+        const MetaField b = metaDesignField(w, dh);
+        check(std::fabs(b.cut[b.cut.size() / 2].y() - dh.efficiency) < 0.03,
+              "meta-design: the focal peak agrees with the efficiency estimate");
+
+        w.kind = MetaPhaseKind::Steering;
+        w.exitIndex = 1.5;
+        for (const double ang : { 17.0, -35.0 }) {
+            w.angle_deg = ang;
+            const MetaField c = metaDesignField(w, designMetasurface(w, ideal(360.0, 0.64)));
+            // 円形開口の遠方: 1.029 λ/(n D cosθ)
+            const double fw = 1.029 * 0.9 / (1.5 * 20.0 * std::cos(ang * pi / 180.0)) * 180.0 / pi;
+            check(c.angular && std::fabs(c.peakPos - ang) < 0.1
+                      && std::fabs(c.peak - 0.64) < 0.01 && std::fabs(c.fwhm / fw - 1.0) < 0.03,
+                  "meta-design: steering peaks at the designed angle with the aperture width");
+        }
+        w.kind = MetaPhaseKind::Vortex;
+        w.charge = 1;
+        const MetaField v = metaDesignField(w, designMetasurface(w, full));
+        // 一様な円形開口の ℓ = 1: 輪の最大は k n a sinθ = 2.46 付近
+        const double ring = std::asin(2.46 / (2 * pi * 1.5 / 0.9 * 10.0)) * 180.0 / pi;
+        check(v.center < 1e-3 * v.peak && std::fabs(std::fabs(v.peakPos) / ring - 1.0) < 0.05,
+              "meta-design: a vortex is dark on the axis with a ring at the expected angle");
+        check(!metaDesignField(w, MetaDesign()).valid, "meta-design: no design gives no field");
+
+        // 別の波長: 位相が波長で変わらない構造なら焦点は f λ0/λ、角度は
+        // sinθ' = sinθ λ/λ0 (回折光学素子の色分散)
+        const double fr = 2.99792458e17;
+        QVector<MetaSpectralLibrary> sl = { { fr / 850.0, 1.5, full }, { fr / 900.0, 1.5, full },
+                                            { fr / 950.0, 1.5, full }, { fr / 900.0, 0.0, full },
+                                            { fr / 900.0, 1.5, holes } };
+        w.kind = MetaPhaseKind::Steering;
+        w.angle_deg = 17.0;
+        auto sp = metaDesignSpectrum(w, designMetasurface(w, full), sl);
+        auto ang = [&](double l) {
+            return std::asin(std::sin(17.0 * pi / 180.0) * l / 900.0) * 180.0 / pi;
+        };
+        check(sp.size() == 5 && sp[0].ok && std::fabs(sp[0].position - ang(850)) < 0.1
+                  && std::fabs(sp[1].position - 17.0) < 0.1
+                  && std::fabs(sp[2].position - ang(950)) < 0.1 && sp[2].peak > 0.99,
+              "meta-design: steering follows the grating dispersion at other wavelengths");
+        check(!sp[3].ok && !sp[4].ok,
+              "meta-design: wavelengths without an index or a usable library give no value");
+        MetaDesignSpec lens2 = w;
+        lens2.kind = MetaPhaseKind::Lens;
+        lens2.aperture_um = 60.0;
+        lens2.focal_um = 120.0;
+        sp = metaDesignSpectrum(lens2, designMetasurface(lens2, full), sl);
+        check(std::fabs(sp[0].position / (120.0 * 900 / 850) - 1) < 0.02
+                  && std::fabs(sp[2].position / (120.0 * 900 / 950) - 1) < 0.02
+                  && sp[0].position > sp[1].position && sp[1].position > sp[2].position
+                  && std::fabs(sp[1].peak - 1.0) < 0.01,
+              "meta-design: the focal length of a dispersion-free layout scales as 1/lambda");
+
+        // 斜め入射: 構造の位相 + 入射光の位相 = 目標の波面
+        MetaDesignSpec ob = w;
+        ob.incident = std::sin(20.0 * pi / 180.0);
+        ob.angle_deg = 0.0;                      // 20° で入る光をまっすぐ出す
+        const MetaDesign od = designMetasurface(ob, full);
+        bool sum = !od.sites.isEmpty();
+        for (const MetaSite &q : od.sites)
+            sum = sum && std::fabs(q.target_deg + 360.0 * ob.incident / 900.0 * q.x_nm) < 1e-6;
+        MetaField of = metaDesignField(ob, od);
+        check(sum && of.valid && std::fabs(of.peakPos) < 0.05 && of.peak > 0.99,
+              "meta-design: an oblique beam is straightened");
+        ob.angle_deg = std::asin(ob.incident / 1.5) * 180.0 / pi;
+        check(designMetasurface(ob, full).error == MetaDesignError::BadSpec,
+              "meta-design: the undeflected direction needs no design");
+        ob.angle_deg = -14.0;
+        const double bend = 1.5 * std::sin(-14.0 * pi / 180.0) - ob.incident;
+        const MetaSteeringCell oc = designSteeringCell(ob, full);
+        check(oc.order == -1 && oc.sizes_nm.size() == int(std::lround(900.0 / 400.0 / -bend))
+                  && std::fabs(1.5 * std::sin(oc.angle_deg * pi / 180.0) - ob.incident
+                               + 900.0 / (400.0 * oc.sizes_nm.size())) < 1e-9,
+              "meta-design: the oblique supercell follows the grating equation");
+        // 波長を変えると n sinθ − n_i sinθ_i = 一定 / λ に従う (n_i も変わる場合)
+        QVector<MetaSpectralLibrary> ol = { { fr / 850.0, 1.5, full, 1.05 * ob.incident },
+                                            { fr / 900.0, 1.5, full, ob.incident } };
+        sp = metaDesignSpectrum(ob, designMetasurface(ob, full), ol);
+        const double want850 = std::asin((bend * 850 / 900 + 1.05 * ob.incident) / 1.5) * 180 / pi;
+        check(sp[0].ok && std::fabs(sp[0].position - want850) < 0.1
+                  && std::fabs(sp[1].position + 14.0) < 0.1,
+              "meta-design: oblique steering at another wavelength follows the grating equation");
+        // レンズ: 軸上に集光し、別の波長では傾きの差だけ焦点が横へ動く
+        MetaDesignSpec ol1 = lens2;
+        ol1.incident = ob.incident;
+        const MetaDesign od1 = designMetasurface(ol1, full);
+        of = metaDesignField(ol1, od1);
+        check(od1.error == MetaDesignError::None && of.cut[of.cut.size() / 2].y() > 0.99
+                  && of.peakPos == 0.0,
+              "meta-design: an oblique beam is focused on the axis");
+        ol = { { fr / 850.0, 1.5, full, ob.incident }, { fr / 900.0, 1.5, full, ob.incident } };
+        sp = metaDesignSpectrum(ol1, od1, ol);
+        const double st = ob.incident * (1.0 - 850.0 / 900.0) / 1.5;
+        const double sh = sp[0].position * st / std::sqrt(1.0 - st * st);
+        check(sp[0].ok && std::fabs(sp[0].position / (120.0 * 900 / 850) - 1) < 0.02
+                  && std::fabs(sp[0].shift - sh) < 0.1 && sh > 1.0 && sp[0].peak > 0.95
+                  && sp[0].peak < 1.02 && sp[1].shift == 0.0,
+              "meta-design: the oblique focus moves sideways with wavelength");
+        ol1.kind = MetaPhaseKind::Vortex;
+        ol1.charge = 1;
+        sp = metaDesignSpectrum(ol1, designMetasurface(ol1, full), ol);
+        check(sp[0].ok && std::fabs(sp[0].shift - std::asin(st) * 180 / pi) < 1e-6
+                  && std::fabs(sp[0].position / sp[1].position - 850.0 / 900.0) < 0.02,
+              "meta-design: the oblique vortex ring moves as a whole with wavelength");
+        ol1.incident = 1.2;                      // 隣どうしの位相差 = 192°
+        check(designMetasurface(ol1, full).error == MetaDesignError::Undersampled,
+              "meta-design: too steep an incidence for the period is refused");
+
+        // レンズの厳密検証: 縁より急な角度から選び、面積で平均する
+        MetaDesignSpec lz = s;                   // λ/(np) = 1.5
+        lz.kind = MetaPhaseKind::Lens;
+        lz.aperture_um = 20.0;
+        lz.focal_um = 30.0;                      // 縁の sinθ = 0.316 → N = 4.74
+        const auto lc = metaLensCells(lz, full, 30, 8);
+        check(lc.size() == 3 && lc[0].sizes_nm.size() == 4 && lc[1].sizes_nm.size() == 6
+                  && lc[2].sizes_nm.size() == 8
+                  && std::sin(lc[0].angle_deg * pi / 180.0) > metaLensEdgeSin(lz)
+                  && std::sin(lc[1].angle_deg * pi / 180.0) < metaLensEdgeSin(lz),
+              "meta-design: the lens check brackets the edge angle");
+        check(metaLensCells(lz, full, 30, 6).size() == 2 && metaLensCells(lz, full, 3, 3).isEmpty(),
+              "meta-design: lens cells that are too heavy are left out");
+        lz.incident = 0.1;
+        check(metaLensCells(lz, full, 30, 8).isEmpty(),
+              "meta-design: the lens check needs normal incidence");
+        lz.incident = 0.0;
+        // T = 1 − sinθ の平均: 1 − (2/a²) ∫ r²/√(r²+f²) dr
+        const double la = 10.0, lf = 30.0, lh = std::hypot(la, lf);
+        const double exact = 1.0 - (la * lh - lf * lf * std::log((la + lh) / lf)) / (la * la);
+        check(std::fabs(metaLensEfficiency(lz, 0.7, { { 0.4, 0.7 } }) - 0.7) < 1e-12
+                  && std::fabs(metaLensEfficiency(lz, 1.0, { { 0.4, 0.6 }, { 0.2, 0.8 } })
+                               - exact) < 1e-4,
+              "meta-design: the lens efficiency is the area average");
+
+        // 渦光の厳密検証: 半径 r で sinθ = |ℓ|λ/(2πnr)。内側ほど急
+        MetaDesignSpec vx = s;                   // λ/(np) = 1.5
+        vx.kind = MetaPhaseKind::Vortex;
+        vx.aperture_um = 20.0;
+        vx.charge = -2;                          // 縁の 1 周期 = 78.5 個
+        const auto vc = metaVortexCells(vx, full, 30, 12);
+        check(vc.size() == 3 && vc[0].sizes_nm.size() == 12 && vc[1].sizes_nm.size() == 6
+                  && vc[2].sizes_nm.size() == 3,
+              "meta-design: the vortex check runs from the gentlest solvable angle inwards");
+        const double pv = 2 * 400.0 / (pi * 20000.0);      // 縁の sinθ = 1.5 pv
+        check(std::fabs(metaVortexShare(vx, 12) - 144 * pv * pv) < 1e-12
+                  && metaVortexShare(vx, 1000) == 1.0,
+              "meta-design: the share of the aperture inside a vortex period");
+        // T = 1 − sinθ の平均: ∫(1 − e/√u)du (u0〜1)、e = 縁の sinθ、√u0 = e / 0.5
+        const double ve = 1.5 * pv, vu = 2 * ve;
+        check(std::fabs(metaVortexEfficiency(vx, 1.0, { { 0.125, 0.875 }, { 0.5, 0.5 } })
+                        - (1 - vu * vu - 2 * ve * (1 - vu))) < 1e-5,
+              "meta-design: the vortex efficiency is the area average without the center");
+        vx.incident = 0.1;
+        const bool tilted = metaVortexCells(vx, full, 30, 12).isEmpty();
+        vx.incident = 0.0;
+        vx.charge = 20;
+        vx.aperture_um = 7.0;                    // 縁でも 2.7 個
+        check(tilted && metaVortexCells(vx, full, 30, 12).isEmpty(),
+              "meta-design: a vortex that cannot be checked is refused");
+        vx.aperture_um = 20.0;                   // 縁で 7.9 個
+        vx.lambda_nm = 2100.0;                   // λ/(np) = 3.5 → 3 個では伝搬しない
+        const auto vs = metaVortexCells(vx, full, 30, 12);
+        check(vs.size() == 3 && vs[0].sizes_nm.size() == 8 && vs[2].sizes_nm.size() == 4
+                  && metaVortexCells(vx, full, 3, 3).isEmpty(),
+              "meta-design: vortex periods stay inside the aperture and propagate");
+
+        OpticalOpts heavy;
+        heavy.rcwaNx = 159;
+        heavy.rcwaNy = 3;
+        check(rcwaMatrixSize(heavy) == 2 * 319 * 7 && rcwaMatrixSize(heavy) > kMetaMaxCellMatrix,
+              "meta-design: a very long supercell counts as too heavy to verify");
+
+        // 出射側の屈折率: 静的な値、無損失の Lorentz 極、損失・負の誘電率
+        OpticalOpts x;
+        x.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 }, RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+        const double f1 = fr / 900.0, w1 = 2 * pi * f1;
+        check(nearlyEq(rcwaLosslessIndex(x, 2, f1), 1.5) && rcwaLosslessIndex(x, 3, f1) == 0.0,
+              "meta-design: the exit index is static without dispersion");
+        x.rcwaPoles = { RcwaPole{ 2, 1, 1.5, w1, 0.0, 2 * w1 } };      // 1.5 + 1/3
+        check(std::fabs(rcwaLosslessIndex(x, 2, f1) - std::sqrt(1.5 + 1.0 / 3.0)) < 1e-9,
+              "meta-design: a lossless pole gives the index at the wavelength");
+        x.rcwaPoles[0].be_rad_s = 0.1 * w1;
+        const double lossy = rcwaLosslessIndex(x, 2, f1);
+        x.rcwaPoles[0] = RcwaPole{ 2, 1, 1.0, 3 * w1, 0.0, 0.0 };      // Drude: ε = −8
+        check(lossy == 0.0 && rcwaLosslessIndex(x, 2, f1) == 0.0,
+              "meta-design: lossy or metallic exit media are refused");
+    }
+
+    // 偏向の 1 周期: 角度は N 個の構造に収まる値へ丸め、符号で次数が決まる
+    s.kind = MetaPhaseKind::Steering;
+    s.angle_deg = 14.0;                       // λ/(n p sinθ) = 6.2 → N = 6
+    const MetaSteeringCell c = designSteeringCell(s, full);
+    check(c.error == MetaDesignError::None && c.sizes_nm.size() == 6 && c.order == 1
+              && std::fabs(c.angle_deg - std::asin(0.25) * 180.0 / pi) < 1e-9
+              && c.efficiency > 0.999,
+          "meta-design: the steering period holds a whole number of structures");
+    s.angle_deg = -14.0;
+    check(designSteeringCell(s, full).order == -1, "meta-design: a negative angle uses order -1");
+    s.angle_deg = 60.0;
+    check(designSteeringCell(s, full).error == MetaDesignError::Undersampled,
+          "meta-design: a period with fewer than 3 structures cannot be checked");
+
+    // スーパーセルの反映
+    OpticalOpts o;
+    o.solver = OpticalSolver::RCWA;
+    o.rcwaNx = 3;
+    o.metaPeriod_nm = 400.0;
+    o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 }, RcwaLayer{ 3.0, 2.0, 0.25, 50.0 },
+                        RcwaLayer{ 4.0, 1.0, 0.5, 200.0 }, RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+    OpticalOpts o1 = o;
+    check(applyRcwaMetaSupercell(o1, 3, { 100.0, 200.0, 300.0 }) == 0
+              && o1.rcwaPeriodX == 1200.0 && o1.rcwaPeriodY == 400.0 && o1.rcwaNx == 9
+              && o1.rcwaRaster == 192 && o1.rcwa2d && isValidRcwaOptions(o1),
+          "meta-design: the supercell scales the period, orders and raster");
+    int target = 0, stripe = 0;
+    for (const RcwaShape &h : o1.rcwaShapes) {
+        if (h.layer == 3 && nearlyEq(h.rx_nm, 50.0 * (target + 1))
+            && nearlyEq(h.cx_nm, 400.0 * target + 200.0)) ++target;
+        if (h.layer == 2 && h.rect && nearlyEq(h.rx_nm, 100.0) && nearlyEq(h.ry_nm, 400.0)
+            && nearlyEq(h.cx_nm, 400.0 * stripe + 50.0)) ++stripe;
+    }
+    check(target == 3 && stripe == 3 && o1.rcwaShapes.size() == 6,
+          "meta-design: other layers keep their pattern in every cell");
+    OpticalOpts o2 = o;
+    check(applyRcwaMetaSupercell(o2, 4, { 100.0 }) == 2
+              && applyRcwaMetaSupercell(o2, 3, { 500.0 }) == 1
+              && applyRcwaMetaSupercell(o2, 3, {}) == 1,
+          "meta-design: bad layers and sizes are refused");
+
+    // GDS: 往復しても円の面積と位置が保たれる
+    MetaDesign two;
+    two.sites = { { -200, 0, 150, 0, 0, 1 }, { 200, 0, 300, 0, 0, 1 } };
+    auto area = [](const GdsPolygon &g) {
+        double a = 0.0;
+        for (int i = 0; i + 1 < g.x_m.size(); ++i)
+            a += g.x_m[i] * g.y_m[i + 1] - g.x_m[i + 1] * g.y_m[i];
+        return 0.5 * a * 1e18;
+    };
+    GdsLibrary back;
+    check(GdsIO::parse(GdsIO::serialize(metaDesignToGds(two, 0, 0.0)), back)
+              && back.polygonCount() == 2
+              && std::fabs(area(back.structures[0].polygons[1]) / (pi * 150 * 150) - 1) < 1e-3
+              && std::fabs(area(back.structures[0].polygons[0]) / (pi * 75 * 75) - 1) < 1e-3,
+          "meta-design: circles keep their area through GDS");
+    const GdsLibrary cr = metaDesignToGds(two, 2, 100.0);
+    check(std::fabs(area(cr.structures[0].polygons[1]) - (2 * 300 * 100 - 100 * 100)) < 1e-6,
+          "meta-design: a cross is one polygon with the right area");
+    check(two.toCsv().split(QLatin1Char('\n')).value(1)
+              == QStringLiteral("-200,0,150,0.000,0.000,1"),
+          "meta-design: the layout CSV lists position and size");
+}
+
+// RCWA の円・楕円の層 (OpenRCWA の rcwashape / rcwaraster キー)。
+//   rcwashape  = <layer> circle  <cx[m]> <cy[m]> <r[m]>
+//   rcwashape  = <layer> ellipse <cx[m]> <cy[m]> <rx[m]> <ry[m]>
+//   rcwaraster = <n>   (4..1024、既定 64 は書かない)
+// 形状があれば 2D 格子で書き出す。不正な形状は RCWA 設定を丸ごと書かない。
+static void testRcwaShapes()
+{
+    g_file = "rcwa-shape";
+    auto rcwaProject = [](Project &p) {
+        OpticalOpts &o = p.optical();
+        o.solver = OpticalSolver::RCWA;
+        o.rcwaNx = 5;
+        o.rcwaNy = 4;
+        o.rcwaPeriodX = 500.0;
+        o.rcwaPeriodY = 400.0;
+        o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                            RcwaLayer{ 4.0, 1.0, 0.5, 200.0 },
+                            RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+    };
+    auto circle = [](int layer, double cx, double cy, double r) {
+        RcwaShape sh;
+        sh.layer = layer; sh.cx_nm = cx; sh.cy_nm = cy;
+        sh.rx_nm = sh.ry_nm = r;
+        return sh;
+    };
+
+    // (a) 妥当性 (カーネルと同じ条件)
+    {
+        const RcwaShape c = circle(2, 250.0, 200.0, 150.0);
+        check(isValidRcwaShape(c, 3, 500.0, 400.0), "rcwa-shape: circle valid");
+        check(!isValidRcwaShape(circle(1, 250, 200, 150), 3, 500, 400),
+              "rcwa-shape: first (semi-infinite) layer invalid");
+        check(!isValidRcwaShape(circle(3, 250, 200, 150), 3, 500, 400),
+              "rcwa-shape: last (semi-infinite) layer invalid");
+        check(!isValidRcwaShape(circle(0, 250, 200, 150), 3, 500, 400),
+              "rcwa-shape: layer 0 invalid");
+        check(!isValidRcwaShape(circle(2, 250, 200, 150), 2, 500, 400),
+              "rcwa-shape: two-layer stack has no interior layer");
+        check(!isValidRcwaShape(circle(2, 250, 200, 0.0), 3, 500, 400),
+              "rcwa-shape: zero radius invalid");
+        check(!isValidRcwaShape(circle(2, 250, 200, -10.0), 3, 500, 400),
+              "rcwa-shape: negative radius invalid");
+        check(isValidRcwaShape(circle(2, 0, 0, 400.0), 3, 500, 400),
+              "rcwa-shape: radius = the smaller period valid");
+        check(!isValidRcwaShape(circle(2, 0, 0, 450.0), 3, 500, 400),
+              "rcwa-shape: circle radius above period_y invalid");
+        check(isValidRcwaShape(circle(2, -100, 900, 100), 3, 500, 400),
+              "rcwa-shape: center outside the period valid (wraps)");
+        check(!isValidRcwaShape(circle(2, std::nan(""), 0, 100), 3, 500, 400),
+              "rcwa-shape: NaN center invalid");
+        RcwaShape e = c;
+        e.ellipse = true; e.rx_nm = 480.0; e.ry_nm = 100.0;
+        check(isValidRcwaShape(e, 3, 500, 400), "rcwa-shape: ellipse rx <= period_x valid");
+        e.ry_nm = 401.0;
+        check(!isValidRcwaShape(e, 3, 500, 400), "rcwa-shape: ellipse ry > period_y invalid");
+        e.ry_nm = 0.0;
+        check(!isValidRcwaShape(e, 3, 500, 400), "rcwa-shape: ellipse ry 0 invalid");
+        // 円は ry_nm を見ない (rx を両方の軸に使う)
+        RcwaShape c2 = c;
+        c2.ry_nm = -5.0;
+        check(isValidRcwaShape(c2, 3, 500, 400), "rcwa-shape: circle ignores ry_nm");
+        check(isValidRcwaRaster(4) && isValidRcwaRaster(64) && isValidRcwaRaster(1024),
+              "rcwa-shape: raster 4 / 64 / 1024 valid");
+        check(!isValidRcwaRaster(3) && !isValidRcwaRaster(1025) && !isValidRcwaRaster(0),
+              "rcwa-shape: raster 3 / 1025 / 0 invalid");
+        Project p;
+        rcwaProject(p);
+        check(!rcwaNeeds2D(p.optical()), "rcwa-shape: 1D without shapes");
+        p.optical().rcwaShapes = { c };
+        check(rcwaNeeds2D(p.optical()), "rcwa-shape: shapes force a 2D grating");
+        check(isValidRcwaOptions(p.optical()), "rcwa-shape: options valid");
+    }
+
+    // (b) 既定 (形状なし・raster 64) なら従来とバイト一致: 1D のまま、行を書かない
+    {
+        Project p;
+        rcwaProject(p);
+        const QString out = OfdIO::serialize(p);
+        check(out.contains("\nrcwa = 5 5e-07\n") && !out.contains("rcwashape") &&
+                  !out.contains("rcwaraster"),
+              "rcwa-shape: no shape lines by default (1D unchanged)");
+        Project q;
+        rcwaProject(q);
+        q.optical().rcwaRaster = 64;
+        check(OfdIO::serialize(q) == out, "rcwa-shape: raster 64 writes nothing");
+    }
+
+    // (c) 円・楕円を書く: 2D になり、m 単位で書かれ、読み戻しでバイト一致
+    {
+        Project p;
+        rcwaProject(p);
+        RcwaShape e;
+        e.layer = 2; e.ellipse = true;
+        e.cx_nm = 0.0; e.cy_nm = 400.0; e.rx_nm = 120.0; e.ry_nm = 60.0;
+        p.optical().rcwaShapes = { circle(2, 250.0, 200.0, 150.0), e };
+        p.optical().rcwaRaster = 128;
+        const QString out = OfdIO::serialize(p);
+        check(out.startsWith("OpenRCWA 4 2\n"), "rcwa-shape: RCWA header");
+        check(out.contains("\nrcwa = 5 5e-07 4 4e-07\n"),
+              "rcwa-shape: written as a 2D grating");
+        check(out.contains("\nrcwashape = 2 circle 2.5e-07 2e-07 1.5e-07\n"),
+              "rcwa-shape: circle line (layer circle cx cy r in m)");
+        check(out.contains("\nrcwashape = 2 ellipse 0 4e-07 1.2e-07 6e-08\n"),
+              "rcwa-shape: ellipse line (layer ellipse cx cy rx ry in m)");
+        check(out.contains("\nrcwaraster = 128\n"), "rcwa-shape: raster written");
+        check(out.indexOf("rcwashape") > out.lastIndexOf("rcwalayer"),
+              "rcwa-shape: shapes follow the layer lines");
+        Project p2;
+        QString err;
+        check(OfdIO::parse(out, p2, &err), "rcwa-shape: reparse");
+        check(p2.extraLines().isEmpty(),
+              "rcwa-shape: shape lines are not kept as unknown lines");
+        check(p2.optical().rcwaShapes.size() == 2 &&
+                  !p2.optical().rcwaShapes[0].ellipse &&
+                  nearlyEq(p2.optical().rcwaShapes[0].cx_nm, 250.0) &&
+                  nearlyEq(p2.optical().rcwaShapes[0].rx_nm, 150.0) &&
+                  nearlyEq(p2.optical().rcwaShapes[0].ry_nm, 150.0) &&
+                  p2.optical().rcwaShapes[1].ellipse &&
+                  nearlyEq(p2.optical().rcwaShapes[1].cy_nm, 400.0) &&
+                  nearlyEq(p2.optical().rcwaShapes[1].ry_nm, 60.0),
+              "rcwa-shape: shapes parsed in nm");
+        check(p2.optical().rcwaRaster == 128, "rcwa-shape: raster parsed");
+        check(OfdIO::serialize(p2) == out, "rcwa-shape: reserialize is byte-identical");
+        // 形状で自動的に 2D になった rcwa 行 (Nx Λx Ny Λy) は、読み戻すと
+        // 2D フラグとして入る (fill_y < 1 のときと同じ)。出力は同じ
+        check(p2.optical().rcwa2d, "rcwa-shape: the 2D rcwa line reads back as 2D");
+        p.optical().rcwa2d = true;
+        check(OfdIO::serialize(p) == out, "rcwa-shape: 2D flag does not change the output");
+        compareProjects(p, p2);
+        // FMM も同じ orcwa — 同じ形状を書き、x/y とも fmmHarmonics
+        p.optical().solver = OpticalSolver::FMM;
+        p.optical().fmmHarmonics = 7;
+        const QString fmm = OfdIO::serialize(p);
+        check(fmm.contains("\nrcwa = 7 5e-07 7 4e-07\n") &&
+                  fmm.contains("\nrcwashape = 2 circle 2.5e-07 2e-07 1.5e-07\n"),
+              "rcwa-shape: FMM writes the same shapes");
+    }
+
+    // (d) 不正な形状 / raster は RCWA 設定を丸ごと書かない (層が不正なときと同じ)
+    {
+        Project p;
+        rcwaProject(p);
+        p.optical().rcwaShapes = { circle(1, 250.0, 200.0, 150.0) };
+        check(!isValidRcwaOptions(p.optical()), "rcwa-shape: invalid options");
+        QString out = OfdIO::serialize(p);
+        check(out.startsWith("OpenFDTD 4 2\n") && !out.contains("rcwa"),
+              "rcwa-shape: shape on a semi-infinite layer writes no RCWA");
+        p.optical().rcwaShapes = { circle(2, 250.0, 200.0, 600.0) };
+        check(!OfdIO::serialize(p).contains("rcwa"),
+              "rcwa-shape: radius above the period writes no RCWA");
+        p.optical().rcwaShapes = { circle(2, 250.0, 200.0, 150.0) };
+        p.optical().rcwaRaster = 2000;
+        check(!isValidRcwaOptions(p.optical()) && !OfdIO::serialize(p).contains("rcwa"),
+              "rcwa-shape: raster out of range writes no RCWA");
+        p.optical().rcwaRaster = 64;
+        check(isValidRcwaOptions(p.optical()) &&
+                  OfdIO::serialize(p).contains("rcwashape = 2 circle"),
+              "rcwa-shape: fixing the raster writes the shape again");
+        // 層を削って形状の層が末尾 (半無限) になったら無効
+        p.optical().rcwaLayerList.removeLast();
+        check(!isValidRcwaOptions(p.optical()),
+              "rcwa-shape: removing a layer invalidates a shape on the new last layer");
+    }
+
+    // (e) 形状名の分からない行・値の数が違う行は未知の行として逐語保全する
+    {
+        const QString text =
+            "OpenRCWA 4 2\nrcwa = 5 5e-07 4 4e-07\n"
+            "rcwalayer = 1 1 0.5 0\nrcwalayer = 4 1 0.5 2e-07\n"
+            "rcwalayer = 2.25 2.25 0.5 0\n"
+            "rcwashape = 2 square 0 0 1e-07\n"
+            "rcwashape = 2 circle 0 0\n"
+            "end\n";
+        Project p;
+        QString err;
+        check(OfdIO::parse(text, p, &err), "rcwa-shape: parse unknown shapes");
+        check(p.optical().rcwaShapes.isEmpty() && p.extraLines().size() == 2 &&
+                  p.extraLines().value(0) == "rcwashape = 2 square 0 0 1e-07",
+              "rcwa-shape: unknown shape lines kept verbatim");
+    }
+
+    // (f) .ofdx: 既定ならキーを書かない / ラウンドトリップ / 旧ファイル互換
+    {
+        Project p1;
+        rcwaProject(p1);
+        const QJsonObject plain = QJsonDocument::fromJson(OfdxIO::serialize(p1))
+                                      .object().value("optical").toObject()
+                                      .value("rcwa").toObject();
+        check(!plain.contains("shapes") && !plain.contains("raster"),
+              "rcwa-shape ofdx: no keys by default");
+        RcwaShape e;
+        e.layer = 2; e.ellipse = true;
+        e.cx_nm = 10.0; e.cy_nm = 20.0; e.rx_nm = 30.0; e.ry_nm = 40.0;
+        p1.optical().rcwaShapes = { circle(2, 250.0, 200.0, 150.0), e };
+        p1.optical().rcwaRaster = 96;
+        const QJsonObject rc = QJsonDocument::fromJson(OfdxIO::serialize(p1))
+                                   .object().value("optical").toObject()
+                                   .value("rcwa").toObject();
+        const QJsonArray arr = rc.value("shapes").toArray();
+        check(arr.size() == 2 &&
+                  arr[0].toObject().value("type").toString() == "circle" &&
+                  !arr[0].toObject().contains("ry_nm") &&
+                  arr[1].toObject().value("type").toString() == "ellipse" &&
+                  arr[1].toObject().value("ry_nm").toDouble() == 40.0 &&
+                  rc.value("raster").toInt() == 96,
+              "rcwa-shape ofdx: shapes / raster keys");
+        QTemporaryFile f;
+        f.setFileTemplate(QDir::tempPath() + "/ofdx_rcwa_shape_XXXXXX.ofdx");
+        if (f.open()) {
+            check(OfdxIO::save(f.fileName(), p1), "rcwa-shape ofdx save");
+            Project p2;
+            check(OfdxIO::load(f.fileName(), p2), "rcwa-shape ofdx load");
+            compareProjects(p1, p2);
+        }
+        QTemporaryFile old;
+        old.setFileTemplate(QDir::tempPath() + "/ofdx_rcwa_shape_old_XXXXXX.ofdx");
+        if (old.open()) {
+            old.write("{ \"schemaVersion\": \"1.0\", \"domain\": \"optical\","
+                      "  \"optical\": { \"solver\": 1, \"rcwa\": { \"nx\": 5 } } }");
+            old.flush();
+            Project p3;
+            check(OfdxIO::load(old.fileName(), p3) &&
+                      p3.optical().rcwaShapes.isEmpty() &&
+                      p3.optical().rcwaRaster == 64,
+                  "rcwa-shape legacy ofdx keeps no shapes / raster 64");
+        }
+    }
+}
+
 // RCWA コア設定 (OpenRCWA の rcwa / rcwalayer キー) — .ofd/.ofdx 永続化。
 // キー仕様は OpenRCWA/sol/input_data.c が正: 単位は m、GUI は nm で保持する。
 static void testRcwaCore()
@@ -5925,6 +7567,271 @@ static void testOpticsMaterials()
 //   - 四分の一波長積層 (HL)^N H は Y = (nH/nL)^{2N}·nH²/ns の閉形式
 //   - 全反射条件で R = 1, T = 0
 //   - 無損失系で R + T = 1 (エネルギー保存)
+static void testThinFilmField()
+{
+    using namespace ofd::optics;
+    g_file = "thinfilm-field";
+    const double kPi = 3.14159265358979323846;
+    auto regionPts = [](const FieldProfile &f, int region) {
+        std::vector<FieldPoint> v;
+        for (const FieldPoint &p : f.pts) if (p.region == region) v.push_back(p);
+        return v;
+    };
+
+    // ── (1) 膜なし界面 (垂直入射): 定在波と透過波の閉形式 ──────────────────
+    // r = (n0−ns)/(n0+ns) < 0 なので表面が節: |E|² の最小 (1−|r|)² が z = 0、
+    // 最大 (1+|r|)² が z = −λ/(4n0)。基板内は |t|² = (2n0/(n0+ns))² で一定。
+    {
+        const double n0 = 1.0, ns = 1.52, lam = 550.0;
+        const FieldProfile f = fieldProfileS(n0, {}, ns, 0.0, lam, 0.0, 64, lam, 200.0);
+        check(f.valid, "field: bare interface valid");
+        const double r = (n0 - ns) / (n0 + ns);
+        const double t2 = std::pow(2.0 * n0 / (n0 + ns), 2);
+        const std::vector<FieldPoint> inc = regionPts(f, -1), sub = regionPts(f, 0);
+        check(!inc.empty() && !sub.empty(), "field: bare has incident and substrate points");
+        double mx = 0, mn = 1e9, subDev = 0;
+        for (const FieldPoint &p : inc) { mx = std::max(mx, p.e2); mn = std::min(mn, p.e2); }
+        for (const FieldPoint &p : sub) subDev = std::max(subDev, std::fabs(p.e2 - t2));
+        check(std::fabs(mx - (1 + std::fabs(r)) * (1 + std::fabs(r))) < 1e-9,
+              "field: bare standing-wave max = (1+|r|)^2");
+        check(std::fabs(mn - (1 - std::fabs(r)) * (1 - std::fabs(r))) < 1e-9,
+              "field: bare standing-wave min = (1-|r|)^2");
+        check(std::fabs(inc.back().e2 - t2) < 1e-12 && inc.back().z_nm == 0.0,
+              "field: bare surface |E|^2 = |t|^2");
+        check(subDev < 1e-12, "field: lossless substrate |E|^2 constant = |t|^2");
+        check(std::fabs(ns / n0 * sub.front().e2 - f.T) < 1e-12,
+              "field: T = (ns/n0)|Es/E0+|^2");
+        check(f.boundary_nm.size() == 1 && f.layerA.empty(),
+              "field: bare has one boundary and no layers");
+    }
+
+    // ── (2) 1/4 波長の単層 AR (n1 = √ns): R = 0 なので入射側に定在波が無い ──
+    {
+        const double ns = 1.52, lam = 550.0, n1 = std::sqrt(ns);
+        const FieldProfile f = fieldProfileS(1.0, { { n1, 0.0, lam / (4 * n1) } },
+                                             ns, 0.0, lam, 0.0, 64, lam, 0.0);
+        check(f.valid && f.R < 1e-20, "field: quarter-wave AR has R = 0");
+        double dev = 0;
+        for (const FieldPoint &p : regionPts(f, -1)) dev = std::max(dev, std::fabs(p.e2 - 1.0));
+        check(dev < 1e-9, "field: AR incident medium |E|^2 = 1 everywhere (no standing wave)");
+    }
+
+    // ── (3) 多層膜: 界面で接線電界が連続、無損失なら層の吸収 0 ───────────────
+    {
+        const double lam = 550.0, nH = 2.35, nL = 1.46;
+        std::vector<FilmLayer> L;
+        for (int i = 0; i < 5; ++i)
+            L.push_back({ (i % 2) ? nL : nH, 0.0, lam / (4 * ((i % 2) ? nL : nH)) });
+        for (double aoi : { 0.0, 40.0 }) {
+            const FieldProfile f = fieldProfileS(1.0, L, 1.52, 0.0, lam, aoi, 64, 200.0, 100.0);
+            check(f.valid && f.boundary_nm.size() == L.size() + 1,
+                  "field: HL stack valid with N+1 boundaries");
+            int jumps = 0, pairs = 0;
+            for (size_t i = 1; i < f.pts.size(); ++i) {
+                if (f.pts[i].region == f.pts[i - 1].region) continue;
+                ++pairs;
+                if (f.pts[i].z_nm != f.pts[i - 1].z_nm
+                    || std::fabs(f.pts[i].e2 - f.pts[i - 1].e2)
+                           > 1e-12 * std::max(1.0, f.pts[i].e2)) ++jumps;
+            }
+            check(pairs == int(L.size()) + 1 && jumps == 0,
+                  "field: tangential E continuous at every interface");
+            double asum = 0;
+            for (double a : f.layerA) asum += a;
+            check(asum == 0.0, "field: lossless layers absorb nothing");
+            // 斜入射の T = Re(qs)/(n0 cosθ0)·|Es/E0+|² (s 偏波)
+            const double th = aoi * kPi / 180.0;
+            const double qs = std::sqrt(1.52 * 1.52 - std::pow(std::sin(th), 2));
+            const std::vector<FieldPoint> sub = regionPts(f, int(L.size()));
+            check(!sub.empty() && std::fabs(qs / std::cos(th) * sub.front().e2 - f.T) < 1e-10,
+                  "field: T from substrate field matches characteristic matrix");
+        }
+    }
+
+    // ── (4) 吸収のある膜: 分布を体積積分した吸収の合計 = 1 − R − T ──────────
+    // (Poynting の定理。分布の値そのものの検算で、正規化 E0+ や斜入射の
+    //  入射電力 n0·cosθ0 を取り違えるとここが落ちる)
+    {
+        const double lam = 550.0;
+        const std::vector<FilmLayer> L = { { 2.30, 0.01, 60.0 },
+                                           { 0.13, 3.20, 20.0 },   // 銀相当
+                                           { 1.46, 0.00, 90.0 } };
+        for (double aoi : { 0.0, 30.0, 60.0 }) {
+            const FieldProfile f = fieldProfileS(1.0, L, 1.52, 0.0, lam, aoi);
+            double asum = 0;
+            for (double a : f.layerA) asum += a;
+            check(f.valid && f.A > 0.01, "field: absorbing stack has A > 1%");
+            check(std::fabs(asum - f.A) < 1e-6,
+                  "field: sum of layer absorption from |E|^2 = 1 - R - T");
+            check(f.layerA[1] > f.layerA[0] && f.layerA[2] == 0.0,
+                  "field: metal layer absorbs most, lossless layer none");
+        }
+        // 吸収する基板 (k > 0) では基板内で減衰する
+        const FieldProfile g = fieldProfileS(1.0, {}, 1.5, 0.2, lam, 0.0, 64, 0.0, 300.0);
+        const std::vector<FieldPoint> sub = regionPts(g, 0);
+        const double expect = sub.front().e2 * std::exp(-4.0 * kPi * 0.2 * 300.0 / lam);
+        check(g.valid && std::fabs(sub.back().e2 - expect) < 1e-12 * sub.front().e2,
+              "field: absorbing substrate decays as exp(-4 pi k z / lambda)");
+    }
+
+    // ── (5) 不正入力 ───────────────────────────────────────────────────────
+    check(!fieldProfileS(1.0, {}, 1.5, 0.0, 0.0, 0.0).valid, "field: lambda <= 0 rejected");
+    check(!fieldProfileS(1.0, {}, 1.5, 0.0, 550.0, 0.0, 64, -1.0).valid,
+          "field: negative front length rejected");
+    check(!fieldProfileS(1.0, {}, 1.5, 0.0, 550.0, 90.0).valid, "field: grazing incidence rejected");
+}
+
+static void testCadConverter()
+{
+    g_file = "cad-converter";
+    check(ofd::CadConverter::isCadFile("a/Model.STEP") && ofd::CadConverter::isCadFile("x.igs")
+              && !ofd::CadConverter::isCadFile("x.stl") && !ofd::CadConverter::isCadFile("step"),
+          "cad: extension test");
+    ofd::CadConvertOptions o;
+    o.deflectionMm = 0.002; o.angleDeg = 8; o.parallel = false;
+    check(ofd::CadConverter::arguments("in.step", "o.obj", o)
+              == QStringList({ "--in", "in.step", "--out", "o.obj", "--deflection", "0.002",
+                               "--angle", "8", "--no-parallel" }), "cad: arguments");
+    const QByteArray good = "noise from a library\nofdx:format=1\r\nofdx:unit=INCH\n"
+        "ofdx:solids=2\nofdx:surfaces=1\nofdx:triangles=12\nofdx:failed_faces=0\nofdx:volume_m3=1.5e-06\n";
+    const ofd::CadReport r = ofd::CadConverter::parseReport(good);
+    check(r.valid && r.unit == "INCH" && r.solids == 2 && r.surfaces == 1 && r.triangles == 12
+              && r.failedFaces == 0 && r.volumeM3 == 1.5e-6, "cad: report parsed, noise ignored");
+    const ofd::CadReport rc = ofd::CadConverter::parseReport(
+        "ofdx:color=#FF8000 A/B = 1\nofdx:color=#zz0000 bad\nofdx:color=#000000 Black\n" + good);
+    check(rc.valid && rc.colors.size() == 2 && rc.colors.value("A/B = 1") == 0xffff8000u
+              && rc.colors.value("Black") == 0xff000000u && r.colors.isEmpty(),
+          "cad: part colours, names with '=', black is a colour, junk skipped");
+    check(!ofd::CadConverter::parseReport("").valid
+              && !ofd::CadConverter::parseReport(QByteArray(good).replace("format=1", "format=2")).valid
+              && !ofd::CadConverter::parseReport(good.left(good.indexOf("ofdx:volume"))).valid,
+          "cad: empty, other version and truncated reports rejected");
+    const QByteArray old = qgetenv("OFDX_STEP2MESH");
+    qputenv("OFDX_STEP2MESH", "/no/such/tool");
+    check(ofd::CadConverter::toolPath().isEmpty(), "cad: a wrong OFDX_STEP2MESH does not fall back");
+    if (old.isEmpty()) qunsetenv("OFDX_STEP2MESH"); else qputenv("OFDX_STEP2MESH", old);
+}
+
+static void testNeedleDesign()
+{
+    using namespace ofd::optics;
+    g_file = "thinfilm-needle";
+    const double kPi = 3.14159265358979323846;
+    const double nL = 1.46, nH = 2.35, ns = 1.52;
+    // 材料 0 = L, 1 = H, 2 = 基板と同じ屈折率
+    auto prob = [&](double a, double b, double goal, double tol, int samples, int mats) {
+        TargetBand t;
+        t.lam0_nm = a; t.lam1_nm = b; t.goal = goal; t.tol = tol; t.samples = samples;
+        return buildNeedleProblem([&](double, NeedlePalette &o) {
+            o.n0 = 1.0; o.nsub = ns;
+            o.mats = { { nL, 0.0, 0.0 }, { nH, 0.0, 0.0 }, { ns, 0.0, 0.0 } };
+            o.mats.resize(size_t(mats));
+            return true;
+        }, { t }, 0.0);
+    };
+
+    // ── (1) 摂動関数の閉形式 ────────────────────────────────────────────
+    // 基板と同じ屈折率の層 = 基板の中、とみなせる。その深さ z に屈折率 n の
+    // 薄い層を入れると、無損失の 1 次摂動は
+    //   dR/dδ = r0 (1 − r0²) k (ns² − n²)/ns · sin(2 k ns z),  r0 = (1 − ns)/(1 + ns)
+    // で、P = 2 (R − goal)/tol² · dR/dδ
+    {
+        const double lam = 550.0, d = 300.0, goal = 0.0, tol = 0.01;
+        const NeedleProblem p = prob(lam, lam, goal, tol, 1, 3);
+        const std::vector<NeedlePoint> prof = needleProfile(p, { { 2, d } }, 24);
+        const double r0 = (1.0 - ns) / (1.0 + ns), k = 2.0 * kPi / lam;
+        const double n[2] = { nL, nH };
+        double worst = 0.0, scale = 0.0;
+        for (const NeedlePoint &q : prof) {
+            const double nn = n[q.mat];
+            const double dR = r0 * (1 - r0 * r0) * k * (ns * ns - nn * nn) / ns
+                              * std::sin(2 * k * ns * q.z_nm);
+            const double expect = 2.0 * (r0 * r0 - goal) / (tol * tol) * dR;
+            worst = std::max(worst, std::fabs(q.p - expect));
+            scale = std::max(scale, std::fabs(expect));
+        }
+        check(prof.size() == 50, "needle: profile skips the host material (2 x 25 points)");
+        check(scale > 0.0 && worst < 1e-4 * scale, "needle: P(z) matches first-order closed form");
+    }
+
+    // ── (2) 最適と分かっている設計には層を足さない ──────────────────────
+    // 四分の一波長の (HL)^4 H は、その波長の反射率についてどの薄い H/L の
+    // 挿入でも良くならない (P >= 0)
+    {
+        std::vector<NeedleLayer> q;
+        for (int i = 0; i < 9; ++i)
+            q.push_back(i % 2 ? NeedleLayer{ 0, 550.0 / (4 * nL) }
+                              : NeedleLayer{ 1, 550.0 / (4 * nH) });
+        const NeedleProblem p = prob(550, 550, 1.0, 0.01, 1, 2);
+        const NeedleResult r = needleOptimize(p, q);
+        check(r.valid && r.stop == NeedleStop::Optimal && r.insertions == 0,
+              "needle: quarter-wave mirror is optimal, nothing inserted");
+        check(r.stack.size() == 9 && r.meritEnd <= r.meritStart,
+              "needle: quarter-wave mirror keeps its 9 layers");
+
+        // 表面に害しかない 0.5 nm の L 層を足すと、下限 (5 nm) まで太らせずに捨てる
+        q.insert(q.begin(), NeedleLayer{ 0, 0.5 });
+        const NeedleResult t = needleOptimize(p, q);
+        check(t.valid && t.stack.size() == 9 && t.meritEnd <= t.meritStart,
+              "needle: useless sub-minimum layer is removed, not thickened");
+    }
+
+    // ── (3) 広帯域 AR: 2 層では届かない目標へ層を足して届く ───────────────
+    {
+        const NeedleProblem p = prob(400, 700, 0.0, 0.005, 31, 2);
+        const std::vector<NeedleLayer> s0 = { { 0, 550.0 / (4 * nL) }, { 1, 550.0 / (2 * nH) } };
+        const NeedleResult r = needleOptimize(p, s0);
+        check(r.valid && r.insertions >= 1 && r.stack.size() > s0.size(),
+              "needle: broadband AR gains layers");
+        check(r.meritRefined > 1.0 && r.meritEnd < 1.0,
+              "needle: AR out of tolerance by thickness alone, within it after insertion");
+        bool mono = true, ok = true;
+        for (size_t i = 1; i < r.history.size(); ++i)
+            mono = mono && r.history[i] <= 0.99 * r.history[i - 1];
+        for (size_t i = 0; i < r.stack.size(); ++i) {
+            ok = ok && r.stack[i].d_nm >= 5.0;
+            if (i) ok = ok && r.stack[i].mat != r.stack[i - 1].mat;
+        }
+        check(mono && int(r.history.size()) == r.insertions + 1,
+              "needle: every accepted insertion gains at least 1%");
+        check(ok, "needle: no layer below 5 nm, no equal neighbours");
+
+        // 報告する Merit は別経路 (optics::merit) の値と一致する
+        TargetBand t;
+        t.lam0_nm = 400; t.lam1_nm = 700; t.goal = 0.0; t.tol = 0.005; t.samples = 31;
+        const double n[2] = { nL, nH };
+        const MeritResult m = merit([&](double, StackSample &o) {
+            o.n0 = 1.0; o.nsub = ns; o.layers.clear();
+            for (const NeedleLayer &l : r.stack) o.layers.push_back({ n[l.mat], 0.0, l.d_nm });
+            return true;
+        }, { t }, 0.0);
+        check(m.valid && std::fabs(m.merit - r.meritEnd) < 1e-12 * std::max(1.0, m.merit),
+              "needle: reported merit equals optics::merit");
+
+        const NeedleResult r2 = needleOptimize(p, s0);
+        bool same = r2.stack.size() == r.stack.size();
+        for (size_t i = 0; same && i < r.stack.size(); ++i)
+            same = r2.stack[i].mat == r.stack[i].mat && r2.stack[i].d_nm == r.stack[i].d_nm;
+        check(same, "needle: deterministic");
+
+        NeedleOptions lim;
+        lim.maxLayers = 2;
+        const NeedleResult r3 = needleOptimize(p, s0, lim);
+        check(r3.valid && r3.stack.size() <= 2 && r3.stop == NeedleStop::LayerLimit,
+              "needle: layer limit respected and reported");
+    }
+
+    // ── (4) 不正入力 ───────────────────────────────────────────────────
+    {
+        const NeedleProblem p = prob(400, 700, 0.0, 0.005, 5, 2);
+        check(!needleOptimize(p, {}).valid, "needle: empty stack rejected");
+        check(!needleOptimize(p, { { 7, 100.0 } }).valid, "needle: unknown material rejected");
+        check(!buildNeedleProblem([](double, NeedlePalette &) { return false; },
+                                  { TargetBand() }, 0.0).valid,
+              "needle: no computable wavelength rejected");
+    }
+}
+
 static void testThinFilmStack()
 {
     using namespace ofd::optics;
@@ -6803,6 +8710,16 @@ static void testOpticalModeSettings()
         o.metaPeriod_nm = 520.0;
         o.metaShape = 2;
         o.metaPhase = 1;
+        o.metaDiameter_nm = 250.0;
+        o.metaCrossL_nm = 410.0;
+        o.metaCrossW_nm = 130.0;
+        o.metaSweepFrom_nm = 90.0;
+        o.metaSweepTo_nm = 350.0;
+        o.metaSweepPoints = 27;
+        o.metaAperture_um = 33.0;
+        o.metaFocal_um = 12.5;
+        o.metaAngle_deg = -8.0;
+        o.metaCharge = -3;
         o.phcLattice = 1;
         o.phcA_nm = 390.0;
         o.phcRoverA = 0.25;
@@ -6850,6 +8767,13 @@ static void testOpticalModeSettings()
                   q.mziElectro, "optmode mzi round-trip");
             check(nearlyEq(q.metaPeriod_nm, 520.0) && q.metaShape == 2 &&
                   q.metaPhase == 1, "optmode metasurface round-trip");
+            check(nearlyEq(q.metaDiameter_nm, 250.0) && nearlyEq(q.metaCrossL_nm, 410.0) &&
+                  nearlyEq(q.metaCrossW_nm, 130.0), "optmode metasurface sizes round-trip");
+            check(nearlyEq(q.metaSweepFrom_nm, 90.0) && nearlyEq(q.metaSweepTo_nm, 350.0) &&
+                  q.metaSweepPoints == 27, "optmode metasurface sweep round-trip");
+            check(nearlyEq(q.metaAperture_um, 33.0) && nearlyEq(q.metaFocal_um, 12.5) &&
+                  nearlyEq(q.metaAngle_deg, -8.0) && q.metaCharge == -3,
+                  "optmode metasurface design round-trip");
             check(q.phcLattice == 1 && nearlyEq(q.phcA_nm, 390.0) &&
                   nearlyEq(q.phcRoverA, 0.25) && !q.phcBand && q.phcDefect,
                   "optmode phc round-trip");
@@ -6917,6 +8841,9 @@ static void testOpticalModeSettings()
             check(q.metaPeriod_nm == 400.0 && q.metaShape == 0 &&
                   q.metaPhase == 0,
                   "optmode legacy leaves metasurface defaults");
+            check(q.metaDiameter_nm == 200.0 && q.metaCrossL_nm == 300.0 &&
+                  q.metaCrossW_nm == 100.0,
+                  "optmode legacy leaves metasurface size defaults");
             check(q.phcLattice == 0 && q.phcA_nm == 430.0 &&
                   q.phcRoverA == 0.30 && q.phcBand && !q.phcDefect,
                   "optmode legacy leaves phc defaults");
@@ -7824,6 +9751,32 @@ static void testPhotonicCircuit()
         }
         check(conserved,
               "ring: a lossless add-drop ring conserves through + drop power");
+    }
+    // ── 結合器の過剰損失: 周回ごとの場を足し上げた和と一致すること ───────
+    for (double k2 : { 0.0, 0.3 }) {
+        ofd::optics::RingResonator r;
+        r.kappa1 = 0.4; r.kappa2 = k2; r.couplerLoss_dB = 0.5;
+        const double g = std::pow(10.0, -0.5 / 20.0);
+        const double g2 = (k2 > 0.0) ? g : 1.0;     // 無い結合器に損失は無い
+        const double t1 = std::sqrt(1.0 - 0.4 * 0.4), t2 = std::sqrt(1.0 - k2 * k2);
+        const std::complex<double> jk1(0.0, -0.4), jk2(0.0, -k2);
+        for (double lam : { 1549.3, 1551.7 }) {
+            const std::complex<double> half =
+                r.wg.transfer(lam, 0.5 * r.circumference_um());
+            std::complex<double> th = g * t1, dr = 0.0;
+            std::complex<double> f = g * jk1;       // リングへ入った直後の場
+            for (int n = 0; n < 2000; ++n) {
+                f *= half;                          // 半周 → 結合器 2
+                dr += f * g2 * jk2;
+                f *= g2 * t2 * half;                // 残り半周 → 結合器 1
+                th += f * g * jk1;
+                f *= g * t1;
+            }
+            check(std::abs(r.through(lam) - th) < 1e-12,
+                  "ring: through with coupler loss equals the round-trip sum");
+            check(std::abs(r.drop(lam) - dr) < 1e-12,
+                  "ring: drop with coupler loss equals the round-trip sum");
+        }
     }
 
     // (f) MZI: 50:50 の両端、無損失なら bar/cross の電力和が 1、
@@ -9635,6 +11588,414 @@ static void testAntennaH5()
 #endif
 }
 
+// ── OpenRCWA (orcwa) 統合: 2D 格子・損失・分散 ──────────────────────────────
+// 環境変数 OFDX_ORCWA_BIN が指す実カーネルがあれば、GUI のモデルで組んだ
+// RCWA 設定を OfdIO で書き出して実際に解かせ、物理的に成り立つ関係で結果を
+// 確かめる (キー書式の取り違えはカーネルの入力エラーか結果の破れで出る)。
+static void testOrcwaIntegration()
+{
+    g_file = "orcwa_integration";
+    const QString bin = qEnvironmentVariable("OFDX_ORCWA_BIN");
+    if (bin.isEmpty() || !QFileInfo::exists(bin)) {
+        std::printf("  (orcwa integration skipped: "
+                    "set OFDX_ORCWA_BIN to run)\n");
+        return;
+    }
+    auto runCase = [&bin](const Project &p, const QString &tag,
+                          QString *logOut) -> QString {
+        static QTemporaryDir root;
+        const QString d = root.path() + QLatin1Char('/') + tag;
+        QDir().mkpath(d);
+        QFile f(d + QStringLiteral("/in.ofd"));
+        if (f.open(QIODevice::WriteOnly | QIODevice::Text))
+            f.write(OfdIO::serialize(p).toUtf8());
+        f.close();
+        QProcess proc;
+        proc.setWorkingDirectory(d);
+        proc.start(bin, { QStringLiteral("-n"), QStringLiteral("2"),
+                          QStringLiteral("in.ofd") });
+        check(proc.waitForFinished(300000) &&
+                  proc.exitStatus() == QProcess::NormalExit &&
+                  proc.exitCode() == 0,
+              ("orcwa: " + tag + " kernel exit code 0").toUtf8().constData());
+        QFile lg(d + QStringLiteral("/orcwa.log"));
+        if (logOut && lg.open(QIODevice::ReadOnly | QIODevice::Text))
+            *logOut = QString::fromUtf8(lg.readAll());
+        return d;
+    };
+    // Project は QObject なのでコピーできない — 参照で受けて設定する
+    auto base = [](Project &p) {
+        p.general().hasF1 = true;
+        p.general().f1min = 3.331e14;    // λ = 0.9 → 0.62 μm
+        p.general().f1max = 4.835e14;
+        p.general().f1div = 4;
+        OpticalOpts &o = p.optical();
+        o.solver = OpticalSolver::RCWA;
+        o.rcwaNx = 3;
+        o.rcwaNy = 3;
+        o.rcwaPeriodX = 500.0;
+        o.rcwaPeriodY = 500.0;
+    };
+
+    // (1) 2D: 正方格子の正方形柱 (fill = fy = 0.6)。法線入射で TE = TM、R+T = 1、
+    //     回折次数の和 = 合計
+    {
+        Project p;
+        base(p);
+        RcwaLayer pillar{ 2.25, 1.0, 0.6, 200.0 };
+        pillar.fill_y = 0.6;
+        p.optical().rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 }, pillar,
+                                      RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+        QString log;
+        const QString d = runCase(p, QStringLiteral("pillar2d"), &log);
+        check(log.contains("RCWA : 2D Nx=3 Ny=3"), "orcwa: 2D grating reaches the kernel");
+        const rcwa::Efficiency e = rcwa::read(d + QStringLiteral("/rcwa_efficiency.csv"));
+        check(e.points.size() == 5, "orcwa: five frequencies solved");
+        double sym = 0.0;
+        for (const rcwa::EfficiencyPoint &q : e.points)
+            sym = std::max({ sym, std::fabs(q.rTE - q.rTM), std::fabs(q.tTE - q.tTM) });
+        check(sym < 1e-6, "orcwa: square pillars at normal incidence give TE = TM");
+        check(e.valid() && e.worstEnergyError() < 1e-6,
+              "orcwa: lossless 2D grating conserves energy (R + T = 1)");
+        const rcwa::Orders ord = rcwa::readOrders(d + QStringLiteral("/rcwa_orders.csv"));
+        check(ord.valid() && ord.worstSumError(e) < 1e-7,
+              "orcwa: diffraction orders add up to the totals");
+    }
+
+    // (2) 分散: 空気 / Drude 金属 30 nm / ガラス。損失があるので R + T < 1
+    {
+        Project p;
+        base(p);
+        p.general().f1min = 4.0e14;
+        p.general().f1max = 7.0e14;
+        p.general().f1div = 6;
+        p.optical().rcwaNx = 2;
+        p.optical().rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                                      RcwaLayer{ 1.0, 1.0, 0.5, 30.0 },
+                                      RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+        RcwaPole q;
+        q.layer = 2; q.einf = 1.0; q.ae_rad_s = 1.36e16; q.be_rad_s = 3.0e13;
+        q.side = 1;
+        RcwaPole q2 = q;
+        q2.side = 2;
+        p.optical().rcwaPoles = { q, q2 };
+        QString log;
+        const QString d = runCase(p, QStringLiteral("drude"), &log);
+        check(log.contains("dispersive (Lorentz) materials : 2"),
+              "orcwa: dispersion reaches the kernel");
+        const rcwa::Efficiency e = rcwa::read(d + QStringLiteral("/rcwa_efficiency.csv"));
+        bool lossy = e.points.size() == 7;
+        for (const rcwa::EfficiencyPoint &pt : e.points)
+            if (!(pt.rTE + pt.tTE < 1.0 - 1e-3 && pt.rTE > 0.5)) lossy = false;
+        check(lossy, "orcwa: the Drude film reflects strongly and absorbs (R + T < 1)");
+    }
+
+    // (3) 斜め入射: 空気 / ガラスの単一界面に θ = 40°, φ = 30°。Fresnel 係数と
+    //     一致すること。FDTD の平面波 (既定 θ = 90°) を有効にしたままでも
+    //     orcwa が止まらないこと (rcwaincidence が planewave より優先される)
+    {
+        Project p;
+        base(p);
+        p.optical().rcwaNx = 2;
+        p.optical().rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                                      RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+        p.optical().rcwaTheta_deg = 40.0;
+        p.optical().rcwaPhi_deg = 30.0;
+        p.planewave().enabled = true;
+        QString log;
+        const QString d = runCase(p, QStringLiteral("oblique"), &log);
+        check(log.contains("incidence theta=40[deg] phi=30[deg]"),
+              "orcwa: the RCWA incidence angle reaches the kernel");
+        const double ti = 40.0 * M_PI / 180.0;
+        const double ci = std::cos(ti), st = std::sin(ti) / 1.5;
+        const double ct = std::sqrt(1.0 - st * st);
+        const double rs = (ci - 1.5 * ct) / (ci + 1.5 * ct);
+        const double rp = (1.5 * ci - ct) / (1.5 * ci + ct);
+        const rcwa::Efficiency e = rcwa::read(d + QStringLiteral("/rcwa_efficiency.csv"));
+        double worst = e.valid() ? 0.0 : 1.0;
+        for (const rcwa::EfficiencyPoint &q : e.points)
+            worst = std::max({ worst, std::fabs(q.rTE - rs * rs), std::fabs(q.rTM - rp * rp) });
+        check(worst < 1e-6, "orcwa: oblique air/glass interface matches Fresnel");
+        check(e.valid() && e.worstEnergyError() < 1e-6,
+              "orcwa: oblique incidence conserves energy (R + T = 1)");
+    }
+
+    // (4) 円・楕円の柱 (rcwashape): 正方格子の中心の円柱は法線入射で TE = TM、
+    //     楕円柱は TE ≠ TM (複屈折)。どちらも無損失なので R + T = 1。
+    //     角に置いた円 (周期で 4 つに割れる) は中心の円と同じ結果
+    {
+        auto pillars = [&base](Project &p, const RcwaShape &sh) {
+            base(p);
+            p.optical().rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                                          RcwaLayer{ 4.0, 1.0, 0.5, 200.0 },
+                                          RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+            p.optical().rcwaShapes = { sh };
+            p.optical().rcwaRaster = 32;
+        };
+        RcwaShape c;
+        c.layer = 2; c.cx_nm = 250.0; c.cy_nm = 250.0;
+        c.rx_nm = c.ry_nm = 150.0;
+        Project p;
+        pillars(p, c);
+        QString log;
+        const QString d = runCase(p, QStringLiteral("circle"), &log);
+        check(log.contains("shaped layers : 1") && log.contains("raster 32x32"),
+              "orcwa: circular pillars reach the kernel");
+        const rcwa::Efficiency e = rcwa::read(d + QStringLiteral("/rcwa_efficiency.csv"));
+        double sym = e.valid() ? 0.0 : 1.0;
+        for (const rcwa::EfficiencyPoint &q : e.points)
+            sym = std::max({ sym, std::fabs(q.rTE - q.rTM), std::fabs(q.tTE - q.tTM) });
+        check(sym < 1e-6, "orcwa: circular pillars at normal incidence give TE = TM");
+        check(e.valid() && e.worstEnergyError() < 1e-6,
+              "orcwa: circular pillars conserve energy (R + T = 1)");
+
+        RcwaShape k = c;
+        k.cx_nm = 0.0; k.cy_nm = 0.0;
+        Project pk;
+        pillars(pk, k);
+        const rcwa::Efficiency ek =
+            rcwa::read(runCase(pk, QStringLiteral("corner"), nullptr) +
+                       QStringLiteral("/rcwa_efficiency.csv"));
+        double shift = (ek.points.size() == e.points.size() && e.valid()) ? 0.0 : 1.0;
+        for (int i = 0; i < std::min(ek.points.size(), e.points.size()); ++i)
+            shift = std::max({ shift, std::fabs(ek.points[i].rTE - e.points[i].rTE),
+                               std::fabs(ek.points[i].tTM - e.points[i].tTM) });
+        check(shift < 1e-6, "orcwa: a corner circle (wrapped) equals the centered circle");
+
+        RcwaShape el = c;
+        el.ellipse = true; el.rx_nm = 180.0; el.ry_nm = 90.0;
+        Project pe;
+        pillars(pe, el);
+        const rcwa::Efficiency ee =
+            rcwa::read(runCase(pe, QStringLiteral("ellipse"), nullptr) +
+                       QStringLiteral("/rcwa_efficiency.csv"));
+        double bir = 0.0;
+        for (const rcwa::EfficiencyPoint &q : ee.points)
+            bir = std::max(bir, std::fabs(q.rTE - q.rTM));
+        check(ee.valid() && bir > 1e-3 && ee.worstEnergyError() < 1e-6,
+              "orcwa: elliptical pillars are birefringent and conserve energy");
+    }
+
+    // (5) PhC 節の三角格子 (空気穴、a = 300 nm, r/a = 0.3) を applyRcwaLattice で
+    //     RCWA に反映: 長方形セルの円 2 つがカーネルに届き、無損失で R + T = 1。
+    //     六回対称なので法線入射の TE と TM はほぼ一致する (長方形セルの
+    //     ラスタ化と打ち切りの分だけずれる。実測 7.5e-5。中心の円が欠けた
+    //     長方形格子だと 6.6e-2 なので、1e-3 で取り違えを検出できる)
+    {
+        Project p;
+        base(p);
+        OpticalOpts &o = p.optical();
+        o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                            RcwaLayer{ 1.0, 4.0, 0.5, 200.0 },
+                            RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+        o.rcwaNy = 5;
+        o.rcwaRaster = 64;
+        o.phcLattice = 0; o.phcA_nm = 300.0; o.phcRoverA = 0.3;
+        check(applyRcwaLattice(o, 2) == 0, "orcwa: triangular lattice applied");
+        QString log;
+        const QString d = runCase(p, QStringLiteral("phc_tri"), &log);
+        check(log.contains("shaped layers : 1 (2 shapes"),
+              "orcwa: the triangular lattice reaches the kernel as two circles");
+        const rcwa::Efficiency e = rcwa::read(d + QStringLiteral("/rcwa_efficiency.csv"));
+        double sym = e.valid() ? 0.0 : 1.0;
+        for (const rcwa::EfficiencyPoint &q : e.points)
+            sym = std::max({ sym, std::fabs(q.rTE - q.rTM), std::fabs(q.tTE - q.tTM) });
+        check(sym < 1e-3, "orcwa: triangular hole lattice gives TE ~ TM");
+        check(e.valid() && e.worstEnergyError() < 1e-6,
+              "orcwa: triangular hole lattice conserves energy (R + T = 1)");
+    }
+
+    // (6) メタサーフェス節の十字 (矩形 2 つ) を applyRcwaMetasurface で反映:
+    //     4 回対称なので法線入射で TE = TM、無損失で R + T = 1。腕 1 本だけ
+    //     (和集合が効いていない) なら複屈折になるので区別できる
+    {
+        Project p;
+        base(p);
+        OpticalOpts &o = p.optical();
+        o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                            RcwaLayer{ 4.0, 1.0, 0.5, 200.0 },
+                            RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+        o.metaShape = 2;
+        check(applyRcwaMetasurface(o, 2) == 0, "orcwa: metasurface cross applied");
+        auto split = [](const rcwa::Efficiency &e) {
+            double s = 0.0;
+            for (const rcwa::EfficiencyPoint &q : e.points)
+                s = std::max({ s, std::fabs(q.rTE - q.rTM), std::fabs(q.tTE - q.tTM) });
+            return s;
+        };
+        QString log;
+        const rcwa::Efficiency e =
+            rcwa::read(runCase(p, QStringLiteral("meta_cross"), &log) +
+                       QStringLiteral("/rcwa_efficiency.csv"));
+        check(log.contains("shaped layers : 1 (2 shapes, exact edges"),
+              "orcwa: the cross reaches the kernel as two exact rectangles");
+        check(e.valid() && split(e) < 1e-6 && e.worstEnergyError() < 1e-6,
+              "orcwa: the cross gives TE = TM and conserves energy");
+        o.rcwaShapes.removeLast();
+        const rcwa::Efficiency bar =
+            rcwa::read(runCase(p, QStringLiteral("meta_bar"), nullptr) +
+                       QStringLiteral("/rcwa_efficiency.csv"));
+        check(bar.valid() && split(bar) > 1e-3 && bar.worstEnergyError() < 1e-6,
+              "orcwa: a single arm is birefringent and conserves energy");
+    }
+    // (7) 位相ライブラリ: SweepRunner で寸法を振り、複素振幅から位相を求める
+    {
+        auto sweep = [&](Project &p, double from, double to, int n) {
+            static int k = 0;
+            static QTemporaryDir root;
+            SweepConfig cfg;
+            cfg.kind = SweepKind::MetaSize;
+            cfg.from = from;
+            cfg.to = to;
+            cfg.points = n;
+            cfg.metaLayer = 2;
+            cfg.run.kernel = Kernel::RCWA;
+            cfg.run.mode = RunMode::Solver;
+            cfg.run.threads = 2;
+            cfg.run.binaryDir = QFileInfo(bin).absolutePath();
+            cfg.baseDir = root.filePath(QStringLiteral("s%1").arg(++k));
+            SweepRunner sr;
+            QEventLoop loop;
+            bool ok = false;
+            QObject::connect(&sr, &SweepRunner::finished, &loop, [&](bool r) {
+                ok = r;
+                loop.quit();
+            }, Qt::QueuedConnection);
+            check(sr.start(p, cfg), "orcwa: the phase sweep starts");
+            loop.exec();
+            check(ok, "orcwa: every point of the phase sweep finishes");
+            QVector<MetaPhaseRun> runs;
+            for (const SweepResult &r : sr.results())
+                runs.push_back({ r.value,
+                                 rcwa::readAmplitudes(r.dir + "/rcwa_amplitudes.csv"),
+                                 rcwa::readOrders(r.dir + "/rcwa_orders.csv") });
+            return runs;
+        };
+        const double f0 = 3.5e14, lam = 2.99792458e17 / f0, d = 600.0;   // nm
+        auto setup = [&](Project &p, double epsIn, double epsOut) {
+            base(p);
+            p.general().f1min = p.general().f1max = f0;
+            p.general().f1div = 0;
+            OpticalOpts &o = p.optical();
+            o.rcwaLayerList = { RcwaLayer{ 1.0, 1.0, 0.5, 0.0 },
+                                RcwaLayer{ epsIn, epsOut, 0.5, d },
+                                RcwaLayer{ 2.25, 2.25, 0.5, 0.0 } };
+            o.metaPeriod_nm = 350.0;
+        };
+        // 膜の解析解 (法線入射、exp(-iωt)、透過の基準は最後の界面)
+        auto filmDeg = [&](double eps) {
+            const double pi = 3.14159265358979323846;
+            const std::complex<double> i(0, 1);
+            const double n1 = std::sqrt(eps), n2 = 1.5, dl = 2 * pi / lam * n1 * d;
+            const std::complex<double> b = std::cos(dl) - i * std::sin(dl) * n2 / n1;
+            const std::complex<double> c = -i * n1 * std::sin(dl) + n2 * std::cos(dl);
+            return std::arg(2.0 / (b + c)) * 180.0 / pi;
+        };
+        auto wrap = [](double x) { return std::fabs(x - 360.0 * std::round(x / 360.0)); };
+        Project flat;
+        setup(flat, 4.0, 4.0);
+        const QVector<MetaPhaseRun> fr = sweep(flat, 100.0, 300.0, 3);
+        for (const bool te : { true, false }) {
+            const MetaPhaseLibrary l = buildMetaPhaseLibrary(fr, f0, te, 0, 0);
+            check(l.validCount() == 3 && l.coverage_deg() < 1e-3
+                      && wrap(l.points[1].phase_deg - filmDeg(4.0)) < 1e-3,
+                  "orcwa: with no contrast every size gives the film's analytic phase");
+        }
+        // 高屈折率の柱: 太いほど実効屈折率が上がり位相が遅れる (exp(-iωt) で増える)。
+        // 細い側・太い側は「柱が無い / 全部埋まった」膜の間に入る
+        Project pil;
+        setup(pil, 6.0, 1.0);
+        const MetaPhaseLibrary te = buildMetaPhaseLibrary(sweep(pil, 60.0, 340.0, 15),
+                                                          f0, true, 0, 0);
+        bool rising = te.validCount() == 15;
+        for (int k = 1; rising && k < te.points.size(); ++k)
+            rising = te.points[k].phase_deg > te.points[k - 1].phase_deg;
+        check(rising, "orcwa: the transmission phase grows with the pillar diameter");
+        check(te.coverage_deg() > 150.0 && te.maxStep_deg() < 120.0
+                  && wrap(te.points[0].phase_deg - filmDeg(1.0)) < 15.0,
+              "orcwa: the library spans a wide phase range from the empty-layer limit");
+        check(pil.optical().rcwaShapes.isEmpty() && pil.optical().metaDiameter_nm == 200.0,
+              "orcwa: the sweep leaves the project unchanged");
+
+        // (8) 位相設計: 偏向の 1 周期をスーパーセルとして厳密に解く。光は設計した
+        //     側の次数へ行き、角度の符号を変えると反対側へ移る
+        Project tall;
+        setup(tall, 6.0, 1.0);
+        tall.optical().rcwaLayerList[1].thickness_nm = 900.0;
+        const MetaPhaseLibrary lib = buildMetaPhaseLibrary(sweep(tall, 80.0, 320.0, 13),
+                                                           f0, true, 0, 0);
+        MetaDesignSpec spec;
+        spec.kind = MetaPhaseKind::Steering;
+        spec.period_nm = 350.0;
+        spec.lambda_nm = lam;
+        spec.exitIndex = 1.5;
+        for (const double angle : { 16.0, -16.0 }) {
+            spec.angle_deg = angle;
+            const MetaSteeringCell cell = designSteeringCell(spec, lib);
+            Project sc;
+            setup(sc, 6.0, 1.0);
+            sc.optical().rcwaLayerList[1].thickness_nm = 900.0;
+            sc.optical().rcwaRaster = 32;     // 横 6 倍で 192 (計算時間のため)
+            check(cell.error == MetaDesignError::None
+                      && applyRcwaMetaSupercell(sc.optical(), 2, cell.sizes_nm) == 0,
+                  "orcwa: the steering supercell is applied");
+            const QString dir = runCase(sc, QStringLiteral("steer_%1").arg(int(angle)), nullptr);
+            const rcwa::Efficiency tot = rcwa::read(dir + QStringLiteral("/rcwa_efficiency.csv"));
+            double want = 0.0, rest = 0.0;
+            for (const rcwa::OrderPoint &op :
+                 rcwa::readOrders(dir + QStringLiteral("/rcwa_orders.csv")).points) {
+                if (!op.te) continue;
+                if (op.m == cell.order && op.n == 0) want = op.t;
+                else rest = std::max(rest, op.t);
+            }
+            std::printf("  steering %+.1f deg (N=%d): order %+d T=%.3f, largest other %.3f, "
+                        "estimate %.3f\n", cell.angle_deg, int(cell.sizes_nm.size()),
+                        cell.order, want, rest, cell.efficiency);
+            check(tot.valid() && tot.worstEnergyError() < 1e-3,
+                  "orcwa: the supercell conserves energy");
+            check(want > 0.5 && want > 5.0 * rest,
+                  "orcwa: the light goes to the designed diffraction order");
+        }
+
+        // 斜め入射 (20°): 設計した次数へ行き、その TM の電場の向きから求めた
+        // 進む方向も設計した角度になる (入射角の符号の確認)
+        tall.optical().rcwaTheta_deg = 20.0;
+        const MetaPhaseLibrary obl = buildMetaPhaseLibrary(sweep(tall, 80.0, 320.0, 13),
+                                                           f0, true, 20.0, 0);
+        spec.incident = std::sin(20.0 * 3.14159265358979323846 / 180.0);
+        spec.angle_deg = -3.0;
+        const MetaSteeringCell cell = designSteeringCell(spec, obl);
+        Project sc;
+        setup(sc, 6.0, 1.0);
+        sc.optical().rcwaLayerList[1].thickness_nm = 900.0;
+        sc.optical().rcwaTheta_deg = 20.0;
+        sc.optical().rcwaRaster = 32;
+        check(cell.error == MetaDesignError::None
+                  && applyRcwaMetaSupercell(sc.optical(), 2, cell.sizes_nm) == 0
+                  && rcwaMatrixSize(sc.optical()) < kMetaMaxCellMatrix,
+              "orcwa: the oblique steering supercell is applied");
+        const QString dir = runCase(sc, QStringLiteral("steer_oblique"), nullptr);
+        double want = 0.0, rest = 0.0, seen = 1e9;
+        for (const rcwa::OrderPoint &op :
+             rcwa::readOrders(dir + QStringLiteral("/rcwa_orders.csv")).points) {
+            if (!op.te) continue;
+            if (op.m == cell.order && op.n == 0) want = op.t;
+            else rest = std::max(rest, op.t);
+        }
+        for (const rcwa::AmplitudePoint &a :
+             rcwa::readAmplitudes(dir + QStringLiteral("/rcwa_amplitudes.csv")).points)
+            if (!a.te && a.m == cell.order && a.n == 0)      // E ⊥ k
+                seen = std::atan((-a.t[2] / a.t[0]).real()) * 180.0 / 3.14159265358979323846;
+        std::printf("  oblique steering 20 -> %.2f deg (N=%d): order %+d T=%.3f, largest other "
+                    "%.3f, estimate %.3f, direction from E %.2f\n", cell.angle_deg,
+                    int(cell.sizes_nm.size()), cell.order, want, rest, cell.efficiency, seen);
+        check(want > 0.5 && want > 5.0 * rest,
+              "orcwa: oblique light goes to the designed diffraction order");
+        check(std::fabs(seen - cell.angle_deg) < 0.01,
+              "orcwa: the designed order leaves at the designed angle");
+    }
+}
+
 // ── OpenFDTD (基幹カーネル) 統合 ────────────────────────────────────────────
 // 環境変数 OFDX_OFD_BIN が指す実カーネルがあれば、同梱サンプル dipole.ofd を
 // 実行して正常終了 (ofd.log の "normal end") まで検証する。GUI → subprocess
@@ -10757,25 +13118,77 @@ static void testSoundInsulation()
               "insul: halving the branch area costs 3 dB");
         check(ins::branchAttenuation(1.0, 1.0) == 0.0,
               "insul: no branching -> no loss");
-        // 開口端反射: ka >= 1 で 0、フランジなしはフランジ付き +3.01 dB
+        // 開口端反射: 低域の極限は 1 − |Γ|² = 2(ka)² (フランジ付き) / (ka)² (自由端)
         const double area = 0.1;
+        const double aEq = std::sqrt(area / 3.14159265358979323846);
+        const auto kaOf = [&](double f) {
+            return 2.0 * 3.14159265358979323846 * f / 343.0 * aEq;
+        };
         check(ins::endReflectionLoss(125, area, true)
                   > ins::endReflectionLoss(500, area, true),
               "insul: end reflection loss falls with frequency");
-        check(std::fabs(ins::endReflectionLoss(125, area, false)
-                        - ins::endReflectionLoss(125, area, true)
-                        - 10.0 * std::log10(2.0)) < 1e-9,
-              "insul: an unflanged end reflects 3 dB more");
-        check(ins::endReflectionLoss(4000, area, true) == 0.0,
-              "insul: no end reflection loss once ka >= 1");
-        // エルボ: ASHRAE の表は f·w (w はインチ) で区切られる。
-        // f·w < 48 in·Hz (= 63 Hz で幅 19 mm 未満) は 0 dB。
+        check(std::fabs(ins::endReflectionLoss(1, area, false)
+                        - ins::endReflectionLoss(1, area, true)
+                        - 10.0 * std::log10(2.0)) < 1e-3,
+              "insul: an unflanged end reflects 3 dB more at low frequency");
+        check(std::fabs(ins::endReflectionLoss(1, area, false)
+                        + 20.0 * std::log10(kaOf(1))) < 1e-3,
+              "insul: the free end tends to -20log10(ka) (Levine-Schwinger)");
+        {
+            const double l = ins::endReflectionLoss(4000, area, true);
+            check(l > 0.0 && l < 0.05,
+                  "insul: the end reflection loss vanishes once ka >> 1");
+        }
+        // 無限バフル中のピストンの厳密な放射インピーダンス
+        //   R = 1 − J1(2ka)/ka, X = H1(2ka)/ka,  1 − |Γ|² = 4R/((1+R)² + X²)
+        // J1 / H1 (シュトルーベ) は級数で独立に求める
+        for (double k : { 0.05, 0.1, 0.2, 0.5, 1.0, 2.0 }) {
+            const double x = 2.0 * k;
+            double j1 = 0.0, term = 0.5 * x;
+            for (int m = 0; m < 30; ++m) {
+                j1 += term;
+                term *= -0.25 * x * x / ((m + 1.0) * (m + 2.0));
+            }
+            double h1 = 0.0, st = 2.0 / 3.14159265358979323846 * x * x / 3.0;
+            for (int m = 0; m < 30; ++m) {
+                h1 += st;
+                st *= -x * x / ((2.0 * m + 3.0) * (2.0 * m + 5.0));
+            }
+            const double R = 1.0 - j1 / k, X = h1 / k;
+            const double exact = -10.0 * std::log10(4.0 * R / ((1.0 + R) * (1.0 + R) + X * X));
+            const double f = k * 343.0 / (2.0 * 3.14159265358979323846 * aEq);
+            check(std::fabs(ins::endReflectionLoss(f, area, true) - exact) < 0.25,
+                  "insul: the flanged end follows the exact piston impedance");
+        }
+        // エルボ: 表の引数は f·w [kHz·mm]。幅が波長の 1/7 より小さければ 0 dB
         check(ins::elbowAttenuation(63, 0.015, false) == 0.0,
               "insul: a small f*w elbow gives no attenuation");
-        check(ins::elbowAttenuation(63, 0.030, false) > 0.0,
-              "insul: crossing f*w = 48 in.Hz starts to attenuate");
+        check(ins::elbowAttenuation(63, 0.6, false) == 0.0
+                  && ins::elbowAttenuation(125, 0.3, true) == 0.0,
+              "insul: an elbow much narrower than the wavelength does nothing");
         check(ins::elbowAttenuation(1000, 0.4, false) > 0.0,
               "insul: a large f*w elbow attenuates");
+        {
+            // 区切りの両側 (幅 1 m なので f [Hz] = f·w [kHz·mm])
+            const double fw[6]  = { 47, 95, 189, 379, 759, 761 };
+            const double sq[6]  = { 0, 1, 5, 8, 4, 3 };
+            const double li[6]  = { 0, 1, 6, 11, 10, 10 };
+            const double ro[6]  = { 0, 1, 2, 3, 3, 3 };
+            for (int q = 0; q < 6; ++q) {
+                check(ins::elbowAttenuation(fw[q], 1.0, false) == sq[q],
+                      "insul: square elbow table");
+                check(ins::elbowAttenuation(fw[q], 1.0, true) == li[q],
+                      "insul: lined square elbow table");
+                check(ins::elbowAttenuation(fw[q], 1.0, true, true) == ro[q],
+                      "insul: round elbow table");
+            }
+            check(ins::elbowAttenuation(48, 1.0, false) == 1.0
+                      && ins::elbowAttenuation(96, 1.0, false) == 5.0
+                      && ins::elbowAttenuation(190, 1.0, false) == 8.0
+                      && ins::elbowAttenuation(380, 1.0, false) == 4.0
+                      && ins::elbowAttenuation(760, 1.0, false) == 3.0,
+                  "insul: the elbow bands start at 48/96/190/380/760 kHz mm");
+        }
         // 拡散音場: Lp = LW + 10log10(4/A)
         check(std::fabs(ins::reverberantLevel(80, 40.0)
                         - (80 + 10.0 * std::log10(4.0 / 40.0))) < 1e-9,
@@ -11172,6 +13585,149 @@ static void testNotchCandidates()
           && notchCandidates(L, W, H, c, 0.0, 0).empty()
           && notchCandidates(L, W, H, 0.0, T, 0).empty(),
           "notch: non-positive inputs yield no candidates");
+}
+
+// 可変音響 (反射板・吸音バナー・ピット蓋・電子残響) — RoomAcousticsTab の
+// 「各構成で一括解析」の計算部。期待値は Sabine の閉形式 RT = 0.161·V/A を
+// テスト側で独立に組み立てて比べる (実装の吸音力を読み返さない)。
+static void testVariableAcoustics()
+{
+    using namespace roomac;
+    g_file = "var-acoustics";
+    const double V = 10000.0;
+    auto sab = [V](double A) { return 0.161 * V / A; };
+    auto close = [](double x, double y) {
+        return std::fabs(x - y) <= 1e-9 * std::max(1.0, std::fabs(y));
+    };
+
+    AcousticOpts a;
+    a.volume = V;
+    a.surface = 3000;
+    a.occupancy = 2;
+    auto row = [](int role, double area, double al) {
+        AbsorptionRow r;
+        r.role = role;
+        r.area = area;
+        for (double &x : r.alpha) x = al;
+        return r;
+    };
+    a.absorption = { row(AbsorptionRow::SideWall, 400, 0.10),
+                     row(AbsorptionRow::Ceiling,  600, 0.30),
+                     row(AbsorptionRow::Floor,    500, 0.20) };
+    // 基準の吸音力 A0 = 40 + 180 + 100 = 320 Sabin
+
+    QVector<VaMechanism> m(3);
+    m[0].key = "opening";                 // 開口 (バジェット外の面を足す)
+    m[0].role = AbsorptionRow::RearWall;
+    m[0].area = 100;
+    for (int b = 0; b < 6; ++b) { m[0].alpha[0][b] = 0.10; m[0].alpha[1][b] = 0.60; }
+    m[1].key = "banner";                  // 側壁を覆う
+    m[1].role = AbsorptionRow::SideWall;
+    m[1].replaces = true;
+    m[1].area = 150;
+    m[1].hasAlpha[1] = false;             // 巻取 = バジェットのまま
+    for (int b = 0; b < 6; ++b) m[1].alpha[0][b] = 0.70;
+    m[2].key = "electronic";              // 能動系
+    m[2].active = true;
+
+    // 開口: 状態 0 (α 0.1) → A = 320 + 10、状態 1 (α 0.6) → A = 320 + 60
+    {
+        const VaCase c0 = variableAcousticsCase(a, m, { 0, 1, 0 }, 0);
+        const VaCase c1 = variableAcousticsCase(a, m, { 1, 1, 0 }, 0);
+        check(c0.ok && c1.ok, "va: cases computed");
+        bool all0 = true, all1 = true;
+        for (int b = 0; b < 6; ++b) {
+            all0 = all0 && close(c0.rt[b], sab(330));
+            all1 = all1 && close(c1.rt[b], sab(380));
+        }
+        check(all0, "va: opening state 0 adds S*alpha0 (Sabine closed form)");
+        check(all1, "va: opening state 1 adds S*alpha1 (Sabine closed form)");
+        check(close(c0.rtMid, 0.5 * (c0.rt[2] + c0.rt[3])), "va: T_mid = (T500+T1k)/2");
+        check(c0.rtMid > c1.rtMid, "va: more absorptive state gives shorter RT");
+    }
+    // 覆う機構: 側壁 400 → 250 (α 0.1) + バナー 150 (α 0.7)
+    //   A = 25 + 180 + 100 + 10 (開口 状態0) + 105 = 420
+    {
+        const VaCase c = variableAcousticsCase(a, m, { 0, 0, 0 }, 0);
+        check(c.ok && close(c.rt[3], sab(420)),
+              "va: covering mechanism replaces wall area (Sabine closed form)");
+        // 覆っても載っている面積の合計は変わらない (Eyring の S と整合)
+        const VaCase u = variableAcousticsCase(a, m, { 0, 1, 0 }, 0);
+        check(close(c.listedArea, 1600) && close(u.listedArea, 1600),
+              "va: covering keeps listed area (1500 + 100 opening)");
+    }
+    // 同じ role の行が複数あれば面積比で按分する:
+    //   側壁 300 (α0.1) + 100 (α0.2) から 200 を覆う → 150 + 50 が残る
+    {
+        AcousticOpts b2 = a;
+        b2.absorption = { row(AbsorptionRow::SideWall, 300, 0.10),
+                          row(AbsorptionRow::SideWall, 100, 0.20),
+                          row(AbsorptionRow::Ceiling,  600, 0.30) };
+        QVector<VaMechanism> one = { m[1] };
+        one[0].area = 200;
+        const VaCase c = variableAcousticsCase(b2, one, { 0 }, 0);
+        // A = 150·0.1 + 50·0.2 + 180 + 200·0.7 = 15 + 10 + 180 + 140 = 345
+        check(c.ok && close(c.rt[0], sab(345)),
+              "va: covered area split across rows by area ratio");
+    }
+    // 能動系は受動計算に入らない / 無効な機構は何も変えない
+    {
+        const VaCase off = variableAcousticsCase(a, m, { 0, 1, 0 }, 0);
+        const VaCase on  = variableAcousticsCase(a, m, { 0, 1, 1 }, 0);
+        check(on.ok && on.rtMid == off.rtMid,
+              "va: active (electronic) mechanism ignored by passive model");
+        QVector<VaMechanism> none = m;
+        for (VaMechanism &x : none) x.enabled = false;
+        bool same = true;
+        const VaCase n = variableAcousticsCase(a, none, { 0, 0, 1 }, 1);
+        for (int b = 0; b < 6; ++b) same = same && n.rt[b] == rt60(a, b, 1);
+        check(n.ok && same,
+              "va: all mechanisms disabled = base budget (bit-identical, Eyring)");
+    }
+    // 覆う面が足りなければ計算しない (理由を返す)
+    {
+        QVector<VaMechanism> big = m;
+        big[1].area = 500;   // 側壁は 400 しか無い
+        const VaCase c = variableAcousticsCase(a, big, { 0, 0, 0 }, 1);
+        check(!c.ok && c.failedMech == 1 && close(c.haveArea, 400),
+              "va: insufficient wall area reported (mechanism + available area)");
+        const VaCase rolled = variableAcousticsCase(a, big, { 0, 1, 0 }, 1);
+        check(rolled.ok, "va: rolled-up banner does not need the wall area");
+    }
+    // 載っている面積が総表面積 S を超えたら注意を立てる (計算はする)
+    {
+        AcousticOpts t = a;
+        t.surface = 1550;   // 1500 + 開口 100 = 1600 > 1550
+        const VaCase c = variableAcousticsCase(t, m, { 0, 1, 0 }, 1);
+        const VaCase ok = variableAcousticsCase(a, m, { 0, 1, 0 }, 1);
+        check(c.ok && c.overSurface && !ok.overSurface,
+              "va: listed area over total surface S is flagged");
+    }
+    // 既定の機構と用途別構成 (既定プロジェクトの吸音バジェット・Eyring)
+    {
+        const QVector<VaMechanism> d = defaultVaMechanisms();
+        check(d.size() == 4 && d[3].active && !d[0].active,
+              "va: 4 default mechanisms, electronic is the active one");
+        bool lens = true;
+        for (int p = 0; p < 4; ++p) lens = lens && vaPresetStates(p).size() == d.size();
+        check(lens, "va: presets give one state per mechanism");
+        Project proj;
+        const AcousticOpts &pa = proj.acoustic();
+        double mid[4];
+        bool allOk = true;
+        for (int p = 0; p < 4; ++p) {
+            const VaCase c = variableAcousticsCase(pa, d, vaPresetStates(p),
+                                                   pa.rtFormula);
+            allOk = allOk && c.ok && !c.overSurface;
+            mid[p] = c.rtMid;
+        }
+        check(allOk, "va: default hall computes all 4 presets within S");
+        // 吸音の大小から決まる順序: コンサート (反射板) > オペラ (舞台開口 +
+        // ピット開口) > 講演 (舞台開口 + バナー)。講演とポピュラーは同じ受動構成
+        check(mid[0] > mid[1] && mid[1] > mid[2],
+              "va: concert > opera > speech in T_mid");
+        check(mid[2] == mid[3], "va: speech and popular share the passive config");
+    }
 }
 
 static void testRoomModes()
@@ -11607,11 +14163,22 @@ static void testFocusedField()
               "focus: I = p^2/(2 rho c)");
         check(std::fabs(r.fNumber - R / (2.0 * a)) < 1e-15,
               "focus: F# = R/(2a)");
-        // −6 dB (強度) 幅は 1.028·λ·F# (Airy パターン。文献値と 1 % 以内)
+        // −6 dB 幅: その端で Airy パターン 2J1(x)/x が −6 dB になること
+        // (1.028·λ·F# は −3 dB 幅。以前はそれを −6 dB と表示していた)
         const double lambda = water.c / src.frequency_Hz;
-        check(std::fabs(r.beamWidth6dB_m - 1.028 * lambda * r.fNumber)
-                  < 0.01 * 1.028 * lambda * r.fNumber,
-              "focus: -6 dB width is 1.028 lambda F#");
+        {
+            const double x = 3.14159265358979323846
+                           * (0.5 * r.beamWidth6dB_m) / (lambda * r.fNumber);
+            double s = 0.0, term = 1.0;          // 2J1(x)/x の級数
+            for (int m = 0; m < 30; ++m) {
+                s += term;
+                term *= -0.25 * x * x / ((m + 1.0) * (m + 2.0));
+            }
+            check(std::fabs(20.0 * std::log10(s) + 6.0) < 1e-3,
+                  "focus: the Airy pattern is 6 dB down at the -6 dB width");
+            check(r.beamWidth6dB_m > 1.3 * 1.028 * lambda * r.fNumber,
+                  "focus: the -6 dB width is wider than the -3 dB width");
+        }
         // λ を半分にすると幅も半分 (スケーリング)
         FocusedSource hi = src;
         hi.frequency_Hz = 2.0e6;
@@ -13703,6 +16270,20 @@ static void testMeshImporterFormats()
         check(subMeshOfGroup(m, -1).numTriangles == 0
               && subMeshOfGroup(m, 2).numTriangles == 0,
               "meshimp: an out-of-range group is empty");
+        // 部品の大きさ = 外接直方体の対角線
+        const QVector<double> diag = groupDiagonals(m);
+        check(diag.size() == 2 && std::fabs(diag[0] - std::sqrt(2.0)) < 1e-6
+              && std::fabs(diag[1] - std::sqrt(2.0)) < 1e-6,
+              "meshimp: a unit square's diagonal is sqrt(2)");
+        check(groupDiagonals(base).isEmpty(), "meshimp: no parts, no sizes");
+        // 修復は部品分けを残す。間の三角形が消えても対応がずれない
+        ImportedMesh bad = m, fixed;
+        for (int k = 0; k < 9; ++k) bad.vertices[9 + k] = bad.vertices[9 + k % 3];
+        RepairReport rep;
+        check(repairMesh(bad, RepairOptions(), fixed, rep) && rep.removedTriangles == 1
+              && fixed.groupNames == m.groupNames
+              && fixed.triGroup == QVector<int>({ 0, 1, 1 }),
+              "meshfix: parts survive a repair that drops a triangle");
     }
     // usemtl でも分かれる / 同じ名前が離れて出てきたら 1 つにまとめる
     {
@@ -17401,6 +19982,34 @@ static void testRayTrace()
               "trace converges to third-order theory, it is not a copy of it)");
     }
 
+    // 4b) 絞りがレンズの後ろにあるとき: EPD は入射瞳そのものの直径
+    {
+        rt::System sys;                 // 凸レンズ (R=50, n=1.5) + 後方に絞り
+        rt::Surface a, b, c;
+        a.R = 50.0; a.thickness = 1e-6; a.nAfter = 1.5;
+        b.R = 0.0;  b.thickness = 20.0; b.nAfter = 1.0;
+        c.R = 0.0;  c.thickness = 80.0; c.nAfter = 1.0; c.stop = true;
+        c.semiD = 5.0;
+        sys.surfaces = { a, b, c };
+        sys.imageDistance = 80.0;
+        const rt::Pupil p1 = rt::entrancePupil(sys, 0.01);
+        // f' = 100、絞りは 20 mm 後ろ → 像は 1/(1 − 0.2) = 1.25 倍・25 mm 後ろ
+        check(p1.valid && std::fabs(p1.z - 25.0) < 1e-4,
+              "raytrace: a rear stop images to a pupil 25 mm behind the lens");
+        check(std::fabs(p1.semiD - 0.005) < 1e-12,
+              "raytrace: the EPD is the entrance pupil diameter as given");
+        const rt::Pupil p2 = rt::entrancePupil(sys, 0.0);
+        check(std::fabs(p2.semiD / 6.25 - 1.0) < 1e-6,
+              "raytrace: a 10 mm rear stop makes a 12.5 mm entrance pupil");
+        // 実光線で確かめる: 瞳の縁を狙った近軸光線は絞りの縁 (0.8 倍) を通る。
+        // 絞りの先は屈折しないので、像面での高さから絞り面での高さを逆算する
+        const rt::RayResult m = rt::traceRay(sys, 0.01, 0.0, 0.0, 1.0);
+        const double yStop = m.y - 80.0 * m.M / m.N;
+        check(m.ok() && std::fabs(yStop / 0.004 - 1.0) < 1e-5,
+              "raytrace: the marginal ray crosses the rear stop at 0.8 of the "
+              "pupil height");
+    }
+
     // 5) 失敗はきちんと失敗として返す
     {
         rt::System bad;
@@ -18196,6 +20805,27 @@ static void testTransmissionLine()
         tl::Line s4 = s; s4.epsr = 4.0;
         check(rel(tl::analyze(s4, 1.0e9).z0_ohm, ETA0 / 8.0) < 1e-9,
               "tline: filling the stripline with epsr = 4 halves Z0");
+        // 自己補対称の点は母数を取り違えても同じ値になる。幅を変えて向きと
+        // 大きさを見る: 広い線路は平行平板 + 縁の容量で
+        //   Z0 -> (eta0/4)/(W/b + (2/pi)ln2)  (指数的に近づく厳密な漸近形)
+        double prev = 1e9;
+        bool down = true;
+        for (double u : { 0.05, 0.3, 1.0, 3.0, 10.0, 50.0 }) {
+            tl::Line q = s; q.w_mm = u * q.h_mm;
+            const double z = tl::analyze(q, 1.0e9).z0_ohm;
+            down = down && z > 0.0 && z < prev;
+            prev = z;
+            if (u >= 3.0)
+                check(rel(z, ETA0 / 4.0 / (u + 2.0 / PI * std::log(2.0))) < 1e-4,
+                      "tline: a wide stripline is a parallel plate plus the "
+                      "fringe 2ln2/pi");
+        }
+        check(down, "tline: stripline Z0 falls as the strip widens");
+        tl::Line thin = s; thin.w_mm = 0.01 * thin.h_mm;
+        // 細い線路は半径 W/4 の丸線: (eta0/2pi)ln(8b/(pi W))
+        check(rel(tl::analyze(thin, 1.0e9).z0_ohm,
+                  ETA0 / (2.0 * PI) * std::log(8.0 / (PI * 0.01))) < 1e-4,
+              "tline: a thin stripline is a round wire of radius W/4");
 
         tl::Line p;
         p.kind = tl::Kind::Coplanar;
@@ -18279,6 +20909,67 @@ static void testTransmissionLine()
         // 誘電損は f に比例
         check(rel(r4.alphaD_Npm, 4.0 * r2.alphaD_Npm) < 1e-9,
               "tline: the dielectric loss is proportional to frequency");
+        // 導体損の**絶対値**。Wheeler の増分インダクタンス則
+        //   R = (Rs/μ0)·∂L/∂n  (全導体の壁を n だけ後退させたときの真空中の L)
+        // は Z0 の式だけから R を出すので、損失の式と独立な検査になる
+        {
+            const double c0 = 299792458.0, mu0 = 4.0e-7 * 3.14159265358979323846;
+            const double f = 1.0e9, sg = 5.8e7;
+            const double rs = std::sqrt(3.14159265358979323846 * f * mu0 / sg);
+            const auto L0 = [&](tl::Line l) {
+                l.epsr = 1.0; l.tanD = 0.0; l.sigma_Sm = 0.0;
+                return tl::analyze(l, f).z0_ohm / c0;
+            };
+            const double d = 1.0e-5;                       // [mm]
+            const auto alphaW = [&](const tl::Line &lo, const tl::Line &hi,
+                                    double z0) {
+                const double R = rs / mu0 * (L0(hi) - L0(lo)) / (2.0 * d * 1e-3);
+                return R / (2.0 * z0);
+            };
+            tl::Line lo = c2, hi = c2;
+            lo.a_mm += d; lo.b_mm -= d; hi.a_mm -= d; hi.b_mm += d;
+            check(rel(r2.alphaC_Npm, alphaW(lo, hi, r2.z0_ohm)) < 1e-6,
+                  "tline: the coax conductor loss follows Wheeler's rule");
+            // ストリップライン: 上下の隙間がそれぞれ両側から広がるので b + 4n
+            tl::Line s; s.kind = tl::Kind::Stripline;
+            s.w_mm = 200.0; s.h_mm = 1.0; s.epsr = 2.2; s.sigma_Sm = sg;
+            tl::Result rsl = tl::analyze(s, f);
+            lo = s; hi = s; lo.h_mm -= 4.0 * d; hi.h_mm += 4.0 * d;
+            check(rel(rsl.alphaC_Npm, alphaW(lo, hi, rsl.z0_ohm)) < 0.01,
+                  "tline: the wide stripline loss follows Wheeler's rule");
+            // マイクロストリップ: 隙間は 1 つなので h + 2n
+            tl::Line u; u.kind = tl::Kind::Microstrip;
+            u.w_mm = 200.0; u.h_mm = 1.0; u.epsr = 1.0; u.sigma_Sm = sg;
+            tl::Result ru = tl::analyze(u, f);
+            lo = u; hi = u; lo.h_mm -= 2.0 * d; hi.h_mm += 2.0 * d;
+            check(rel(ru.alphaC_Npm, alphaW(lo, hi, ru.z0_ohm)) < 0.05,
+                  "tline: the wide microstrip loss follows Wheeler's rule");
+            // 平行 2 線 (離れた極限): 半径 −n
+            tl::Line t2; t2.kind = tl::Kind::TwoWire;
+            t2.dia_mm = 1.0; t2.d_mm = 50.0; t2.epsr = 1.0; t2.sigma_Sm = sg;
+            tl::Result rt = tl::analyze(t2, f);
+            lo = t2; hi = t2; lo.dia_mm += 2.0 * d; hi.dia_mm -= 2.0 * d;
+            check(rel(rt.alphaC_Npm, alphaW(lo, hi, rt.z0_ohm)) < 0.01,
+                  "tline: the two-wire loss follows Wheeler's rule");
+        }
+        // コプレーナ: 自己双対点 (k = 1/√2) 以外でも K(k')/K(k) の両極限に合うこと
+        {
+            const double pi = 3.14159265358979323846;
+            tl::Line g; g.kind = tl::Kind::Coplanar; g.epsr = 1.0;
+            g.sigma_Sm = 0.0; g.tanD = 0.0;
+            g.w_mm = 0.01; g.slot_mm = 10.0;                  // 細い線・広い溝: k → 0
+            double k = g.w_mm / (g.w_mm + 2.0 * g.slot_mm);
+            check(rel(tl::analyze(g, 1e9).z0_ohm,
+                      60.0 * std::log(4.0 / k)) < 2e-3,
+                  "tline: CPW wide-slot limit 60 ln(4/k)");
+            g.w_mm = 10.0; g.slot_mm = 0.001;                 // 広い線・狭い溝: k → 1
+            k = g.w_mm / (g.w_mm + 2.0 * g.slot_mm);
+            check(rel(tl::analyze(g, 1e9).z0_ohm,
+                      15.0 * pi * pi / std::log(4.0 / std::sqrt(1.0 - k * k)))
+                      < 2e-3,
+                  "tline: CPW narrow-slot limit 15 pi^2 / ln(4/k')");
+        }
+
         // マイクロストリップの導体損は広線路近似であることを申告する
         tl::Line m; m.kind = tl::Kind::Microstrip; m.sigma_Sm = 5.8e7;
         check(tl::analyze(m, 1.0e9).alphaCApprox,
@@ -20923,6 +23614,20 @@ static void testMieSphere()
               "mie: forward scatter grows with ka");
     }
     {   // 不正な入力は valid = false (0 を返して計算済みに見せない)
+        // ka = nπ では j0 = 0 — j0 だけで規格化すると係数が壊れる。前後の値を
+        // 結ぶ線の上に載ること (RCS は ka の滑らかな関数)
+        for (int q : { 1, 2, 3, 10 }) {
+            const double a = 0.05;
+            const double x = 3.14159265358979323846 * q, h = 1e-3;
+            const auto m0 = pecSphereRcs(a, freqFor(a, x));
+            const auto mp = pecSphereRcs(a, freqFor(a, x + h));
+            const auto mm = pecSphereRcs(a, freqFor(a, x - h));
+            const double b = 0.5 * (mp.backward_m2 + mm.backward_m2);
+            const double fw = 0.5 * (mp.forward_m2 + mm.forward_m2);
+            check(std::fabs(m0.backward_m2 / b - 1.0) < 1e-5
+                      && std::fabs(m0.forward_m2 / fw - 1.0) < 1e-5,
+                  "mie: the RCS stays smooth where j0(ka) = 0");
+        }
         check(!pecSphereRcs(0.0, 3e9).valid && !pecSphereRcs(-1.0, 3e9).valid
               && !pecSphereRcs(0.05, 0.0).valid,
               "mie: a non-positive radius or frequency is not computed");
@@ -21095,6 +23800,46 @@ static void testRcwaEfficiency()
           "rcwaeff: a header with no data yields no points");
     check(!re::read(QStringLiteral("/nonexistent/rcwa_efficiency.csv")).valid(),
           "rcwaeff: a missing file yields nothing (no invented values)");
+
+    // ── rcwa_orders.csv (回折次数ごと)。書式はカーネルの writer が正:
+    //   frequency[Hz],lambda[m],pol,m,n,R,T  (伝搬する次数だけ)
+    // 合計は rcwa_efficiency.csv と一致する (下の 2 周波数は e の行 1, 2 と同じ値)
+    const re::Orders ord = re::parseOrders(QStringLiteral(
+        "frequency[Hz],lambda[m],pol,m,n,R,T\n"
+        "1.0e+14,2.99792458e-06,TE,0,0,0.10,0.90\n"
+        "1.0e+14,2.99792458e-06,TM,0,0,0.20,0.80\n"
+        "2.0e+14,1.49896229e-06,TE,-1,0,0.05,0.30\n"
+        "2.0e+14,1.49896229e-06,TE,0,0,0.20,0.14\n"
+        "2.0e+14,1.49896229e-06,TE,1,0,0.00,0.30\n"
+        "2.0e+14,1.49896229e-06,TM,0,0,0.30,0.70\n"));
+    check(ord.valid() && ord.points.size() == 6,
+          "rcwaord: six order rows are read and the header is skipped");
+    check(ord.points[2].te && ord.points[2].m == -1 && ord.points[2].n == 0 &&
+          approx(ord.points[2].r, 0.05, 1e-15) && approx(ord.points[2].t, 0.30, 1e-15) &&
+          !ord.points[1].te,
+          "rcwaord: pol / m / n / R / T land in the order the kernel writes them");
+    check(approx(ord.worstSumError(e), 0.0, 1e-12),
+          "rcwaord: the orders add up to the totals in rcwa_efficiency.csv");
+    re::OrderPoint best;
+    check(ord.strongestNonSpecular(&best) && best.m == -1 &&
+              approx(best.t, 0.30, 1e-15),
+          "rcwaord: the strongest non-zero order is found (ties keep the first)");
+    // 次数の和が合計とずれていれば検出する
+    const re::Orders off = re::parseOrders(QStringLiteral(
+        "1.0e+14,2.99792458e-06,TE,0,0,0.10,0.85\n"
+        "1.0e+14,2.99792458e-06,TM,0,0,0.20,0.80\n"));
+    check(approx(off.worstSumError(e), 0.05, 1e-12),
+          "rcwaord: a mismatch between the orders and the totals is reported");
+    // pol が TE/TM でない行・列不足・数字でない行は捨てる。0 次だけなら非鏡面は無い
+    const re::Orders badOrd = re::parseOrders(QStringLiteral(
+        "1.0e+14,3.0e-06,XX,0,0,0.1,0.9\n"
+        "1.0e+14,3.0e-06,TE,0,0,0.1\n"
+        "1.0e+14,3.0e-06,TE,a,0,0.1,0.9\n"
+        "1.0e+14,3.0e-06,TE,0,0,0.1,0.9\n"));
+    check(badOrd.points.size() == 1 && !badOrd.strongestNonSpecular(nullptr),
+          "rcwaord: malformed rows are dropped; zero order only has no non-specular order");
+    check(!re::readOrders(QStringLiteral("/nonexistent/rcwa_orders.csv")).valid(),
+          "rcwaord: a missing file yields nothing");
 
     // 空白区切り・セミコロン区切りでも読める (書式ゆれへの耐性)
     check(re::parse(QStringLiteral("1e14 3e-6 0.3 0.7 0.4 0.6\n")).points.size() == 1,
@@ -22094,6 +24839,143 @@ static void testEncircledEnergy()
 // 回折限界は「2 つの円の重なり面積」の閉形式なので、**面積を数値積分で
 // 独立に出して**突き合わせる。幾何 MTF は等間隔に並べた光線なら
 // Dirichlet 核が厳密解になるので、それと突き合わせる。
+static void testWavefront()
+{
+    using namespace ofd;
+    g_file = "lens-wavefront";
+    // 中心 (ρ = 0) と瞳端 (ρ = 1、py = ±1) の W を拾う
+    auto wAt = [](const wavefront::Map &m, double px, double py) {
+        for (std::size_t i = 0; i < m.w_mm.size(); ++i)
+            if (std::fabs(m.px[i] - px) < 1e-12 && std::fabs(m.py[i] - py) < 1e-12)
+                return m.w_mm[i];
+        return std::nan("");
+    };
+
+    // ── (1) 完全結像する楕円面: 回転楕円面 k = −1/n² の 1 面は無限遠の
+    //        軸上物点を後側焦点 nR/(n−1) へ無収差で結ぶ (デカルトの卵形)
+    {
+        const double n = 1.5, R = 20.0, f = n * R / (n - 1);
+        raytrace::System s;
+        raytrace::Surface a;
+        a.R = R; a.conic = -1.0 / (n * n); a.nAfter = n; a.stop = true;
+        s.surfaces = { a };
+        s.imageDistance = f;
+        const wavefront::Map m = wavefront::wavefrontMap(s, 10.0, 0.0, 21);
+        check(m.valid && m.failed == 0, "wavefront: ellipsoid traced");
+        check(m.pv_mm < 1e-11, "wavefront: Cartesian ellipsoid is aberration-free (P-V ~ 0)");
+        check(std::fabs(m.exitPupilZ) < 1e-12 && std::fabs(m.refRadius - f) < 1e-9,
+              "wavefront: stop on the only surface -> exit pupil at its vertex, radius = f");
+        // 21 × 21 の格子で単位円に入る点の数
+        int inside = 0;
+        for (int iy = 0; iy < 21; ++iy)
+            for (int ix = 0; ix < 21; ++ix) {
+                const double px = -1 + 0.1 * ix, py = -1 + 0.1 * iy;
+                if (px * px + py * py <= 1.0 + 1e-12) ++inside;
+            }
+        check(m.traced == inside, "wavefront: every pupil sample inside the unit circle traced");
+
+        // 焦点ずれ δ: 参照球の中心を δ ずらすと周縁光線の W は
+        // n·δ·(1 − cos U') だけ変わる (U' = 周縁光線の像側の角度。δ の 1 次で厳密)
+        const raytrace::RayResult mr = raytrace::traceRay(s, 10.0, 0.0, 0.0, 1.0);
+        for (double d : { 0.02, -0.02 }) {
+            s.imageDistance = f + d;
+            const wavefront::Map md = wavefront::wavefrontMap(s, 10.0, 0.0, 21);
+            const double dw = wAt(md, 0.0, 1.0) - wAt(md, 0.0, 0.0);
+            const double expect = n * d * (1.0 - mr.N);
+            check(md.valid && std::fabs(dw - expect) < 0.01 * std::fabs(expect),
+                  "wavefront: defocus W(edge) = n*delta*(1 - cos U') (1%)");
+        }
+    }
+
+    // ── (2) 単レンズの 3 次収差 = Seidel 和 (Welford の展開と同じ符号) ────────
+    //   W = S_I/8 ρ⁴ + S_II/2 Hρ³cosφ + S_III/2 H²ρ²cos²φ + (S_III+S_IV)/4 H²ρ²
+    //   Fringe Zernike では W040 = 6·Z9、W131 = 3·Z8、W222 = −2·Z5、
+    //   ρ² の係数 2·Z4 − 6·Z9 = S_III/2 + S_IV/4 (平面の像面上)。
+    //   F/25・視野 2° では 5 次以上の寄与は 1 % 未満 (開口を半分にすると
+    //   球面の差が縮むことも合わせて見る — 高次なら開口の 2 乗以上で消える)。
+    {
+        std::vector<paraxial::Surface> ps(2);
+        ps[0].R = 50; ps[0].thickness = 5; ps[0].nAfter = 1.5168; ps[0].stop = true;
+        ps[1].R = -50; ps[1].thickness = 0; ps[1].nAfter = 1.0;
+        const paraxial::SystemData pd = paraxial::analyze(ps, -1, 4.0, 0.0);
+        raytrace::System s;
+        s.surfaces = raytrace::fromParaxial(ps);
+        s.imageDistance = pd.bfl;
+
+        // 射出瞳 = 第 1 面 (絞り) を第 2 面で近軸結像した位置 (閉形式)
+        const double nG = 1.5168, P2 = (1.0 - nG) / -50.0;
+        const double xpExpect = 1.0 / (P2 + nG / -5.0);
+        bool ok = false;
+        const double xp = wavefront::exitPupilZ(s, &ok);
+        check(ok && std::fabs(xp - xpExpect) < 1e-12, "wavefront: exit pupil = paraxial image of the stop");
+
+        double relErr[2] = { 0, 0 };
+        const double epds[2] = { 4.0, 2.0 };
+        for (int k = 0; k < 2; ++k) {
+            const seidel::Result sd = seidel::analyze(ps, epds[k], 2.0);
+            const wavefront::Map m0 = wavefront::wavefrontMap(s, epds[k], 0.0, 31);
+            const wavefront::ZernikeFit z0 = wavefront::fitFringe(m0.px, m0.py, m0.w_mm);
+            check(m0.valid && z0.valid, "wavefront: singlet on-axis map and fit");
+            relErr[k] = std::fabs(6.0 * z0.c[8] - sd.sI / 8.0) / std::fabs(sd.sI / 8.0);
+            double asym = 0.0;
+            for (int j : { 1, 2, 4, 5, 6, 7 }) asym = std::max(asym, std::fabs(z0.c[j]));
+            check(asym < 1e-6 * std::fabs(z0.c[8]),
+                  "wavefront: on-axis map has no tilt/astigmatism/coma (rotational symmetry)");
+            if (k == 1) {
+                const wavefront::Map m2 = wavefront::wavefrontMap(s, epds[k], 2.0, 31);
+                const wavefront::ZernikeFit z2 = wavefront::fitFringe(m2.px, m2.py, m2.w_mm);
+                check(m2.valid && z2.valid, "wavefront: singlet 2 deg map and fit");
+                check(std::fabs(3.0 * z2.c[7] - sd.sII / 2.0) < 0.01 * std::fabs(sd.sII / 2.0),
+                      "wavefront: coma W131 = 3*Z8 = S_II/2 (1%)");
+                check(std::fabs(-2.0 * z2.c[4] - sd.sIII / 2.0) < 0.01 * std::fabs(sd.sIII / 2.0),
+                      "wavefront: astigmatism W222 = -2*Z5 = S_III/2 (1%)");
+                const double curv = 2.0 * z2.c[3] - 6.0 * z2.c[8];
+                const double curvS = sd.sIII / 2.0 + sd.sIV / 4.0;
+                check(std::fabs(curv - curvS) < 0.01 * std::fabs(curvS),
+                      "wavefront: rho^2 term = S_III/2 + S_IV/4 (1%)");
+                // 主光線基準なのでべき級数に ρcosφ (傾き) の項は無い。Fringe の
+                // Z8 = (3ρ³ − 2ρ)sinθ が −2ρ を含むので、その分だけ Z3 = 2·Z8。
+                // 無限遠物体の光路長を入射平面波の波面から測り忘れると、
+                // 斜入射で始点の面がずれた分がここへ傾きとして乗る
+                check(std::fabs(z2.c[2] - 2.0 * z2.c[7]) < 0.001 * std::fabs(z2.c[7]),
+                      "wavefront: no pure tilt about the chief ray (Z3 = 2*Z8)");
+                check(std::fabs(z2.c[5]) < 1e-6 * std::fabs(z2.c[4])
+                          && std::fabs(z2.c[6]) < 1e-6 * std::fabs(z2.c[7]),
+                      "wavefront: field along y gives no x-coma / 45-deg astigmatism");
+            }
+        }
+        check(relErr[1] < 0.005, "wavefront: spherical W040 = 6*Z9 = S_I/8 at F/25 (0.5%)");
+        check(relErr[1] < relErr[0], "wavefront: higher-order difference shrinks with aperture");
+    }
+
+    // ── (3) Zernike の当てはめは合成した係数を厳密に返す ────────────────────
+    {
+        const double cTrue[9] = { 0.3, -0.1, 0.2, 0.05, -0.07, 0.02, 0.04, -0.03, 0.06 };
+        std::vector<double> px, py, w;
+        for (int iy = 0; iy < 25; ++iy)
+            for (int ix = 0; ix < 25; ++ix) {
+                const double x = -1 + ix / 12.0, y = -1 + iy / 12.0;
+                if (x * x + y * y > 1.0) continue;
+                double v = 0.0;
+                for (int j = 0; j < 9; ++j) v += cTrue[j] * wavefront::fringeZernike(j + 1, x, y);
+                px.push_back(x); py.push_back(y); w.push_back(v);
+            }
+        const wavefront::ZernikeFit z = wavefront::fitFringe(px, py, w);
+        double err = 0.0;
+        for (int j = 0; j < 9; ++j) err = std::max(err, std::fabs(z.c[j] - cTrue[j]));
+        check(z.valid && err < 1e-12 && z.residualRms < 1e-12,
+              "wavefront: Fringe fit recovers synthetic coefficients exactly");
+        check(!wavefront::fitFringe({ 0.0 }, { 0.0 }, { 1.0 }).valid,
+              "wavefront: fit with fewer points than terms rejected");
+    }
+
+    // ── (4) 不正入力 ───────────────────────────────────────────────────────
+    {
+        raytrace::System s;
+        check(!wavefront::wavefrontMap(s, 4.0, 0.0, 21).valid, "wavefront: empty system rejected");
+    }
+}
+
 static void testMtf()
 {
     g_file = "mtf";
@@ -27210,6 +30092,7 @@ int main(int argc, char *argv[])
     testVoxelizer();
     testGlassCatalog();
     testRoomAcoustics();
+    testVariableAcoustics();
     testOperaAcousticSettings();
     testProjectTemplates();
     testAcousticBudgets();
@@ -27219,6 +30102,7 @@ int main(int argc, char *argv[])
     testAudioEditEngine();
     testMovieExport();
     testCalibrationOffsetGate();
+    testVocalInputsEqual();
     testResampler();
     testRirSampleRateNotes();
     testAcousticPreflight();
@@ -27226,8 +30110,18 @@ int main(int argc, char *argv[])
     testHybridRir();
     testOnnActivation();
     testRcwaCore();
+    testRcwaExtensions();
+    testRcwaIncidence();
+    testRcwaShapes();
+    testRcwaLatticeCell();
+    testRcwaMetaCell();
+    testMetaPhase();
+    testMetaDesign();
     testOpticsMaterials();
     testThinFilmStack();
+    testThinFilmField();
+    testNeedleDesign();
+    testCadConverter();
     testFilmNotation();
     testOpticalModeSettings();
     testBellhop();
@@ -27242,6 +30136,7 @@ int main(int argc, char *argv[])
     testH5Reader();
     testAntennaH5();
     testOfdIntegration(dir);
+    testOrcwaIntegration();
     testRunGating();
     testAcousticReport();
     testRirAutoAssign();
@@ -27324,6 +30219,7 @@ int main(int argc, char *argv[])
     testRayPaths();
     testCourantFromAccuracy();
     testMtf();
+    testWavefront();
     testEncircledEnergy();
     testDistortionGrid();
     testFieldCurvature();

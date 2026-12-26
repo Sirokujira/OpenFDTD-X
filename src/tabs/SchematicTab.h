@@ -34,6 +34,9 @@ class SchematicTab : public QScrollArea {
 public:
     explicit SchematicTab(Project *project, QWidget *parent = nullptr);
 
+    // 光回路のネットリスト (gdsfactory / SiEPIC) で表を置き換える
+    bool loadNetlistFile(const QString &path);
+
 private slots:
     void runCircuitSim();
     // 時間領域モード (複素包絡線のインパルス応答)
@@ -53,6 +56,7 @@ private:
 
     // ネットリスト / Connections
     QTableWidget *m_net = nullptr;
+    QLabel       *m_netStatus = nullptr;   // 取り込みの結果
     QFont         m_netFont;            // 波長列の等幅フォント
 
     // 回路シミュレーション (optics/PhotonicCircuit)
