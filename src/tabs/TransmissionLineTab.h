@@ -75,9 +75,10 @@ private:
     QVector<QCheckBox *> m_gamma;       // β / v_p / v_g / α / ε_eff
     QSpinBox  *m_ports;
     QVector<QCheckBox *> m_spara;       // S 振幅位相 / IL / RL / 群遅延 / .s2p
-    QVector<QCheckBox *> m_disc;        // 不連続部: ベンド / ステップ
+    QVector<QCheckBox *> m_disc;        // 不連続部: ベンド / ステップ / ギャップ
     QComboBox      *m_discMiter = nullptr;   // 直角 / 50% 留め切り
     QDoubleSpinBox *m_discW2 = nullptr;      // ステップ先の幅
+    QDoubleSpinBox *m_discGapS = nullptr;    // ギャップの間隔
     QTableWidget   *m_discTable = nullptr;
     MiniPlot       *m_discPlot = nullptr;
     QLabel         *m_discNote = nullptr;
