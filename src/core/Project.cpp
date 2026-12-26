@@ -389,6 +389,13 @@ void Project::clear()
     // ポート定義 / フォトニックネットリストは既定行に戻す
     m_circuitPorts = defaultCircuitPorts();
     m_photonicNet = defaultPhotonicNetlist();
+    // 抽出設定・基板・散乱スイープ・モニター一覧も持ち越さない
+    m_circuit = CircuitOpts{};
+    m_circuitBoard = CircuitBoard{};
+    m_circuitSpice = CircuitSpice{};
+    m_scattering = ScatteringOpts{};
+    m_monitors = defaultMonitors(m_domain);
+    m_analysisGroups = defaultAnalysisGroups(m_domain);
     m_extraLines.clear();
     m_ofdxExtra = QJsonObject();
     m_filePath.clear();

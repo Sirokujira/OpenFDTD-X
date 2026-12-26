@@ -1,5 +1,6 @@
 // SchematicTab.cpp
 #include "SchematicTab.h"
+#include "../io/PhotonicNetlistIO.h"
 #include "../core/Project.h"
 #include "../core/ReceiverNoise.h"
 #include "../optics/PhotonicCircuit.h"
@@ -26,6 +27,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QMessageBox>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -163,6 +167,27 @@ const bool s_i18n = [] {
               "implemented, so this table records connectivity only and is not "
               "passed to any computation.");
     I18n::reg("sch_net_add",   "＋ 接続を追加", "+ Add connection");
+    I18n::reg("sch_net_load", "ファイルから読み込む…", "Load from file…");
+    I18n::reg("sch_net_load_tip",
+              "gdsfactory のネットリスト (.yml / .json) と SiEPIC-Tools・"
+              "INTERCONNECT の .spi を読みます。いまの表は置き換わります",
+              "Reads gdsfactory netlists (.yml / .json) and SiEPIC-Tools / "
+              "INTERCONNECT .spi files. The current table is replaced");
+    I18n::reg("sch_net_filter",
+              "光回路ネットリスト (*.yml *.yaml *.json *.spi *.cir *.sp);;すべて (*)",
+              "Photonic netlist (*.yml *.yaml *.json *.spi *.cir *.sp);;All (*)");
+    I18n::reg("sch_net_replace",
+              "いまの接続 %1 行を、ファイルの内容で置き換えます。よろしいですか?",
+              "Replace the current %1 connections with the file?");
+    I18n::reg("sch_net_loaded",
+              "%1 を読み込みました: 素子 %2 個、接続 %3 本。",
+              "Loaded %1: %2 elements, %3 connections.");
+    I18n::reg("sch_net_dir",
+              " ファイルに向きの情報は無いので、%1 を入力とみなして並べました。",
+              " The file has no directions; the rows are ordered with %1 taken as "
+              "the input.");
+    I18n::reg("sch_net_loadfail", "%1 を読めませんでした: %2 (表は変えていません)",
+              "Could not read %1: %2 (the table is unchanged)");
     I18n::reg("sch_net_del",   "− 選択行を削除", "− Delete selected row");
 
     I18n::reg("sch_noise_section", "ノイズ・温度効果", "Noise & temperature effects");
@@ -390,8 +415,25 @@ SchematicTab::SchematicTab(Project *project, QWidget *parent)
     auto *delBtn = new QPushButton(I18n::tr("sch_net_del"), sNet);
     netBtns->addWidget(addBtn);
     netBtns->addWidget(delBtn);
+    auto *loadBtn = new QPushButton(I18n::tr("sch_net_load"), sNet);
+    loadBtn->setToolTip(I18n::tr("sch_net_load_tip"));
+    netBtns->addWidget(loadBtn);
     netBtns->addStretch(1);
     sNet->vbox()->addLayout(netBtns);
+    m_netStatus = mutedLabel(QString(), sNet);
+    m_netStatus->setVisible(false);
+    sNet->vbox()->addWidget(m_netStatus);
+    connect(loadBtn, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(
+            this, I18n::tr("sch_net_load"), QString(), I18n::tr("sch_net_filter"));
+        if (path.isEmpty()) return;
+        const int n = m_p->photonicNetlist().size();
+        if (n > 0 && QMessageBox::question(this, I18n::tr("sch_net_load"),
+                                           I18n::tr("sch_net_replace").arg(n))
+                         != QMessageBox::Yes)
+            return;
+        loadNetlistFile(path);
+    });
     // 表から素子のつながりを辿った結果 (optics/PhotonicCircuit::tracePath)。
     // 分岐や閉路は 1 本の経路にできないので、その理由をそのまま出す。
     m_netPath = new QLabel(sNet);
@@ -592,6 +634,27 @@ SchematicTab::SchematicTab(Project *project, QWidget *parent)
 
     connect(project, &Project::loaded, this, &SchematicTab::refreshNetlist);
     refreshNetlist();
+}
+
+bool SchematicTab::loadNetlistFile(const QString &path)
+{
+    PhotonicNetlist n;
+    QString err;
+    const QString name = QFileInfo(path).fileName();
+    m_netStatus->setVisible(true);
+    if (!PhotonicNetlistIO::load(path, n, &err)) {
+        m_netStatus->setText(I18n::tr("sch_net_loadfail").arg(name, err));
+        return false;
+    }
+    m_p->photonicNetlist() = n.rows;
+    m_p->touch();
+    refreshNetlist();
+    QString msg = I18n::tr("sch_net_loaded").arg(name).arg(n.instances)
+                      .arg(n.rows.size());
+    if (!n.input.isEmpty()) msg += I18n::tr("sch_net_dir").arg(n.input);
+    for (const QString &w : n.warnings) msg += QStringLiteral("\n⚠ ") + w;
+    m_netStatus->setText(msg);
+    return true;
 }
 
 // モデル → 表 (m_updating ガード付き。行数が変わるので毎回作り直す)

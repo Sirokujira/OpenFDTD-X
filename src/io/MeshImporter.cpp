@@ -502,3 +502,32 @@ ImportedMesh ofd::subMeshOfGroup(const ImportedMesh &mesh, int group)
     }
     return out;
 }
+
+QVector<double> ofd::groupDiagonals(const ImportedMesh &mesh)
+{
+    if (!mesh.hasGroups()) return {};
+    const int n = mesh.groupNames.size();
+    const float inf = std::numeric_limits<float>::infinity();
+    QVector<float> lo(n * 3, inf), hi(n * 3, -inf);
+    for (int t = 0; t < mesh.numTriangles; ++t) {
+        const int g = mesh.triGroup[t];
+        if (g < 0 || g >= n) continue;
+        for (int k = 0; k < 9; ++k) {
+            const float v = mesh.vertices[t * 9 + k];
+            const int i = g * 3 + k % 3;
+            if (v < lo[i]) lo[i] = v;
+            if (v > hi[i]) hi[i] = v;
+        }
+    }
+    QVector<double> d(n, 0.0);
+    for (int g = 0; g < n; ++g) {
+        if (lo[g * 3] > hi[g * 3]) continue;
+        double s = 0.0;
+        for (int a = 0; a < 3; ++a) {
+            const double w = double(hi[g * 3 + a]) - double(lo[g * 3 + a]);
+            s += w * w;
+        }
+        d[g] = std::sqrt(s);
+    }
+    return d;
+}

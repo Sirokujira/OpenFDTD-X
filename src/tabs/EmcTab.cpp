@@ -4,6 +4,7 @@
 #include "../core/Project.h"
 #include "../widgets/MiniPlot.h"
 #include "../widgets/SectionBox.h"
+#include "../widgets/TabReport.h"
 #include "../em/EmcStandards.h"
 #include "../em/RadiatedEmission.h"
 #include "../io/KernelResultReader.h"
@@ -266,8 +267,15 @@ const bool s_i18n = [] {
               "▸ Project analysis frequency: %1 / limit table range: 30 MHz – 1 GHz");
     I18n::reg("emc_btn_locate", "🔍 放射源を特定 (寄与度)",
               "🔍 Locate the dominant source (contributions)");
-    I18n::reg("emc_btn_report", "📄 EMC事前評価レポート",
-              "📄 EMC pre-compliance report");
+    I18n::reg("emc_rep_title", "EMC 事前評価の計算書",
+              "EMC pre-compliance sheet");
+    I18n::reg("emc_rep_tip",
+              "表示中の入力・限度値・予測・図を PDF または HTML に書き出します。"
+              "試験所の適合証明ではありません",
+              "Writes the inputs, limits, predictions and plots on screen to PDF or "
+              "HTML. This is not a test-house certificate");
+    I18n::reg("emc_btn_report", "📄 EMC事前評価の計算書",
+              "📄 EMC pre-compliance sheet");
 
     // 対策検討
     I18n::reg("emc_mit_section", "対策検討 / Mitigation", "Mitigation");
@@ -785,12 +793,16 @@ QWidget *EmcTab::buildEmissionPage()
     connect(m_distance, &QLineEdit::textChanged,
             this, &EmcTab::updateCompliance);
 
-    // 放射源特定 / レポートのボタンは未配線 (絶対規則 5)
+    // 放射源特定のボタンは未配線 (絶対規則 5)
     auto *cb = new QHBoxLayout();
     auto *locateBtn = new QPushButton(I18n::tr("emc_btn_locate"), sc);
     auto *reportBtn = new QPushButton(I18n::tr("emc_btn_report"), sc);
     ofd::tabhelp::markNotImplemented(locateBtn, I18n::tr(tabhelp::notimpl::kEngine));
-    ofd::tabhelp::markNotImplemented(reportBtn, I18n::tr(tabhelp::notimpl::kReport));
+    reportBtn->setToolTip(I18n::tr("emc_rep_tip"));
+    connect(reportBtn, &QPushButton::clicked, this, [this] {
+        tabreport::exportTab(this, *m_p, I18n::tr("emc_rep_title"),
+                             QStringLiteral("emc_precompliance"));
+    });
     cb->addWidget(locateBtn);
     cb->addWidget(reportBtn);
     cb->addStretch(1);

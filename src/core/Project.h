@@ -7,6 +7,7 @@
 #pragma once
 
 #include <QObject>
+#include <QPair>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -831,6 +832,10 @@ struct TransmissionLineOpts {
     double  eyeBitRate_Gbps = 1.0;
     int     eyePrbsOrder = 7;         // 周期 2^n − 1 ビット
     double  eyeRise_ps = 0.0;         // 送信波形の遷移時間 (0 = 矩形)
+    // ── クロストーク (.ofdx "transmission_line.coupled" — 追加キー) ────────
+    // 同じ線路をもう 1 本、間隔 gap で並べたときの NEXT / FEXT (core/CoupledLines)
+    bool    xtalkShow = false;
+    double  xtalkGap_mm = 3.0;
     // 表示の取捨 (既定はモックのチェック状態そのまま)
     bool    showBeta = true, showVp = false, showVg = false;
     bool    showAlpha = true, showEpsEff = true;
@@ -883,6 +888,39 @@ struct CircuitPortRow {
     }
 };
 
+// 取り込んだ基板で、パッドの間に置くポート / 抵抗 (.ofdx "circuit.board")
+struct BoardTerminal {
+    int     kind = 0;      // 0 = ポート, 1 = 抵抗・短絡
+    QString a, b;          // パッド名 "U1.3"
+    double  ohm = 50.0;    // 基準抵抗 / 抵抗値
+
+    bool operator==(const BoardTerminal &o) const
+    { return kind == o.kind && a == o.a && b == o.b && ohm == o.ohm; }
+};
+
+// 回路系電磁解析で読み込んだ基板 (.ofdx "circuit.board" — 追加キー)。
+// ファイルの中身は持たず場所だけを覚える。files が空なら .ofdx へ書かない。
+struct CircuitBoard {
+    QStringList files;             // 絶対パス (.ofdx には、隣や下なら相対で書く)
+    QVector<BoardTerminal> terminals;
+    // Gerber は層構成を持たないので利用者が与える (KiCad では使わない)
+    double  thick_mm = 1.6, copper_um = 35.0, epsr = 4.5, tand = 0.02;
+};
+
+// SPICE で解く回路 (.ofdx "circuit.spice" — 追加キー)。netlist が空なら書かない。
+// 数値は SPICE の表記 ("1n" / "1meg") のまま持つ。
+struct CircuitSpice {
+    QString netlist;                  // 絶対パス (.ofdx には、隣や下なら相対で書く)
+    QVector<QPair<QString, QString>> connections;   // PEEC のポート → 回路の節点
+    bool    insert = true;            // 抽出した等価回路を挿す
+    bool    compare = true;           // 寄生の無い場合も解いて比べる
+    bool    tran = true, ac = true;
+    QString tstep = QStringLiteral("1n"), tstop = QStringLiteral("1u");
+    QString acPoints = QStringLiteral("20");
+    QString f0 = QStringLiteral("1k"), f1 = QStringLiteral("1g");
+    QString probes;                   // 電圧を見る節点 (空白区切り)
+};
+
 // ── 回路系抽出ソルバの設定 (.ofdx "circuit.solver" — 追加キー) ──────────────
 // CircuitSolversTab の抽出フォームの実体。既定値のままなら .ofdx へ書かない。
 struct CircuitOpts {
@@ -899,6 +937,7 @@ struct CircuitOpts {
     bool    peecRetardation = false;  // 遅延 (フルウェーブ)
     double  peecMesh_mm = 5.0;        // 導体分割幅 [mm]
     double  peecSigma_Spm = 5.8e7;    // 導体の導電率 [S/m] (既定: 銅)
+    bool    peecSpice = false;        // 等価回路を peec.cir にも書く
     // FEM 側の解析種別 (OpenFEM の analysis キー: "C L" / "R" / "F" 等)
     QString femAnalysis = "C L";
     double  femVoltage_V = 1.0;
@@ -1136,6 +1175,8 @@ public:
     QVector<RefineRegion> &refineRegions() { return m_refineRegions; }
     QVector<CircuitPortRow> &circuitPorts() { return m_circuitPorts; }
     CircuitOpts &circuit() { return m_circuit; }
+    CircuitBoard &circuitBoard() { return m_circuitBoard; }
+    CircuitSpice &circuitSpice() { return m_circuitSpice; }
     ScatteringOpts &scattering() { return m_scattering; }
     QVector<PhotonicNetRow> &photonicNetlist() { return m_photonicNet; }
     QVector<MonitorRow>     &monitors()       { return m_monitors; }
@@ -1161,6 +1202,8 @@ public:
     const QVector<RefineRegion> &refineRegions() const { return m_refineRegions; }
     const QVector<CircuitPortRow> &circuitPorts() const { return m_circuitPorts; }
     const CircuitOpts &circuit() const { return m_circuit; }
+    const CircuitBoard &circuitBoard() const { return m_circuitBoard; }
+    const CircuitSpice &circuitSpice() const { return m_circuitSpice; }
     const ScatteringOpts &scattering() const { return m_scattering; }
     const QVector<PhotonicNetRow> &photonicNetlist() const { return m_photonicNet; }
     const QVector<MonitorRow>     &monitors()       const { return m_monitors; }
@@ -1233,6 +1276,8 @@ private:
     // 既定行のままなら .ofdx へキーを書かない (旧ファイルとバイト一致)
     QVector<CircuitPortRow> m_circuitPorts = defaultCircuitPorts();
     CircuitOpts m_circuit;
+    CircuitBoard m_circuitBoard;
+    CircuitSpice m_circuitSpice;
     ScatteringOpts m_scattering;
     QVector<PhotonicNetRow> m_photonicNet = defaultPhotonicNetlist();
     // モニター定義 / 解析グループも既定のままなら .ofdx へキーを書かない。
