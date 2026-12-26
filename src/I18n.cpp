@@ -572,6 +572,12 @@ void I18n::loadTables() {
     add("run_res_applied",
         "並列設定を適用しました: MPI プロセス %1 × OpenMP スレッド %2",
         "Applied the parallel settings: %1 MPI process(es) x %2 OpenMP thread(s)");
+    add("run_dir_busy", "別の計算がこのフォルダーを使っているため、開始しませんでした: %1\n"
+        "その計算が終わってから実行してください。同時に計算するには、"
+        "別のフォルダーに別名で保存してください。",
+        "Not started: another calculation is using this folder: %1\n"
+        "Run again after it finishes, or save a copy in another folder to "
+        "calculate at the same time.");
     add("run_engine_na", "この環境では使えません: %1",
         "Not available in this environment: %1");
     add("save_ok", "保存しました: %1 (+ %2)", "Saved %1 (+ %2)");

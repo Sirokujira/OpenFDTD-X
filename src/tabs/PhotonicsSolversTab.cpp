@@ -1094,12 +1094,16 @@ void PhotonicsSolversTab::runCrossValidation()
         m_crossTable->setVisible(false);
         return;
     }
-    m_crossTable->setRowCount(0);
-    m_crossTable->setVisible(true);
     m_crossDir = m_p->filePath().isEmpty()
         ? scratchDir() + QStringLiteral("/cross")
         : QFileInfo(m_p->filePath()).path() + QStringLiteral("/cross_run");
-    QDir().mkpath(m_crossDir);
+    if (!m_crossLock.acquire(m_crossDir)) {
+        m_crossStatus->setText(I18n::tr("run_dir_busy")
+                                   .arg(QDir::toNativeSeparators(m_crossDir)));
+        return;
+    }
+    m_crossTable->setRowCount(0);
+    m_crossTable->setVisible(true);
     m_crossRun->setEnabled(false);
     startNextCrossRun();
 }
@@ -1117,6 +1121,7 @@ void PhotonicsSolversTab::startNextCrossRun()
         m_crossRun->setEnabled(true);
         m_crossCurrent = -1;
         compareCrossResults();             // 数値の突き合わせはここで 1 回だけ
+        m_crossLock.release();
         return;
     }
     m_crossCurrent = m_crossQueue.takeFirst();

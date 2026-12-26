@@ -1359,6 +1359,17 @@ RunConfig MainWindow::currentRunConfig() const
     return cfg;
 }
 
+// 計算フォルダーを占有する。別のアプリが同じ場所で計算中なら、何も消さずに
+// 理由を出して始めない (続けると互いの入力と結果を上書きする)。
+bool MainWindow::reserveRunDir(const RunConfig &cfg)
+{
+    if (m_runner->reserve(m_project, cfg)) return true;
+    QMessageBox::warning(this, I18n::tr("tb_calc"),
+                         I18n::tr("run_dir_busy")
+                             .arg(QDir::toNativeSeparators(m_runner->busyDir())));
+    return false;
+}
+
 void MainWindow::runSimulation()
 {
     if (m_runner->isRunning()) {
@@ -1434,6 +1445,8 @@ void MainWindow::runSimulation()
         if (dontShow->isChecked())
             QSettings().setValue("run/acousticAnalogyWarned", true);
     }
+    const RunConfig cfg = currentRunConfig();
+    if (!reserveRunDir(cfg)) return;
     m_plotPanel->clearConvergence();
     // 前回実行の結果カーブを消し、実行中は収束履歴を前面にする
     // (「この実行が生成したもの」だけを表示する — .claude/rules/gui.md)
@@ -1444,7 +1457,6 @@ void MainWindow::runSimulation()
     m_rightDock->appendLog("=== " + I18n::tr("log_starting") + " ===");
     m_rightDock->appendLog(I18n::tr("log_validate"));
 
-    const RunConfig cfg = currentRunConfig();
     // ONN 活性化カーブは「この実行が生成したもの」だけを表示する。
     m_expectActivation = Runner::producesActivationCurve(*m_project, cfg);
     // 解析解の β / L はここでスナップショットする (実行中の UI 編集で
@@ -1453,14 +1465,6 @@ void MainWindow::runSimulation()
     const MeshAxis &mz = m_project->mesh(2);
     m_runLength_m = mz.nodes.isEmpty()
         ? 0.0 : (mz.nodes.last() - mz.nodes.first());
-    // 前回実行が残した activation_curve.csv を今回の結果と取り違えないよう、
-    // ソルバー段が走る実行では起動前に消しておく。
-    if (cfg.mode != RunMode::Post) {
-        const QString wd = Runner::resolveWorkingDir(m_project, cfg);
-        if (!wd.isEmpty())
-            QFile::remove(QDir(wd).filePath(QStringLiteral(
-                "activation_curve.csv")));
-    }
 
     m_sbProgress->setVisible(true);
     m_sbProgress->setValue(0);
@@ -1491,6 +1495,7 @@ void MainWindow::runPostProcess()
     }
     RunConfig cfg = currentRunConfig();
     cfg.mode = RunMode::Post;
+    if (!reserveRunDir(cfg)) return;
     // ポスト処理は activation_curve.csv を作らない (残存 CSV を結果として
     // 表示しない)。
     m_expectActivation = false;

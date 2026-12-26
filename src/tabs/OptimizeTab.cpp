@@ -874,7 +874,9 @@ void OptimizeTab::startSweep()
     m_progress->setValue(0);
     if (!m_sweeper->start(*m_p, cfg)) {
         m_progress->setVisible(false);
-        m_runStatus->setText(I18n::tr("opz_run_need"));
+        m_runStatus->setText(m_sweeper->busyDir().isEmpty()
+            ? I18n::tr("opz_run_need")
+            : I18n::tr("run_dir_busy").arg(m_sweeper->busyDir()));
         return;
     }
     m_runStatus->setText(I18n::tr("opz_run_running").arg(0).arg(cfg.points));
@@ -1505,7 +1507,9 @@ void OptimizeTab::startOptimize()
     if (!runGeneration()) {
         m_optimizing = false;
         m_optimizer.reset();
-        m_runStatus->setText(I18n::tr("opz_opt_need"));
+        m_runStatus->setText(m_sweeper->busyDir().isEmpty()
+            ? I18n::tr("opz_opt_need")
+            : I18n::tr("run_dir_busy").arg(m_sweeper->busyDir()));
         return;
     }
     updateRunUi();

@@ -1499,12 +1499,18 @@ QString AcousticSolverTab::prepareRunInput(QString *workingDir, QString *err,
         ? scratchDir(QStringLiteral("openfdtd-x-acoustics"))
         : QDir(QFileInfo(projPath).path())
               .absoluteFilePath(QStringLiteral("acoustic_run"));
+    // 前回の結果を消す前に占有する (ハイブリッドの 2 段は同じ親フォルダー)
+    if (!m_runner->reserve(dir)) {
+        if (err) *err = I18n::tr("run_dir_busy").arg(QDir::toNativeSeparators(dir));
+        return QString();
+    }
     // ハイブリッド実行は 2 つのソルバーが同じ名前の契約ファイル
     // (rir.wav / metadata.json) を出すので、段ごとに別ディレクトリへ分ける
     if (!subDir.isEmpty()) dir = QDir(dir).absoluteFilePath(subDir);
 
     if (!QDir().mkpath(dir)) {
         if (err) *err = I18n::tr("acs_prep_mkdir").arg(dir);
+        m_runner->unreserve();
         return QString();
     }
     // 前回実行の契約ファイルを消す (失敗した実行で古い RIR を拾わないため)
@@ -1518,11 +1524,13 @@ QString AcousticSolverTab::prepareRunInput(QString *workingDir, QString *err,
     QString e;
     if (!OfdIO::save(ofd, *m_p, &e)) {
         if (err) *err = I18n::tr("acs_prep_fail").arg(e);
+        m_runner->unreserve();
         return QString();
     }
     // 吸音率などの音響設定は .ofdx サイドカー側にある (ソルバーが読む)
     if (!OfdxIO::save(d.absoluteFilePath(base + ".ofdx"), *m_p, &e)) {
         if (err) *err = I18n::tr("acs_prep_fail").arg(e);
+        m_runner->unreserve();
         return QString();
     }
     if (workingDir) *workingDir = dir;

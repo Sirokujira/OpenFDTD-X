@@ -663,7 +663,11 @@ void MetaDesignPanel::startCell()
     rc.engine = Engine::CPU;
     rc.mode = RunMode::Solver;
     rc.workingDir = m_ctx.workDir;
-    QDir().mkpath(rc.workingDir);
+    if (!m_runner->reserve(m_work, rc)) {
+        setStatus(m_verifyStatus, I18n::tr("run_dir_busy").arg(m_runner->busyDir()), true);
+        updateButtons();
+        return;
+    }
     QFile::remove(QDir(rc.workingDir).filePath(QStringLiteral("rcwa_orders.csv")));
     QString text = I18n::tr("mdg_verifying").arg(cell.sizes_nm.size())
                        .arg(cell.angle_deg, 0, 'f', 2);

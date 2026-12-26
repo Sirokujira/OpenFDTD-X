@@ -1565,7 +1565,10 @@ void CircuitSolversTab::runSpice()
     if (bin.isEmpty()) { m_spStatus->setText(I18n::tr("cir_sp_nobin")); return; }
 
     m_spDir = circuitRunDir();
-    QDir().mkpath(m_spDir);
+    if (!m_spLock.acquire(m_spDir, QStringLiteral("-spice"))) {
+        m_spStatus->setText(I18n::tr("run_dir_busy").arg(QDir::toNativeSeparators(m_spDir)));
+        return;
+    }
     m_spQueue.clear();
     m_spDone.clear();
     struct Case { PeecInsert insert; const char *name; };
@@ -1581,8 +1584,13 @@ void CircuitSolversTab::runSpice()
     for (const Case &k : cases) {
         const SpiceDeck d = spiceDeck(k.insert, QLatin1String(k.name));
         QFile f(m_spDir + '/' + QLatin1String(k.name) + QStringLiteral(".cir"));
-        if (d.text.isEmpty()) { m_spStatus->setText(QStringLiteral("⚠ ") + d.reason); return; }
+        if (d.text.isEmpty()) {
+            m_spLock.release();
+            m_spStatus->setText(QStringLiteral("⚠ ") + d.reason);
+            return;
+        }
         if (!f.open(QIODevice::WriteOnly) || f.write(d.text.toUtf8()) < 0) {
+            m_spLock.release();
             m_spStatus->setText(I18n::tr("cir_ex_nowrite").arg(f.errorString()));
             return;
         }
@@ -1599,18 +1607,22 @@ void CircuitSolversTab::runSpice()
         connect(m_spProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this] {
             m_spProc->readAll();
             if (m_spQueue.isEmpty()) {             // 中止した
+                m_spLock.release();
                 m_spRun->setEnabled(true);
                 m_spStop->setVisible(false);
                 m_spStatus->setText(I18n::tr("cir_sp_stopped"));
                 return;
             }
             m_spDone << m_spQueue.takeFirst();
-            if (m_spQueue.isEmpty()) showSpice(); else startSpice();
+            if (!m_spQueue.isEmpty()) { startSpice(); return; }
+            showSpice();
+            m_spLock.release();
         });
         connect(m_spProc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
             if (e != QProcess::FailedToStart) return;
             m_spRun->setEnabled(true);
             m_spStop->setVisible(false);
+            m_spLock.release();
             m_spStatus->setText(I18n::tr("cir_ex_nostart").arg(m_spProc->errorString()));
         });
     }
@@ -2563,7 +2575,11 @@ void CircuitSolversTab::startExtraction(int kind, const QString &text, const QSt
     }
 
     m_runDir = circuitRunDir();
-    QDir().mkpath(m_runDir);
+    if (!m_runLock.acquire(m_runDir)) {
+        m_extractStatus->setText(I18n::tr("run_dir_busy")
+                                     .arg(QDir::toNativeSeparators(m_runDir)));
+        return;
+    }
     const QString inPath = m_runDir + QLatin1Char('/') + base
                            + (kind == 0 ? QStringLiteral(".peec")
                                         : QStringLiteral(".ofe"));
@@ -2575,6 +2591,7 @@ void CircuitSolversTab::startExtraction(int kind, const QString &text, const QSt
         if (snp.match(n).hasMatch()) QFile::remove(m_runDir + QLatin1Char('/') + n);
     QFile f(inPath);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        m_runLock.release();
         m_extractStatus->setText(I18n::tr("cir_ex_nowrite").arg(f.errorString()));
         return;
     }
@@ -2599,12 +2616,14 @@ void CircuitSolversTab::startExtraction(int kind, const QString &text, const QSt
         connect(m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
                 this, [this](int code, QProcess::ExitStatus) {
                     onExtractionFinished(code);
+                    m_runLock.release();
                 });
         // 起動に失敗すると finished は来ない (ボタンが押せないままになる)
         connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
             if (e != QProcess::FailedToStart) return;
             m_runExtract->setEnabled(true);
             m_stopExtract->setVisible(false);
+            m_runLock.release();
             m_extractStatus->setText(I18n::tr("cir_ex_nostart").arg(m_proc->errorString()));
         });
     }

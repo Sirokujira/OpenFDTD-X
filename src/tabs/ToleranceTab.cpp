@@ -599,7 +599,9 @@ void ToleranceTab::startMonteCarlo()
     }
     m_fom.clear();
     if (!m_mc->start(*m_p, cfg)) {
-        m_mcStatus->setText(I18n::tr("tol_mc_failed"));
+        m_mcStatus->setText(m_mc->busyDir().isEmpty()
+            ? I18n::tr("tol_mc_failed")
+            : I18n::tr("run_dir_busy").arg(m_mc->busyDir()));
         return;
     }
     m_mcRun->setText(I18n::tr("tol_mc_stop"));

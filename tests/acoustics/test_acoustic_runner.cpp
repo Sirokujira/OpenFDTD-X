@@ -283,5 +283,25 @@ int main(int argc, char **argv) {
         qunsetenv("OPENFDTD_ACOUSTICS_HOME");
     }
 
+    // 別の実行が使用中のフォルダーでは始めず、終われば使える
+    {
+        QTemporaryDir dir;
+        AcousticRunConfig cfg;
+        cfg.backend = AcousticBackend::ExternalFDTD;
+        cfg.executable = mockPath;
+        cfg.workingDir = dir.path();
+        {
+            WorkDirLock other;
+            CHECK(other.acquire(dir.path()));
+            const RunObserver obs = runAndWait(cfg);
+            CHECK(!obs.startedSeen);
+            CHECK(!obs.finishedOk);
+            CHECK(!QFileInfo::exists(dir.filePath("rir.wav")));
+        }
+        CHECK(runAndWait(cfg).finishedOk);
+        WorkDirLock after;
+        CHECK(after.acquire(dir.path()));
+    }
+
     return testutil::summary("test_acoustic_runner");
 }
