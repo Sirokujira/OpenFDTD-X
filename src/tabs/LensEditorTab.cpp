@@ -366,11 +366,11 @@ const bool s_i18n = [] {
     I18n::reg("lde_dg_x", "像面 x [mm]", "Image plane x [mm]");
     I18n::reg("lde_dg_y", "像面 y [mm]", "Image plane y [mm]");
     I18n::reg("lde_dg_res",
-              "隅 (視野半角 %1°) での歪曲は %2 %%、格子内の最大は %3 %% です。"
+              "隅 (視野半角 %1°) での歪曲は %2 %、格子内の最大は %3 % です。"
               "薄い線が理想の格子 (y = f'·tanθ、f' = %4 mm)、濃い線が主光線の"
               "実追跡です。",
-              "At the corner (half-field %1 deg) the distortion is %2 %%; the "
-              "largest in the grid is %3 %%. The faint lines are the ideal grid "
+              "At the corner (half-field %1 deg) the distortion is %2 %; the "
+              "largest in the grid is %3 %. The faint lines are the ideal grid "
               "(y = f'*tan(theta), f' = %4 mm) and the solid lines are the real "
               "chief-ray trace.");
     I18n::reg("lde_dg_note",
@@ -387,17 +387,17 @@ const bool s_i18n = [] {
     I18n::reg("lde_ee_x", "重心からの半径 [mm]", "Radius from the centroid [mm]");
     I18n::reg("lde_ee_y", "包絡エネルギー", "Encircled energy");
     I18n::reg("lde_ee_res",
-              "光線 %1 本、RMS スポット半径 %2 mm。重心から見て 50 %% が "
-              "%3 mm、80 %% が %4 mm、90 %% が %5 mm の円に入ります "
+              "光線 %1 本、RMS スポット半径 %2 mm。重心から見て 50 % が "
+              "%3 mm、80 % が %4 mm、90 % が %5 mm の円に入ります "
               "(最外は %6 mm)。",
               "%1 rays, RMS spot radius %2 mm. Measured from the centroid, "
-              "50 %% falls inside %3 mm, 80 %% inside %4 mm and 90 %% inside "
+              "50 % falls inside %3 mm, 80 % inside %4 mm and 90 % inside "
               "%5 mm (the outermost ray is at %6 mm).");
     I18n::reg("lde_ee_airy",
-              "\n回折限界 (灰色、λ = %1 nm・F/%2 で収差が無い場合): 80 %% が "
-              "%3 mm、第 1 暗環 (%4 mm) の内側に %5 %% が入ります。",
+              "\n回折限界 (灰色、λ = %1 nm・F/%2 で収差が無い場合): 80 % が "
+              "%3 mm、第 1 暗環 (%4 mm) の内側に %5 % が入ります。",
               "\nDiffraction limit (grey; lambda = %1 nm, F/%2, no aberration): "
-              "80 %% falls inside %3 mm, and %5 %% inside the first dark ring "
+              "80 % falls inside %3 mm, and %5 % inside the first dark ring "
               "(%4 mm).");
     I18n::reg("lde_ee_note",
               " 青は光線 1 本を等しい重みとして数えた幾何の値で、回折は含みません。"
@@ -418,11 +418,11 @@ const bool s_i18n = [] {
     I18n::reg("lde_mtf_x", "空間周波数 [cycles/mm]", "Spatial frequency [cyc/mm]");
     I18n::reg("lde_mtf_y", "MTF", "MTF");
     I18n::reg("lde_mtf_res",
-              "λ = %1 nm・F/%2 → カットオフ %3 cyc/mm。回折限界が 50 %% に"
+              "λ = %1 nm・F/%2 → カットオフ %3 cyc/mm。回折限界が 50 % に"
               "落ちるのは %4 cyc/mm、この系の幾何 MTF は %5 cyc/mm です "
               "(光線 %6 本、RMS スポット半径 %7 mm)。",
               "lambda = %1 nm, F/%2 -> cutoff %3 cyc/mm. The diffraction limit "
-              "falls to 50 %% at %4 cyc/mm; this system's geometric MTF does so "
+              "falls to 50 % at %4 cyc/mm; this system's geometric MTF does so "
               "at %5 cyc/mm (%6 rays, RMS spot radius %7 mm).");
     I18n::reg("lde_mtf_note",
               " 幾何 MTF は光線の当たり方だけから出しているので回折を含みま"

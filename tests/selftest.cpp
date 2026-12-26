@@ -29686,7 +29686,7 @@ static void testNoMarkdownInUiStrings()
     // べき乗)。UI へ出る文言ではないので対象外にする。
     const QString kPythonEmitter = QStringLiteral("H5ViewerTab.cpp");
 
-    QStringList offenders;
+    QStringList offenders, pctOffenders;
     int scanned = 0;
     QDirIterator it(srcDir, { QStringLiteral("*.cpp") }, QDir::Files,
                     QDirIterator::Subdirectories);
@@ -29700,9 +29700,13 @@ static void testNoMarkdownInUiStrings()
             QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'));
         for (int i = 0; i < lines.size(); ++i) {
             const QString &line = lines[i];
-            if (!line.contains(QLatin1String("**"))) continue;
+            // QString::arg は %% を % に戻さない (printf と違う) ので、UI 文言に
+            // %% と書くと画面にそのまま 2 つ出る (2026-12-26 にレンズ / 公差タブで発見)
+            const bool pctLine = line.contains(QLatin1String("%%"))
+                                 && !line.contains(QLatin1String("printf"));
+            if (!line.contains(QLatin1String("**")) && !pctLine) continue;
             // 文字列リテラルの中の ** だけを見る (C++ コメントや `T **p` は除く)
-            bool inStr = false, esc = false, hit = false;
+            bool inStr = false, esc = false, hit = false, hitPct = false;
             QString cur;
             for (int j = 0; j < line.size(); ++j) {
                 const QChar c = line.at(j);
@@ -29713,6 +29717,7 @@ static void testNoMarkdownInUiStrings()
                     else {
                         cur.append(c);
                         if (cur.endsWith(QLatin1String("**"))) hit = true;
+                        if (pctLine && cur.endsWith(QLatin1String("%%"))) hitPct = true;
                     }
                 } else if (c == QLatin1Char('"')) {
                     inStr = true;
@@ -29725,9 +29730,18 @@ static void testNoMarkdownInUiStrings()
             if (hit)
                 offenders << (QFileInfo(path).fileName() + QStringLiteral(":")
                               + QString::number(i + 1));
+            if (hitPct)
+                pctOffenders << (QFileInfo(path).fileName() + QStringLiteral(":")
+                                 + QString::number(i + 1));
         }
     }
     check(scanned > 50, "ui-markdown: scanned the source tree");
+    if (!pctOffenders.isEmpty())
+        std::printf("  '%%%%' in UI strings: %s\n",
+                    qPrintable(pctOffenders.join(QStringLiteral(", "))));
+    check(pctOffenders.isEmpty(),
+          "ui-markdown: no doubled percent sign inside UI strings (QString::arg leaves "
+          "both of them on screen)");
     if (!offenders.isEmpty())
         std::printf("  markdown in UI strings: %s\n",
                     qPrintable(offenders.join(QStringLiteral(", "))));
