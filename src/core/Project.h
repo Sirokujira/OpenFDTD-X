@@ -1017,6 +1017,13 @@ struct TransmissionLineOpts {
     // 同じ線路をもう 1 本、間隔 gap で並べたときの NEXT / FEXT (core/CoupledLines)
     bool    xtalkShow = false;
     double  xtalkGap_mm = 3.0;
+    // ── 不連続部 (.ofdx "transmission_line.discontinuity" — 追加キー) ──────
+    // マイクロストリップの直角ベンドと幅のステップの等価回路 (core/Discontinuity)。
+    // ステップはこの線路 (幅 w_mm) から幅 discStepW2_mm の線路へ移る段差。
+    bool    discBend = false;
+    bool    discBendMiter = false;    // 50% 留め切り (false = 直角そのまま)
+    bool    discStep = false;
+    double  discStepW2_mm = 1.0;
     // 表示の取捨 (既定はモックのチェック状態そのまま)
     bool    showBeta = true, showVp = false, showVg = false;
     bool    showAlpha = true, showEpsEff = true;

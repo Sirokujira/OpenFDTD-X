@@ -21953,6 +21953,8 @@ static void testTransmissionLine()
         t.showVp = true; t.showVg = true; t.showDelay = true;
         t.showBeta = false; t.showTouchstone = false;
         t.z0FreqDep = false; t.z0ReIm = true;
+        t.discBend = true; t.discBendMiter = true;
+        t.discStep = true; t.discStepW2_mm = 0.35;
         check(OfdxIO::save(j, p), "tline: sidecar save");
 
         Project q;
@@ -21968,6 +21970,9 @@ static void testTransmissionLine()
         check(r2.showVp && r2.showVg && r2.showDelay && !r2.showBeta
                   && !r2.showTouchstone && !r2.z0FreqDep && r2.z0ReIm,
               "tline: the display selections round-trip");
+        check(r2.discBend && r2.discBendMiter && r2.discStep
+                  && r2.discStepW2_mm == 0.35,
+              "tline: the discontinuity settings round-trip");
         // 同じ設定なら同じ結果になる (モデル → 計算まで一貫していること)
         tl::Line la, lb;
         la.kind = lb.kind = tl::Kind::Coax;
@@ -21991,6 +21996,11 @@ static void testTransmissionLine()
                       && z.tline().freq_GHz == d.freq_GHz
                       && z.tline().showBeta == d.showBeta,
                   "tline: a sidecar without the key leaves the defaults");
+            check(z.tline().discBend == d.discBend
+                      && z.tline().discBendMiter == d.discBendMiter
+                      && z.tline().discStep == d.discStep
+                      && z.tline().discStepW2_mm == d.discStepW2_mm,
+                  "tline: no discontinuity key leaves the discontinuity defaults");
         }
         // clear() で既定値へ戻る
         p.clear();
