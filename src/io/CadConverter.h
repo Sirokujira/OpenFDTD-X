@@ -2,7 +2,7 @@
 // 変換するときの引数づくり・報告の読み取り・ツールの探索。
 //
 // GUI は CAD カーネル (OpenCASCADE) をリンクしない。変換は別プロセスで行い、
-// できた OBJ を MeshImporter が読む (docs/adr/0011-step-import.md)。
+// できた OBJ を MeshImporter が読む (docs/adr/0016-step-import.md)。
 // ここはプロセスを起動しない純関数だけを置く (起動は形状タブ)。
 #pragma once
 #include <QByteArray>

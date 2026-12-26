@@ -1468,7 +1468,7 @@ RCWA ページは 13 個の入力のうち 9 個 (周期・次数・層分割・
 | OBJ | `v` / `f` のみ解釈。多角形は扇状に三角形化。`f a/b/c` `f a//c` の添字形式と**負添字** (末尾からの相対) に対応。mtl・法線・UV は読み飛ばす |
 | PLY | ascii / binary_little_endian / binary_big_endian。頂点は x,y,z を**名前で**拾い、他プロパティは型のサイズぶん読み飛ばす。面はリストプロパティを扇状に三角形化 |
 | 3MF | **未対応** — ZIP (deflate) の展開が要る |
-| STEP / IGES / BREP | 2026-12-22 に対応 — 外部ツール `ofdx_step2mesh` (OpenCASCADE) で変換してから読む (ADR-0011) |
+| STEP / IGES / BREP | 2026-12-22 に対応 — 外部ツール `ofdx_step2mesh` (OpenCASCADE) で変換してから読む (ADR-0016) |
 | Parasolid / SAT | **未対応** |
 
 ファイルダイアログのフィルタは `MeshImporter::fileDialogFilter()` が

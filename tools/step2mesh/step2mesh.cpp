@@ -1,6 +1,6 @@
 // step2mesh.cpp — STEP / IGES / BREP を三角形メッシュ (OBJ) へ変換する。
 //
-// GUI 本体から切り離した実行ファイル (docs/adr/0011-step-import.md)。
+// GUI 本体から切り離した実行ファイル (docs/adr/0016-step-import.md)。
 // OpenCASCADE (LGPL-2.1 + 例外条項) をリンクするのはこのツールだけで、GUI は
 // カーネルと同じく QProcess で起動する。Qt 非依存 / C++17。
 //

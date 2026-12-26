@@ -189,7 +189,7 @@ cmake --build build -j
 (部品ごとに材料番号を割り当ててボクセル化できる)。Parasolid / SAT / 3MF は未対応。
 **Windows でのビルドは未検証。** OpenCASCADE は LGPL-2.1 (例外条項つき) なので、
 ツールを配布するときは動的リンクのまま同梱すること。設計は
-[`docs/adr/0011-step-import.md`](docs/adr/0011-step-import.md)。
+[`docs/adr/0016-step-import.md`](docs/adr/0016-step-import.md)。
 
 #### カーネルが見つからないとき
 
