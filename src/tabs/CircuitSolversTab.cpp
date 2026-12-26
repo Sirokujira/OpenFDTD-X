@@ -1,5 +1,6 @@
 // CircuitSolversTab.cpp
 #include "CircuitSolversTab.h"
+#include "../kernel/ScratchDir.h"
 #include "TabHelpers.h"
 #include "../core/LoadPlacement.h"
 #include "../core/Project.h"
@@ -1435,8 +1436,7 @@ QString CircuitSolversTab::circuitRunDir() const
 {
     // プロジェクトの隣 (無題ならテンポラリ)
     return m_p->filePath().isEmpty()
-        ? QStandardPaths::writableLocation(QStandardPaths::TempLocation)
-              + QStringLiteral("/openfdtd-x/circuit")
+        ? scratchDir() + QStringLiteral("/circuit")
         : QFileInfo(m_p->filePath()).path() + QStringLiteral("/circuit_run");
 }
 

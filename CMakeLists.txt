@@ -355,6 +355,7 @@ set(CORE_SOURCES
 
     src/kernel/Runner.cpp
     src/kernel/Runner.h
+    src/kernel/ScratchDir.h
 
     # パラメータを振って同じカーネルを N 回まわす司会進行
     # (入射角スイープ)。カーネルは 1 実行 1 planewave なので

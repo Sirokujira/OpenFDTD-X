@@ -61,6 +61,7 @@
 #include "io/OfdIO.h"
 #include "optics/FdeModeSolver.h"
 #include "kernel/Runner.h"
+#include "kernel/ScratchDir.h"
 #include "kernel/SweepRunner.h"
 #include "kernel/OptimizeFom.h"
 #include "io/EvReader.h"
@@ -8886,8 +8887,32 @@ static void testRunGating()
               QDir::tempPath() + "/ofdx_gate",
           "wd: derived from the project file location");
     p.setFilePath(QString());
-    check(Runner::resolveWorkingDir(&p, autoWd).endsWith("/openfdtd-x"),
+    // 他のアプリが動いていれば "-2" などが付く
+    check(Runner::resolveWorkingDir(&p, autoWd) == scratchDir()
+              && scratchDir().contains("/openfdtd-x"),
           "wd: unsaved project falls back to the temp location");
+    {
+        // 同時に開いた 2 つ目は別の場所を使い、閉じれば番号が再利用される
+        QTemporaryDir root;
+        const QString one = root.path() + "/openfdtd-x", ac = one + "-acoustics";
+        auto a = std::make_unique<ScratchSlot>(root.path());
+        ScratchSlot b(root.path());
+        check(a->dir("openfdtd-x") == one && a->dir("openfdtd-x-acoustics") == ac,
+              "wd: a single instance keeps the usual scratch folder");
+        check(b.dir("openfdtd-x") == one + "-2" && b.dir("openfdtd-x-acoustics") == ac + "-2",
+              "wd: a second instance never shares the scratch folder");
+        a.reset();
+        ScratchSlot c(root.path());
+        check(c.dir("openfdtd-x") == one, "wd: a closed instance frees its scratch folder");
+        // 異常終了で残ったロック (居ないプロセス) は無効
+        QTemporaryDir dead;
+        QFile lock(dead.path() + "/openfdtd-x.lock");
+        check(lock.open(QIODevice::WriteOnly), "wd: stale lock written");
+        lock.write("2147483000\nofdx_selftest\n" + QSysInfo::machineHostName().toUtf8() + "\n");
+        lock.close();
+        check(ScratchSlot(dead.path()).dir("openfdtd-x") == dead.path() + "/openfdtd-x",
+              "wd: a lock left by a crash does not block the folder");
+    }
     check(Runner::resolveWorkingDir(nullptr, autoWd).isEmpty(),
           "wd: no project and no explicit dir -> empty");
 
