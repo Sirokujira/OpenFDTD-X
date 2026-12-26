@@ -135,7 +135,7 @@ G = 10log10(∫p²dt/∫p₁₀²dt) を実装。分母は「同じ音源を自�
   実カーネル接続 `OFDX_OFD_BIN` / `OFDX_BELLHOP_BIN` で測定。カーネル無し・
   `USE_HDF5=OFF` の既定ビルドでは 11,258)。
   **現在値 (2026-12-26 実測、`USE_HDF5=ON` / カーネル無し):
-  `ofdx_selftest` = 24 files loaded, 12,764 checks, 0 failures
+  `ofdx_selftest` = 24 files loaded, 12,779 checks, 0 failures
   (`USE_HDF5=OFF` では下記の部品分け +3 と部品の色 +1 の前で、main の #130〜#133 も入る前で 12,151。2026-12-14〜12-22 にここへ書いた 11,794 / 12,146 は
   OFF の値を ON と誤記したもの) /
   `ctest` = 31 テスト 0 failures (checks 合計 2,698)**。

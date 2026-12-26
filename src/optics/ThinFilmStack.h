@@ -256,12 +256,15 @@ enum class FilmMonitor { Quartz = 0, Optical = 1, Both = 2 };
 // 止めず、設計膜厚 × scale[j] にする。blind には、信号がどこまで積んでも
 // |ε| だけ動かず止め時が決まらなかった層の数を返す (そこは四分の一波長
 // ぶん外れた扱い)。入力が不正なら空を返す。
+// nScale を渡すと、実際に積む層の屈折率を設計値 × nScale[j] にする。信号は
+// 光学膜厚で動くので、停止位置 (極値からの位相) は設計のまま膜厚の方が変わる
 std::vector<double> opticalMonitorRun(const StackSample &design,
                                       double lambdaM_nm,
                                       const std::vector<double> &eps,
                                       const std::vector<char> &byThickness,
                                       const std::vector<double> &scale,
-                                      int *blind = nullptr);
+                                      int *blind = nullptr,
+                                      const std::vector<double> *nScale = nullptr);
 
 struct ToleranceOptions {
     int      trials     = 1000;
@@ -290,6 +293,14 @@ struct ToleranceOptions {
     FilmMonitor monitor = FilmMonitor::Quartz;
     double   monitorLambda_nm = 0.0;   // モニタ波長 λm (Optical / Both で必須)
     double   sigmaSignal = 0.001;      // 透過率の読みの誤差 1σ (絶対値)
+
+    // 屈折率のばらつき 1σ (相対値)。各層の n を全波長で同じ比率だけ変える
+    // (分散の形と k は設計のまま)。水晶振動子は幾何膜厚で止めるので光学膜厚が
+    // ずれ、光学モニタは膜厚で補う。0 (既定) なら乱数を引かず従来と完全一致
+    double   sigmaIndex = 0.0;
+    // 層の材料番号。同じ番号の層は同じずれを共有する (材料の成膜条件のずれ)。
+    // 空なら層ごとに独立。空でなければ層数と同じ長さが要る
+    std::vector<int> indexGroup;
 };
 
 struct ToleranceResult {

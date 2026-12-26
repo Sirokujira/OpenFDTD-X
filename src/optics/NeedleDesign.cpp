@@ -97,14 +97,15 @@ Stack cleaned(const Stack &s, double minThick)
 }
 
 // 膜厚の追い込み (減衰最小二乗)
-Stack refined(const NeedleProblem &p, const Stack &s, double lo, double hi)
+Stack refined(const NeedleProblem &p, const Stack &s, double lo, double hi,
+              int iterations = 80)
 {
     if (s.empty()) return s;
     std::vector<double> x0(s.size());
     for (size_t j = 0; j < s.size(); ++j)
         x0[j] = std::min(std::max(s[j].d_nm, lo), hi);
     DlsOptions o;
-    o.maxIterations = 80;
+    o.maxIterations = iterations;
     o.tolerance = 1e-9;
     o.step.assign(s.size(), 1e-3);
     o.lower.assign(s.size(), lo);
@@ -259,6 +260,78 @@ NeedleResult needleOptimize(const NeedleProblem &p, const Stack &start,
         }
         if (best.empty() || !(fBest <= f * (1.0 - opt.minGain))) {
             out.stop = tooMany ? NeedleStop::LayerLimit : NeedleStop::NoGain;
+            break;
+        }
+        cur = best;
+        f = fBest;
+        ++out.insertions;
+        out.history.push_back(f);
+    }
+    out.stack = cur;
+    out.meritEnd = f;
+    out.valid = true;
+    return out;
+}
+
+NeedleResult materialOptimize(const NeedleProblem &p, const Stack &start,
+                              const NeedleOptions &opt)
+{
+    NeedleResult out;
+    if (!stackOk(p, start) || start.empty() || !(opt.minThick_nm > 0.0)
+        || !(opt.maxThick_nm > opt.minThick_nm) || opt.tryBest < 1) return out;
+    const double f0 = needleMerit(p, start);
+    if (f0 < 0.0) return out;
+    Stack cur = start;
+    double f = f0;
+    {
+        const Stack s = polished(p, start, opt);
+        const double fs = s.empty() ? -1.0 : needleMerit(p, s);
+        if (fs >= 0.0 && fs < f) { cur = s; f = fs; }
+    }
+    out.meritStart = f0;
+    out.meritRefined = f;
+    out.history.push_back(f);
+
+    const NeedleProblem::Point &mid = p.points[p.points.size() / 2];
+    const std::vector<FilmLayer> &ref = mid.pal.mats;
+    const double lamRef = mid.lambda_nm;
+    out.stop = NeedleStop::InsertionLimit;
+    while (out.insertions < opt.maxInsertions) {
+        struct Trial { double f; Stack s; };
+        std::vector<Trial> trials;
+        for (size_t j = 0; j < cur.size(); ++j)
+            for (int m = 0; m < p.materials; ++m) {
+                if (m == cur[j].mat) continue;
+                // 光学膜厚を保って替える。それが極値 (傾き 0) に乗ると追い込み
+                // が動かないので、八分の一波長刻みの厚さも試して良い方から始め、
+                // 短く追い込んだ Merit で順位を付ける
+                const double nm = ref[size_t(m)].n;
+                Stack s = cur;
+                s[j].mat = m;
+                const double same = cur[j].d_nm * ref[size_t(cur[j].mat)].n / nm;
+                double dBest = same, vBest = -1.0;
+                for (int q = 0; q <= 4; ++q) {
+                    s[j].d_nm = q ? q * lamRef / (8.0 * nm) : same;
+                    const double v = needleMerit(p, s);
+                    if (v >= 0.0 && (vBest < 0.0 || v < vBest)) { vBest = v; dBest = s[j].d_nm; }
+                }
+                s[j].d_nm = dBest;
+                s = refined(p, cleaned(s, 0.0), 0.0, opt.maxThick_nm, 10);
+                const double v = needleMerit(p, s);
+                if (v >= 0.0) trials.push_back({ v, s });
+            }
+        std::stable_sort(trials.begin(), trials.end(),
+                         [](const Trial &a, const Trial &b) { return a.f < b.f; });
+        if (int(trials.size()) > opt.tryBest) trials.resize(size_t(opt.tryBest));
+        Stack best;
+        double fBest = f;
+        for (const Trial &t : trials) {
+            const Stack s = polished(p, t.s, opt);
+            const double v = s.empty() ? -1.0 : needleMerit(p, s);
+            if (v >= 0.0 && v < fBest) { fBest = v; best = s; }
+        }
+        if (best.empty() || !(fBest <= f * (1.0 - opt.minGain))) {
+            out.stop = NeedleStop::NoGain;
             break;
         }
         cur = best;

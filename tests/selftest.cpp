@@ -8634,6 +8634,78 @@ static void testNeedleDesign()
               "needle: layer limit respected and reported");
     }
 
+    // ── (3b) 材料の選び直し ─────────────────────────────────────────────
+    {
+        // 単層 AR: 反射 0 になるのは n = √ns の四分の一波長層だけ
+        const std::vector<double> ix = { 2.35, 1.46, std::sqrt(ns), 1.38, 1.9 };
+        auto pick = [&](const std::vector<double> &idx, double a, double b, double goal,
+                        double tol, int samples) {
+            TargetBand t;
+            t.lam0_nm = a; t.lam1_nm = b; t.goal = goal; t.tol = tol; t.samples = samples;
+            return buildNeedleProblem([idx, ns](double, NeedlePalette &o) {
+                o.n0 = 1.0; o.nsub = ns;
+                o.mats.clear();
+                for (double n : idx) o.mats.push_back({ n, 0.0, 0.0 });
+                return true;
+            }, { t }, 0.0);
+        };
+        const NeedleProblem ar = pick(ix, 550, 550, 0.0, 0.001, 1);
+        const NeedleResult a = materialOptimize(ar, { { 0, 60.0 } });
+        check(a.valid && a.stack.size() == 1 && a.stack[0].mat == 2
+                  && std::fabs(a.stack[0].d_nm - 550.0 / (4 * ix[2])) < 0.05
+                  && a.meritRefined > 1.0 && a.meritEnd < 1e-3,
+              "material: single-layer AR picks n = sqrt(ns)");
+
+        // 反射鏡: 与えた層数で最大の反射率は、最高と最低の屈折率の四分の一波長
+        // 交互層。中間の屈折率だけで始めて、そこへ行き着くこと
+        const std::vector<double> im = { 1.7, 1.9, 2.35, 1.46 };
+        const NeedleProblem hr = pick(im, 550, 550, 1.0, 0.01, 1);
+        std::vector<NeedleLayer> s;
+        for (int i = 0; i < 7; ++i)
+            s.push_back(i % 2 ? NeedleLayer{ 0, 550.0 / (4 * 1.7) }
+                              : NeedleLayer{ 1, 550.0 / (4 * 1.9) });
+        const NeedleResult b = materialOptimize(hr, s);
+        const double y = std::pow(2.35, 8) / (std::pow(1.46, 6) * ns);
+        const double Rmax = std::pow((1 - y) / (1 + y), 2);      // 四分の一波長積層の閉形式
+        bool alt = b.stack.size() == 7;
+        for (std::size_t i = 0; alt && i < 7; ++i) alt = b.stack[i].mat == (i % 2 ? 3 : 2);
+        check(alt && b.insertions == 7
+                  && std::fabs(b.meritEnd - (1.0 - Rmax) / 0.01) < 1e-6,
+              "material: the mirror ends at the highest-contrast quarter-wave stack");
+        check(b.history.size() == 8 && b.stop == NeedleStop::NoGain,
+              "material: one accepted replacement per step");
+        NeedleOptions one;
+        one.maxInsertions = 1;
+        const NeedleResult b1 = materialOptimize(hr, s, one);
+        check(b1.insertions == 1 && b1.stop == NeedleStop::InsertionLimit
+                  && b1.meritEnd < b1.meritRefined,
+              "material: the replacement limit is respected and reported");
+
+        // 広帯域 AR 3 層: 全 4^3 通りを追い込んだ中の最良に届く。層数は増えない
+        const std::vector<double> iw = { 1.46, 1.75, 2.0, 2.35 };
+        const NeedleProblem bb = pick(iw, 400, 700, 0.0, 0.005, 31);
+        const NeedleResult w = materialOptimize(bb, { { 0, 94.0 }, { 2, 137.0 }, { 0, 94.0 } });
+        double fAll = 1e9;
+        NeedleOptions none;
+        none.maxInsertions = 0;                    // 膜厚の追い込みだけ
+        for (int q = 0; q < 64; ++q) {
+            std::vector<NeedleLayer> e;
+            for (int m : { q % 4, q / 4 % 4, q / 16 }) {
+                const double d = (e.size() == 1 ? 550.0 / 2 : 550.0 / 4) / iw[std::size_t(m)];
+                e.push_back({ m, d });
+            }
+            fAll = std::min(fAll, materialOptimize(bb, e, none).meritEnd);
+        }
+        check(w.valid && w.stack.size() <= 3 && w.meritEnd <= fAll * 1.02,
+              qPrintable(QString("material: 3-layer AR reaches the best of all 64 "
+                                 "combinations (%1 vs %2, from %3)")
+                             .arg(w.meritEnd).arg(fAll).arg(w.meritRefined)));
+        const NeedleResult w2 = materialOptimize(bb, { { 0, 94.0 }, { 2, 137.0 }, { 0, 94.0 } });
+        check(w2.meritEnd == w.meritEnd, "material: deterministic");
+        check(!materialOptimize(bb, {}).valid && !materialOptimize(bb, { { 9, 10.0 } }).valid,
+              "material: bad input rejected");
+    }
+
     // ── (4) 不正入力 ───────────────────────────────────────────────────
     {
         const NeedleProblem p = prob(400, 700, 0.0, 0.005, 5, 2);
@@ -9209,6 +9281,116 @@ static void testThinFilmStack()
         o.monitorLambda_nm = 0.0;
         check(!monteCarlo(fn, t, 0.0, o).valid,
               "tmm-mon: a monitor wavelength is required");
+
+        // ── 屈折率のばらつき ──
+        // 読みの誤差が無ければ、どの層も極値 (四分の一波長の整数倍) で止まる。
+        // つまり屈折率がどれだけずれても n·d は設計のまま
+        {
+            std::vector<double> ns(n, 1.0);
+            for (std::size_t j = 0; j < n; ++j) ns[j] = 1.0 + 0.01 * (int(j % 5) - 2);
+            eps.assign(n, 0.0);
+            const std::vector<double> dn =
+                opticalMonitorRun(fp, lm, eps, none, one, nullptr, &ns);
+            double off = dn.size() == n ? 0.0 : 1.0;
+            for (std::size_t j = 0; j < dn.size(); ++j)
+                off = std::max(off, std::fabs(dn[j] * ns[j] - fp.layers[j].d_nm));
+            check(off < 1e-9, "tmm-mon: the monitor keeps n d when the index is off");
+        }
+        // 四分の一波長でない膜: 止まる位置は「最大と最小の間のどこか」が設計と
+        // 同じ。1/T は厚さの正弦なので、位相 0・π/2・π の 3 点の filmResponse
+        // だけから振れの中の位置 (−1..1) を出して、停止の計算と独立に比べる
+        {
+            StackSample s;
+            s.nsub = nS;
+            s.layers = { { 1.46, 0.0, 61.0 }, { 2.35, 0.0, 83.0 }, { 1.8, 0.0, 47.0 },
+                         { 2.35, 0.0, 29.0 } };
+            const std::vector<double> ns = { 1.02, 0.97, 1.03, 0.98 };
+            const std::vector<double> ds = opticalMonitorRun(
+                s, lm, std::vector<double>(4, 0.0), std::vector<char>(4, 0),
+                std::vector<double>(4, 1.0), nullptr, &ns);
+            std::vector<FilmLayer> act = s.layers;
+            for (std::size_t j = 0; j < 4 && ds.size() == 4; ++j) {
+                act[j].n *= ns[j];
+                act[j].d_nm = ds[j];
+            }
+            const auto place = [&](const std::vector<FilmLayer> &all, std::size_t j) {
+                std::vector<FilmLayer> ls(all.begin() + long(j), all.end());
+                const auto inv = [&](double d) { ls[0].d_nm = d; return 1.0 / T(ls).T; };
+                const double q = lm / (8.0 * ls[0].n), here = inv(all[j].d_nm);
+                const double y0 = inv(0.0), y1 = inv(q), y2 = inv(2.0 * q);
+                const double mid = 0.5 * (y0 + y2);
+                return (here - mid) / std::hypot(0.5 * (y0 - y2), y1 - mid);
+            };
+            double worst2 = ds.size() == 4 ? 0.0 : 1.0, moved = 0.0;
+            for (std::size_t j = 0; j < 4 && ds.size() == 4; ++j) {
+                worst2 = std::max(worst2, std::fabs(place(act, j) - place(s.layers, j)));
+                moved = std::max(moved, std::fabs(ds[j] * ns[j] - s.layers[j].d_nm));
+            }
+            check(worst2 < 1e-9 && moved > 0.1,
+                  qPrintable(QString("tmm-index: off quarter-wave, layers stop at the "
+                                     "design place in the swing (%1)").arg(worst2)));
+        }
+        // 単層の歩留まりは閉形式 (許容に入る |δn| の確率) と比べる
+        {
+            const StackAtLambda one1 = [&](double, StackSample &s) {
+                s = StackSample(); s.nsub = nS;
+                s.layers.push_back({ nH, 0.0, lm / (4.0 * nH) });
+                return true;
+            };
+            // 四分の一波長層の R = ((nS − n²)/(nS + n²))²。n が 1σ ずれた点の R を
+            // 許容の端にすると、合格は |z| < 約 1 = 68.3%
+            const double sg = 0.01;
+            const auto Rq = [&](double q) {
+                const double r = (nS - q * q) / (nS + q * q);
+                return r * r;
+            };
+            std::vector<TargetBand> tr(1);
+            tr[0].lam0_nm = tr[0].lam1_nm = lm; tr[0].samples = 1;
+            tr[0].q = Quantity::R; tr[0].goal = Rq(nH); tr[0].weight = 1.0;
+            tr[0].tol = 0.5 * (Rq(nH * (1 + sg)) - Rq(nH * (1 - sg)));
+            ToleranceOptions oi;
+            oi.trials = 20000; oi.sigmaIndex = sg; oi.sigmaSignal = 0.0;
+            oi.monitor = FilmMonitor::Optical; oi.monitorLambda_nm = lm;
+            const ToleranceResult ri = monteCarlo(one1, tr, 0.0, oi);
+            check(ri.valid && std::fabs(ri.yield - 0.6827) < 0.015
+                      && std::fabs(ri.thickRms / sg - 1.0) < 0.05,
+                  qPrintable(QString("tmm-index: single-layer yield %1 is the 1 sigma "
+                                     "probability").arg(ri.yield)));
+        }
+        // フィルタ: 膜厚が完全でも屈折率のずれで水晶の歩留まりは落ち、
+        // 光学モニタは補う
+        ToleranceOptions ox;
+        ox.trials = 400; ox.sigmaRel = 0.0; ox.sigmaIndex = 0.01;
+        ox.monitorLambda_nm = lm; ox.sigmaSignal = 0.0;
+        const ToleranceResult xq = monteCarlo(fn, t, 0.0, ox);
+        ox.monitor = FilmMonitor::Optical;
+        const ToleranceResult xo = monteCarlo(fn, t, 0.0, ox);
+        check(xq.valid && xo.valid && xq.yield < 0.6 && xo.yield > 0.9,
+              qPrintable(QString("tmm-index: the monitor makes up for the index "
+                                 "(quartz %1, optical %2)").arg(xq.yield).arg(xo.yield)));
+        ox.monitor = FilmMonitor::Both;
+        ox.sigmaSignal = 0.001; ox.sigmaIndex = 0.2;   // 膜厚誤差は 0 のまま
+        check(monteCarlo(fn, t, 0.0, ox).opticalLayers == int(n),
+              "tmm-index: Both counts the index against the crystal");
+        // 全層を同じ材料番号にすると、全層の n が同じ比率 = 波長をずらしたのとほぼ
+        // 同じで、独立なずれとは違う結果になる。番号の付け方 (値) には依らない
+        ox.monitor = FilmMonitor::Quartz;
+        ox.sigmaIndex = 0.01;
+        std::vector<int> ga, gb;
+        for (std::size_t j = 0; j < n; ++j) {
+            const bool hi = fp.layers[j].n == nH;
+            ga.push_back(hi ? 0 : 1); gb.push_back(hi ? 7 : -3);
+        }
+        ox.indexGroup = ga;
+        const ToleranceResult g1 = monteCarlo(fn, t, 0.0, ox);
+        ox.indexGroup = gb;
+        const ToleranceResult g2 = monteCarlo(fn, t, 0.0, ox);
+        check(g1.valid && g1.meritMean == g2.meritMean && g1.meritMean > xq.meritMean,
+              "tmm-index: one deviation per material shifts the filter more");
+        ox.indexGroup.pop_back();
+        check(!monteCarlo(fn, t, 0.0, ox).valid, "tmm-index: group size is checked");
+        ox.indexGroup.clear(); ox.sigmaIndex = -0.1;
+        check(!monteCarlo(fn, t, 0.0, ox).valid, "tmm-index: negative scatter rejected");
     }
 
     // ── (15) 多層・斜入射でもエネルギー保存 (無損失) ─────────────────────
