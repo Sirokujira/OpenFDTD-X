@@ -200,8 +200,34 @@ update_repo() {   # $1 = ディレクトリ名
     fi
     if git -C "$d" pull --ff-only -q 2>/dev/null; then
         say "  $1 [$br] $(git -C "$d" log --oneline -1)"
+        return 0
+    fi
+    # 理由を分ける。PR のマージ後にリモートのブランチが消えていると pull は
+    # 必ず失敗し、手元の古いソースのままビルドが「成功」してしまう。
+    mref=$(git -C "$d" config "branch.$br.merge" || true)
+    rc=0
+    if [ -n "$mref" ]; then
+        git -C "$d" ls-remote --exit-code origin "$mref" >/dev/null 2>&1 || rc=$?
+    fi
+    if [ $rc = 2 ]; then      # 2 = 接続できたが該当する ref が無い
+        behind=$(git -C "$d" rev-list --count HEAD..origin/main 2>/dev/null || echo '?')
+        warn "$1 [$br] のリモートブランチは削除されています (マージ済みの可能性)。origin/main より $behind コミット古いソースをビルドします"
+        warn "  main へ切り替えるには: git -C \"$d\" switch main && git -C \"$d\" pull --ff-only"
+        record "SKIP" "$1/pull" "リモートブランチ削除済み [$br] — 古いソースのまま"
     else
-        warn "$1 [$br] は fast-forward できませんでした (手で解決してください)"
+        warn "$1 [$br] を pull できませんでした (分岐・接続・追跡設定を確認してください)。手元のソースをビルドします"
+        record "SKIP" "$1/pull" "pull 失敗 [$br] — 手元のソースのまま"
+    fi
+}
+
+# CMake はビルドディレクトリの生成器を後から変えられない。Ninja を使うのに別の
+# 生成器 (Unix Makefiles / Xcode など) で構成した build が残っていたら作り直す。
+reset_if_generator_differs() {   # $1 = ビルドディレクトリ, $2 = 表示名
+    [ -n "$GEN" ] && [ -f "$1/CMakeCache.txt" ] || return 0
+    old_gen=$(sed -n 's/^CMAKE_GENERATOR:INTERNAL=//p' "$1/CMakeCache.txt")
+    if [ -n "$old_gen" ] && [ "$old_gen" != "Ninja" ]; then
+        warn "[$2] 別の生成器 ($old_gen) で構成された build なので作り直します"
+        rm -rf "$1"
     fi
 }
 
@@ -237,6 +263,7 @@ build_kernel() {
     [ -n "$PREFIX_PATHS" ] && opts="$opts -DCMAKE_PREFIX_PATH=$PREFIX_PATHS"
     [ -n "${CUDA_ARCH:-}" ] && opts="$opts -DCMAKE_CUDA_ARCHITECTURES=$CUDA_ARCH"
     [ $DO_CLEAN = 1 ] && rm -rf "$bdir"
+    reset_if_generator_differs "$bdir" "$1/$cfg"
     say "  [$1/$cfg] configure"
     if ! cmake -S "$d" -B "$bdir" $GEN -DCMAKE_BUILD_TYPE=Release $opts >"$bdir.log" 2>&1; then
         err "[$1/$cfg] configure 失敗 — $bdir.log"
@@ -262,6 +289,7 @@ build_gui() {
         opts="$opts -DUSE_HDF5=ON"
     fi
     [ $DO_CLEAN = 1 ] && rm -rf "$bdir"
+    reset_if_generator_differs "$bdir" "gui"
     say "  [gui] configure"
     if ! cmake -S "$d" -B "$bdir" $GEN -DCMAKE_BUILD_TYPE=Release $opts >"$bdir.log" 2>&1; then
         err "[gui] configure 失敗 — $bdir.log"; record "NG" "gui" "configure"; return 1
@@ -295,6 +323,7 @@ build_bellhop() {
     cuda_opt="-DBHC_ENABLE_CUDA=OFF"
     [ $HAVE_CUDA = 1 ] && cuda_opt="-DBHC_ENABLE_CUDA=ON"
     [ $DO_CLEAN = 1 ] && rm -rf "$bdir"
+    reset_if_generator_differs "$bdir" "bellhop"
     say "  [bellhop] configure"
     if ! cmake -S "$d" -B "$bdir" $GEN -DCMAKE_BUILD_TYPE=Release $cuda_opt \
               -DBHC_BUILD_EXAMPLES=OFF >"$bdir.log" 2>&1; then
@@ -312,6 +341,7 @@ build_bellhop() {
 build_acoustics() {
     d="$ROOT/$(dir_of acoustics)"; bdir="$d/build"
     [ $DO_CLEAN = 1 ] && rm -rf "$bdir"
+    reset_if_generator_differs "$bdir" "acoustics"
     say "  [acoustics] configure / build (OpenMP のみ。CUDA / MPI 版はありません)"
     if ! cmake -S "$d" -B "$bdir" $GEN -DCMAKE_BUILD_TYPE=Release >"$bdir.log" 2>&1 \
        || ! cmake --build "$bdir" -j "$JOBS" >>"$bdir.log" 2>&1; then

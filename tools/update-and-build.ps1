@@ -138,6 +138,26 @@ function Get-CleanFirstArg($bdir, $label) {
     }
 }
 
+# CMake はビルドディレクトリの生成器を後から変えられず、-G Ninja を付けても
+# "Does not match the generator used previously" で止まる。以前 Visual Studio の
+# 生成器などで構成した build が残っていたら作り直す。
+function Reset-IfGeneratorDiffers($bdir, $label) {
+    $cache = Join-Path $bdir "CMakeCache.txt"
+    if (-not (Test-Path $cache)) { return }
+    $m = Select-String -Path $cache -Pattern '^CMAKE_GENERATOR:INTERNAL=(.*)$' | Select-Object -First 1
+    if (-not $m) { return }
+    $gen = $m.Matches[0].Groups[1].Value.Trim()
+    if ($gen -eq "Ninja") { return }
+    Warn "[$label] 別の生成器 ($gen) で構成された build なので作り直します"
+    Remove-Item -Recurse -Force $bdir
+}
+# 起動中の exe はリンカが上書きできない (LNK1104)。書き込みで開けるかで判定する。
+function Test-FileLocked($path) {
+    if (-not (Test-Path $path)) { return $false }
+    try { [System.IO.File]::Open($path, 'Open', 'ReadWrite', 'None').Close(); return $false }
+    catch { return $true }
+}
+
 # ── MSVC の環境を取り込む ────────────────────────────────────────────────
 # cl.exe / cmake / ninja に PATH を通すため vcvars64.bat の結果を移植する。
 function Import-VcVars {
@@ -321,8 +341,24 @@ function Update-Repo($name) {
     git -C $d pull --ff-only -q 2>$null
     if ($LASTEXITCODE -eq 0) {
         Write-Host "  $name [$br] $(git -C $d log --oneline -1)"
+        return $true
+    }
+    # 理由を分ける。PR のマージ後にリモートのブランチが消えていると pull は
+    # 必ず失敗し、手元の古いソースのままビルドが「成功」してしまう。
+    $mref = git -C $d config "branch.$br.merge"
+    $gone = $false
+    if ($mref) {
+        git -C $d ls-remote --exit-code origin $mref 2>$null | Out-Null
+        $gone = ($LASTEXITCODE -eq 2)      # 2 = 接続できたが該当する ref が無い
+    }
+    if ($gone) {
+        $behind = git -C $d rev-list --count HEAD..origin/main 2>$null
+        Warn "$name [$br] のリモートブランチは削除されています (マージ済みの可能性)。origin/main より $behind コミット古いソースをビルドします"
+        Warn "  main へ切り替えるには: git -C `"$d`" switch main; git -C `"$d`" pull --ff-only"
+        Record "SKIP" "$name/pull" "リモートブランチ削除済み [$br] — 古いソースのまま"
     } else {
-        Warn "$name [$br] は fast-forward できませんでした (手で解決してください)"
+        Warn "$name [$br] を pull できませんでした (分岐・接続・追跡設定を確認してください)。手元のソースをビルドします"
+        Record "SKIP" "$name/pull" "pull 失敗 [$br] — 手元のソースのまま"
     }
     return $true
 }
@@ -378,6 +414,7 @@ function Build-Kernel($name, $cfg) {
     }
 
     if ($Clean -and (Test-Path $bdir)) { Remove-Item -Recurse -Force $bdir }
+    Reset-IfGeneratorDiffers $bdir "$name/$cfg"
     $cf = Get-CleanFirstArg $bdir "$name/$cfg"
     Write-Host "  [$name/$cfg] configure"
     $rc = Invoke-Logged $log $false (@("cmake", "-S", $d, "-B", $bdir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release") + $opts)
@@ -401,6 +438,15 @@ function Build-Gui {
     $bdir = Join-Path $d "build"
     $log  = "$bdir.log"
     if (-not $env:QT_ROOT) { Warn "Qt が無いので GUI は飛ばします"; Record "SKIP" "gui" "Qt 未検出"; return }
+    # 起動したままだと最後のリンクで落ちる。先に調べて理由を示す
+    # (使用中のアプリを勝手に終了させることはしない)。
+    foreach ($exe in @("openfdtd_x.exe", "openuwa.exe")) {
+        if (Test-FileLocked (Join-Path $bdir $exe)) {
+            Fail "[gui] $exe が起動中 (または使用中) で上書きできません。終了してからやり直してください (-Repos gui -NoPull で GUI だけビルドできます)"
+            Record "NG" "gui" "$exe が使用中"
+            return
+        }
+    }
     $opts = @("-DCMAKE_PREFIX_PATH=$env:QT_ROOT")
     # HDF5 があれば結果表示 (2D 断面 / H5 アニメ) を有効にする
     if ($vcpkgToolchain -and (Test-Path $vcpkgToolchain)) {
@@ -423,6 +469,7 @@ function Build-Gui {
         }
     }
     if ($Clean -and (Test-Path $bdir)) { Remove-Item -Recurse -Force $bdir }
+    Reset-IfGeneratorDiffers $bdir "gui"
     $cf = Get-CleanFirstArg $bdir "gui"
     Write-Host "  [gui] configure"
     $rc = Invoke-Logged $log $false (@("cmake", "-S", $d, "-B", $bdir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release") + $opts)
@@ -483,6 +530,7 @@ function Build-Bellhop {
     }
     $cudaOpt = if ($haveCuda) { "-DBHC_ENABLE_CUDA=ON" } else { "-DBHC_ENABLE_CUDA=OFF" }
     if ($Clean -and (Test-Path $bdir)) { Remove-Item -Recurse -Force $bdir }
+    Reset-IfGeneratorDiffers $bdir "bellhop"
     $cf = Get-CleanFirstArg $bdir "bellhop"
     Write-Host "  [bellhop] configure"
     $rc = Invoke-Logged $log $false @("cmake", "-S", $d, "-B", $bdir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", $cudaOpt, "-DBHC_BUILD_EXAMPLES=OFF")
@@ -500,6 +548,7 @@ function Build-Acoustics {
     $bdir = Join-Path $d "build"
     $log  = "$bdir.log"
     if ($Clean -and (Test-Path $bdir)) { Remove-Item -Recurse -Force $bdir }
+    Reset-IfGeneratorDiffers $bdir "acoustics"
     $cf = Get-CleanFirstArg $bdir "acoustics"
     Write-Host "  [acoustics] configure / build (OpenMP のみ。CUDA / MPI 版はありません)"
     $rc = Invoke-Logged $log $false @("cmake", "-S", $d, "-B", $bdir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release")
