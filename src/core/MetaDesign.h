@@ -155,6 +155,20 @@ QVector<MetaSteeringCell> metaLensCells(const MetaDesignSpec &s, const MetaPhase
 double metaLensEfficiency(const MetaDesignSpec &s, double axis, QVector<QPointF> samples);
 double metaLensEdgeSin(const MetaDesignSpec &s);      // 縁の sinθ (出射側の媒質中)
 
+// 渦光の同じ検証。半径 r の付近は円周方向への偏向 (n sinθ = |ℓ|λ/(2πr)) と
+// みなせる。レンズと逆に内側ほど急で、縁では 1 周期が長すぎて解けないのが普通
+// なので、解けるうちで最も緩い角度と見積り (θ → 0) の間を直線でつなぐ。位相の
+// 折り返しは 1 周期に 1 か所なので、その損失は sinθ に比例する。
+//   返り値: 緩い (N が大きい) 順に最大 3 個。空 = 縁でも 1 周期が構造 3 個に
+//   満たない (または伝搬しない)、もしくは解ける大きさの 1 周期が無い
+QVector<MetaSteeringCell> metaVortexCells(const MetaDesignSpec &s, const MetaPhaseLibrary &lib,
+                                          int maxCells, int maxExtra);
+// 1 周期が構造 n 個になる半径より内側が開口に占める面積の割合 (0〜1)
+double metaVortexShare(const MetaDesignSpec &s, double n);
+// samples = (sinθ, 透過率)。解いた最も急な角度より内側は、向きを決められないので
+// 透過 0 と数える (控えめな側)。
+double metaVortexEfficiency(const MetaDesignSpec &s, double axis, QVector<QPointF> samples);
+
 // 配置を GDS の多角形にする (図形 = ε1 の領域。円は面積の等しい正 32 角形)。
 GdsLibrary metaDesignToGds(const MetaDesign &d, int metaShape, double crossW_nm);
 

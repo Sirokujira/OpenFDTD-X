@@ -6538,6 +6538,38 @@ static void testMetaDesign()
                                - exact) < 1e-4,
               "meta-design: the lens efficiency is the area average");
 
+        // 渦光の厳密検証: 半径 r で sinθ = |ℓ|λ/(2πnr)。内側ほど急
+        MetaDesignSpec vx = s;                   // λ/(np) = 1.5
+        vx.kind = MetaPhaseKind::Vortex;
+        vx.aperture_um = 20.0;
+        vx.charge = -2;                          // 縁の 1 周期 = 78.5 個
+        const auto vc = metaVortexCells(vx, full, 30, 12);
+        check(vc.size() == 3 && vc[0].sizes_nm.size() == 12 && vc[1].sizes_nm.size() == 6
+                  && vc[2].sizes_nm.size() == 3,
+              "meta-design: the vortex check runs from the gentlest solvable angle inwards");
+        const double pv = 2 * 400.0 / (pi * 20000.0);      // 縁の sinθ = 1.5 pv
+        check(std::fabs(metaVortexShare(vx, 12) - 144 * pv * pv) < 1e-12
+                  && metaVortexShare(vx, 1000) == 1.0,
+              "meta-design: the share of the aperture inside a vortex period");
+        // T = 1 − sinθ の平均: ∫(1 − e/√u)du (u0〜1)、e = 縁の sinθ、√u0 = e / 0.5
+        const double ve = 1.5 * pv, vu = 2 * ve;
+        check(std::fabs(metaVortexEfficiency(vx, 1.0, { { 0.125, 0.875 }, { 0.5, 0.5 } })
+                        - (1 - vu * vu - 2 * ve * (1 - vu))) < 1e-5,
+              "meta-design: the vortex efficiency is the area average without the center");
+        vx.incident = 0.1;
+        const bool tilted = metaVortexCells(vx, full, 30, 12).isEmpty();
+        vx.incident = 0.0;
+        vx.charge = 20;
+        vx.aperture_um = 7.0;                    // 縁でも 2.7 個
+        check(tilted && metaVortexCells(vx, full, 30, 12).isEmpty(),
+              "meta-design: a vortex that cannot be checked is refused");
+        vx.aperture_um = 20.0;                   // 縁で 7.9 個
+        vx.lambda_nm = 2100.0;                   // λ/(np) = 3.5 → 3 個では伝搬しない
+        const auto vs = metaVortexCells(vx, full, 30, 12);
+        check(vs.size() == 3 && vs[0].sizes_nm.size() == 8 && vs[2].sizes_nm.size() == 4
+                  && metaVortexCells(vx, full, 3, 3).isEmpty(),
+              "meta-design: vortex periods stay inside the aperture and propagate");
+
         OpticalOpts heavy;
         heavy.rcwaNx = 159;
         heavy.rcwaNy = 3;
