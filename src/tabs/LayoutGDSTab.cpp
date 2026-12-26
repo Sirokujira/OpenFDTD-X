@@ -62,11 +62,11 @@ const bool s_i18n = [] {
     I18n::reg("gds_col_pos",      "位置",       "Position");
     I18n::reg("gds_cells_note",
               "一覧はプロジェクトの形状ユニットを XY 平面へ投影したものです "
-              "(ジオメトリタブで編集)。GDS ファイルの取込・書き出しは未実装なので、"
+              "(ジオメトリタブで編集)。GDS から取り込んだ形状も直方体になるので、"
               "PCell (パラメトリックセル) としての情報は持ちません。",
               "The list is this project's shape units projected onto the XY plane "
-              "(edit them in the Geometry tab). GDS import/export is not "
-              "implemented, so no parametric-cell (PCell) data is available.");
+              "(edit them in the Geometry tab). Shapes imported from "
+              "GDS become boxes too, so no parametric-cell (PCell) data is kept.");
     I18n::reg("gds_cells_empty",
               "形状がありません — ジオメトリタブで追加してください",
               "No shapes — add them in the Geometry tab");
@@ -112,15 +112,17 @@ const bool s_i18n = [] {
               "▸ エクスポートは形状を XY 平面へ投影した「外接矩形」を "
               "レイヤー 1 の BOUNDARY として書きます (実際の断面形状ではなく"
               "占有領域です)。単位は 1 µm ユーザー単位 / 1 nm データベース単位。"
-              "インポートは内容を読んで要約しますが、「形状としては取り込みません」 "
-              "— Project の形状モデルは直方体・球などのパラメトリック立体で、"
-              "任意多角形を受ける型が無いためです。",
+              "インポートはセルの階層 (参照・配列・回転・反転) を展開し、パスも"
+              "多角形にします。文字 (TEXT) などは読み飛ばします。読んだだけでは"
+              "形状は増えません — 上の表で厚さと材料を決めてから"
+              "「選択レイヤを形状へ変換」を押してください。",
               "\u25b8 Export writes the XY bounding boxes of the shapes as "
               "BOUNDARY records on layer 1 (footprints, not the actual "
               "cross-sections), with a 1 um user unit / 1 nm database unit. "
-              "Import reads and summarises the file but does not create "
-              "geometry — the project's shape model is parametric solids "
-              "(boxes, spheres), with no type for arbitrary polygons.");
+              "Import expands the cell hierarchy (references, arrays, rotation, "
+              "mirroring) and turns paths into polygons; text is skipped. "
+              "Reading alone adds no geometry — set thickness and material in the "
+              "table above, then convert the selected layers.");
     I18n::reg("gds_exp_empty",
               "書き出せる形状がありません (ジオメトリタブで形状を追加してください)",
               "No shapes to export (add geometry on the Geometry tab)");
@@ -128,10 +130,26 @@ const bool s_i18n = [] {
               "Wrote %1 (%2 polygons)");
     I18n::reg("gds_imp_ok",
               "%1 を読み込みました — ライブラリ %2 / 構造 %3 / 多角形 %4 / "
-              "レイヤー(数) %5 / 外接 %6 × %7 µm。形状としては未取込です。",
+              "レイヤー(数) %5 / 外接 %6 × %7 µm。まだ形状にはしていません。",
               "Read %1 — library %2 / %3 structures / %4 polygons / "
-              "layers(count) %5 / bounds %6 x %7 um. Not imported as geometry.");
+              "layers(count) %5 / bounds %6 x %7 um. Not converted to geometry yet.");
     I18n::reg("gds_imp_nolayer", "なし", "none");
+    I18n::reg("gds_imp_top", " 最上位セル: %1。", " Top cell: %1.");
+    I18n::reg("gds_imp_skipped", " 読み飛ばした要素: %1 個 (文字など)。",
+              " Skipped elements: %1 (text and the like).");
+    I18n::reg("gds_imp_newlayers",
+              " 表に無いレイヤー %1 を行に足しました — 使うものは厚さと材料を"
+              "入れてチェックしてください。",
+              " Added rows for layers not in the table: %1 - tick the ones to use "
+              "and enter thickness and material.");
+    I18n::reg("gds_imp_flat_fail", "階層を展開できませんでした: %1",
+              "The hierarchy could not be expanded: %1");
+    I18n::reg("gds_slant_step", "斜め・曲線の刻み", "Step for slanted edges");
+    I18n::reg("gds_slant_tip",
+              "曲がり導波路などの斜辺を階段にする細かさです。メッシュの間隔と"
+              "同じくらいにしてください。小さいほど直方体が増えます",
+              "How finely slanted edges such as bends are turned into stairs. Use "
+              "about the mesh spacing; smaller values create more boxes");
     I18n::reg("gds_fdtd_section", "FDTD-IC 連携 / FDTD ↔ IC layout",
               "FDTD ↔ IC layout");
     I18n::reg("gds_fdtd_hint",
@@ -438,7 +456,7 @@ LayoutGDSTab::LayoutGDSTab(Project *project, QWidget *parent)
     sDrc->vbox()->addWidget(m_drc);
     sDrc->vbox()->addWidget(mutedLabel(I18n::tr("gds_drc_note"), sDrc));
     auto *drcRow = new QHBoxLayout();
-    // DRC は実計算する。GDS 入出力は未実装 — 無効化して明示する (絶対規則 5)
+    // DRC は実計算する
     auto *btnDrc    = new QPushButton(I18n::tr("gds_run_drc"), sDrc);
     connect(btnDrc, &QPushButton::clicked, this, [this] { refreshLayout(); });
     auto *btnExport = new QPushButton(I18n::tr("gds_export"), sDrc);
@@ -463,6 +481,12 @@ LayoutGDSTab::LayoutGDSTab(Project *project, QWidget *parent)
     connect(m_convertBtn, &QPushButton::clicked, this,
             &LayoutGDSTab::convertToGeometry);
     convRow->addWidget(m_convertBtn);
+    convRow->addWidget(new QLabel(I18n::tr("gds_slant_step"), sDrc));
+    m_slantStep = new QLineEdit(QStringLiteral("0.05"), sDrc);
+    m_slantStep->setMaximumWidth(60);
+    m_slantStep->setToolTip(I18n::tr("gds_slant_tip"));
+    convRow->addWidget(m_slantStep);
+    convRow->addWidget(new QLabel(QStringLiteral("µm"), sDrc));
     convRow->addStretch(1);
     sDrc->vbox()->addLayout(convRow);
     m_convertStatus = new QLabel(sDrc);
@@ -720,10 +744,6 @@ void LayoutGDSTab::exportGds()
                             .arg(lib.polygonCount()));
 }
 
-// ── GDSII 読み込み ─────────────────────────────────────────────────────────
-// 中身を要約して出す。**形状としては取り込まない** — Project の形状モデルは
-// 直方体・球などのパラメトリック立体で、任意多角形を受ける型が無いため。
-// 「読めたが取り込めない」ことを隠さない (絶対規則 5)。
 // 取り込んだ GDS の選択レイヤ → 直方体ユニット (io/GdsGeometry)。
 // 既存の形状には**追加**する (置き換えない — 利用者の作ったものを消さない)。
 void LayoutGDSTab::convertToGeometry()
@@ -750,6 +770,10 @@ void LayoutGDSTab::convertToGeometry()
         if (!okZ || !okT || !(th > 0.0)) continue;
         GdsLayerExtrude e;
         e.layer = layer;
+        bool okD = false;                 // "1/0" の右側 = データタイプ
+        const int dt = num->text().section(QLatin1Char('/'), 1, 1).trimmed()
+                           .toInt(&okD);
+        e.datatype = okD ? dt : -1;
         e.z0_m = z0 * 1e-6;               // 表は µm
         e.z1_m = (z0 + th) * 1e-6;
         e.materialId = m_layers->item(r, 6)->text().trimmed().toInt();
@@ -761,7 +785,9 @@ void LayoutGDSTab::convertToGeometry()
         return;
     }
 
-    const GdsToGeometryResult res = gdsToGeometry(m_lib, QString(), layers);
+    const GdsToGeometryResult res = gdsToGeometry(
+        m_lib, QString(), layers,
+        qMax(0.0, m_slantStep->text().trimmed().toDouble()) * 1e-6);
     if (res.units.isEmpty()) {
         m_convertStatus->setText(I18n::tr("gds_convert_empty"));
         return;
@@ -804,53 +830,88 @@ void LayoutGDSTab::convertToGeometry()
     refreshLayout();
 }
 
+// ── GDSII 読み込み ─────────────────────────────────────────────────────────
+// 階層を展開した中身を要約し、変換に使うレイヤーの行をそろえる。形状への
+// 変換は厚さと材料を決めてから (convertToGeometry)。
 void LayoutGDSTab::importGds()
 {
     const QString path = QFileDialog::getOpenFileName(
         this, I18n::tr("gds_import"), QString(),
         QStringLiteral("GDSII (*.gds *.gdsii);;All files (*)"));
-    if (path.isEmpty()) return;
+    if (!path.isEmpty()) loadLayout(path);
+}
 
+bool LayoutGDSTab::loadLayout(const QString &path)
+{
     GdsLibrary lib;
-    QString err;
-    if (!GdsIO::load(path, lib, &err)) {
-        m_ioStatus->setText(err);
+    QString err, top;
+    QVector<GdsPolygon> flat;
+    const bool read = GdsIO::load(path, lib, &err);
+    if (read) flat = GdsIO::flatten(lib, QString(), &top, &err);
+    if (!read || !err.isEmpty()) {
+        m_lib = GdsLibrary();
+        m_ioStatus->setText(read ? I18n::tr("gds_imp_flat_fail").arg(err) : err);
         m_convertBtn->setEnabled(false);
-        return;
+        return false;
     }
     // 「形状へ変換」で使うので保持する
     m_lib = lib;
     m_libPath = path;
-    m_convertBtn->setEnabled(lib.polygonCount() > 0);
+    m_convertBtn->setEnabled(!flat.isEmpty());
     m_convertStatus->clear();
     // レイヤーごとの多角形数と全体の外接矩形
-    QMap<int, int> perLayer;
+    QMap<QPair<int, int>, int> perLayer;
     double x0 = 0, x1 = 0, y0 = 0, y1 = 0;
     bool first = true;
-    for (const GdsStructure &st : lib.structures) {
-        for (const GdsPolygon &p : st.polygons) {
-            perLayer[p.layer] += 1;
-            for (int i = 0; i < p.x_m.size(); ++i) {
-                if (first) {
-                    x0 = x1 = p.x_m[i];
-                    y0 = y1 = p.y_m[i];
-                    first = false;
-                } else {
-                    x0 = qMin(x0, p.x_m[i]); x1 = qMax(x1, p.x_m[i]);
-                    y0 = qMin(y0, p.y_m[i]); y1 = qMax(y1, p.y_m[i]);
-                }
+    for (const GdsPolygon &p : flat) {
+        perLayer[qMakePair(p.layer, p.datatype)] += 1;
+        for (int i = 0; i < p.x_m.size(); ++i) {
+            if (first) {
+                x0 = x1 = p.x_m[i];
+                y0 = y1 = p.y_m[i];
+                first = false;
+            } else {
+                x0 = qMin(x0, p.x_m[i]); x1 = qMax(x1, p.x_m[i]);
+                y0 = qMin(y0, p.y_m[i]); y1 = qMax(y1, p.y_m[i]);
             }
         }
     }
-    QStringList layers;
-    for (auto it = perLayer.cbegin(); it != perLayer.cend(); ++it)
-        layers << QStringLiteral("%1:%2").arg(it.key()).arg(it.value());
+    QStringList layers, added;
+    for (auto it = perLayer.cbegin(); it != perLayer.cend(); ++it) {
+        const QString id = QStringLiteral("%1/%2").arg(it.key().first)
+                               .arg(it.key().second);
+        layers << QStringLiteral("%1:%2").arg(id).arg(it.value());
+        bool known = false;
+        for (int r = 0; r < m_layers->rowCount() && !known; ++r)
+            known = m_layers->item(r, 2)->text().trimmed() == id;
+        if (known) continue;
+        // 厚さが分からないので、選ばれていない・厚さ 0 の行として足す
+        added << id;
+        const int r = m_layers->rowCount();
+        m_layers->insertRow(r);
+        const QStringList text = { QString(), QStringLiteral("GDS ") + id, id,
+                                   QString(), QStringLiteral("0"),
+                                   QStringLiteral("0"), QStringLiteral("2"),
+                                   QString() };
+        for (int c = 0; c < text.size(); ++c) {
+            auto *item = c == 0 ? checkItem(false) : new QTableWidgetItem(text[c]);
+            if (c != 0 && (c < 4 || c == 7))
+                item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            m_layers->setItem(r, c, item);
+        }
+    }
 
-    m_ioStatus->setText(I18n::tr("gds_imp_ok")
+    QString msg = I18n::tr("gds_imp_ok")
         .arg(QFileInfo(path).fileName(), lib.name)
-        .arg(lib.structures.size()).arg(lib.polygonCount())
+        .arg(lib.structures.size()).arg(flat.size())
         .arg(layers.isEmpty() ? I18n::tr("gds_imp_nolayer")
                               : layers.join(QStringLiteral(", ")))
         .arg((x1 - x0) * 1e6, 0, 'f', 3)
-        .arg((y1 - y0) * 1e6, 0, 'f', 3));
+        .arg((y1 - y0) * 1e6, 0, 'f', 3);
+    if (!top.isEmpty()) msg += I18n::tr("gds_imp_top").arg(top);
+    if (lib.skipped > 0) msg += I18n::tr("gds_imp_skipped").arg(lib.skipped);
+    if (!added.isEmpty())
+        msg += I18n::tr("gds_imp_newlayers").arg(added.join(QStringLiteral(", ")));
+    m_ioStatus->setText(msg);
+    return true;
 }

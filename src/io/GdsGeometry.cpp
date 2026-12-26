@@ -26,7 +26,7 @@ double shoelace2(const GdsPolygon &p)
 
 } // namespace
 
-GdsDecompose decomposePolygon(const GdsPolygon &p)
+GdsDecompose decomposePolygon(const GdsPolygon &p, double maxStep_m)
 {
     GdsDecompose out;
     const int n = p.x_m.size();
@@ -62,6 +62,33 @@ GdsDecompose decomposePolygon(const GdsPolygon &p)
                          }),
              ys.end());
     if (ys.size() < 2) return out;
+    if (maxStep_m > 0.0 && !out.manhattan) {
+        // 斜辺を階段にする刻み。必ず切るのは水平な辺の高さと上下端だけにして、
+        // 円の頂点ごとに細いスラブを作らない (個数は刻みだけで決まる)。
+        // 縦の辺だけの区間は下の結合で 1 つに戻る
+        QVector<double> level{ ys.first(), ys.last() };
+        for (int i = 0; i < m; ++i) {
+            const int j = (i + 1) % m;
+            if (std::fabs(q.y_m[i] - q.y_m[j]) <= kEps
+                && std::fabs(q.x_m[i] - q.x_m[j]) > kEps)
+                level << q.y_m[i];
+        }
+        std::sort(level.begin(), level.end());
+        level.erase(std::unique(level.begin(), level.end(),
+                                [](double a, double b) {
+                                    return std::fabs(a - b) <= kEps;
+                                }),
+                    level.end());
+        ys = level;
+        QVector<double> fine;
+        for (int i = 0; i + 1 < ys.size(); ++i) {
+            const double h = ys[i + 1] - ys[i];
+            const int k = int(qBound(1.0, std::ceil(h / maxStep_m - 1e-9), 1e5));
+            for (int j = 0; j < k; ++j) fine << ys[i] + h * j / k;
+        }
+        fine << ys.last();
+        ys = fine;
+    }
 
     // 2) スラブごとに内部の x 区間を求める
     //    (中央 y で辺と交わり、x 昇順に並べて偶奇規則で対にする)
@@ -81,7 +108,11 @@ GdsDecompose decomposePolygon(const GdsPolygon &p)
         if (xs.size() < 2) continue;
         std::sort(xs.begin(), xs.end());
         for (int k = 0; k + 1 < xs.size(); k += 2) {
-            if (xs[k + 1] - xs[k] > kEps)
+            if (xs[k + 1] - xs[k] <= kEps) continue;
+            // 穴をつなぐ橋 (同じ線を往復する輪郭) で割れた区間は 1 つに戻す
+            if (!spans[s].isEmpty() && xs[k] - spans[s].last().x1 <= kEps)
+                spans[s].last().x1 = xs[k + 1];
+            else
                 spans[s].push_back({ xs[k], xs[k + 1] });
         }
     }
@@ -120,25 +151,23 @@ GdsDecompose decomposePolygon(const GdsPolygon &p)
 
 GdsToGeometryResult gdsToGeometry(const GdsLibrary &lib,
                                   const QString &topCell,
-                                  const QVector<GdsLayerExtrude> &layers)
+                                  const QVector<GdsLayerExtrude> &layers,
+                                  double maxStep_m)
 {
     GdsToGeometryResult out;
     if (lib.structures.isEmpty() || layers.isEmpty()) return out;
 
-    // トップセル: 名前一致 (無ければ最初の構造)
-    const GdsStructure *st = &lib.structures.first();
-    if (!topCell.isEmpty()) {
-        for (const GdsStructure &s : lib.structures)
-            if (s.name == topCell) { st = &s; break; }
-    }
+    const QVector<GdsPolygon> flat =
+        GdsIO::flatten(lib, topCell, nullptr, &out.error);
 
     for (const GdsLayerExtrude &le : layers) {
         if (!(le.z1_m > le.z0_m)) continue;     // 厚みが無い指定は無視
         int idx = 0;
-        for (const GdsPolygon &poly : st->polygons) {
+        for (const GdsPolygon &poly : flat) {
             if (poly.layer != le.layer) continue;
+            if (le.datatype >= 0 && poly.datatype != le.datatype) continue;
             ++out.polygons;
-            const GdsDecompose d = decomposePolygon(poly);
+            const GdsDecompose d = decomposePolygon(poly, maxStep_m);
             if (!d.valid) { ++out.skippedPolygons; continue; }
             if (!d.manhattan) ++out.nonManhattan;
             for (const GdsRect &r : d.rects) {

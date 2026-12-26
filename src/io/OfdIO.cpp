@@ -1,6 +1,7 @@
 // OfdIO.cpp
 #include "OfdIO.h"
 
+#include <QDir>
 #include <QFile>
 #include <QTextStream>
 #include <QRegularExpression>
@@ -735,7 +736,7 @@ static QJsonObject ofdxMergeExtra(QJsonObject fresh, const QJsonObject &extra)
 
 // ── .ofdx (JSON sidecar) ────────────────────────────────────────────────────
 // 保存されるバイト列そのものを返す (save もプレビューもここを通る)。
-QByteArray OfdxIO::serialize(const Project &p)
+QByteArray OfdxIO::serialize(const Project &p, const QString &baseDir)
 {
     QJsonObject root;
     // schemaVersion は最後に決める (下の schemaVersionFor)。
@@ -1198,6 +1199,9 @@ QByteArray OfdxIO::serialize(const Project &p)
                                           {"prbs_order", t.eyePrbsOrder},
                                           {"rise_ps", t.eyeRise_ps} };
             }
+            if (t.xtalkShow != de.xtalkShow || t.xtalkGap_mm != de.xtalkGap_mm)
+                cur["coupled"] = QJsonObject{ {"show", t.xtalkShow},
+                                              {"gap_mm", t.xtalkGap_mm} };
         }
         if (cur != toJson(TransmissionLineOpts{}))
             root["transmission_line"] = cur;
@@ -1265,9 +1269,10 @@ QByteArray OfdxIO::serialize(const Project &p)
                 || c.peecRetardation != d.peecRetardation
                 || c.peecMesh_mm != d.peecMesh_mm
                 || c.peecSigma_Spm != d.peecSigma_Spm
+                || c.peecSpice != d.peecSpice
                 || c.femAnalysis != d.femAnalysis
                 || c.femVoltage_V != d.femVoltage_V) {
-                cj["solver"] = QJsonObject{
+                QJsonObject so{
                     {"kind", c.solver},
                     {"fmin_hz", c.fmin_Hz}, {"fmax_hz", c.fmax_Hz},
                     {"fdiv", c.fdiv}, {"flog", c.fLog},
@@ -1278,7 +1283,41 @@ QByteArray OfdxIO::serialize(const Project &p)
                     {"peec_sigma_spm", c.peecSigma_Spm},
                     {"fem_analysis", c.femAnalysis},
                     {"fem_voltage_v", c.femVoltage_V} };
+                if (c.peecSpice) so["peec_spice"] = true;   // 追加キー
+                cj["solver"] = so;
             }
+        }
+        // プロジェクトのフォルダの中なら相対で書く (フォルダごと移せる)
+        const QString base = !baseDir.isEmpty() ? baseDir
+            : p.filePath().isEmpty() ? QString()
+                                     : QFileInfo(p.filePath()).absolutePath();
+        auto stored = [&base](const QString &f) {
+            const QString rel = base.isEmpty() ? f : QDir(base).relativeFilePath(f);
+            return rel.startsWith(QLatin1String("..")) ? f : rel;
+        };
+        const CircuitSpice &sp = p.circuitSpice();
+        if (!sp.netlist.isEmpty()) {
+            QJsonArray con;
+            for (const auto &q : sp.connections) con.append(QJsonArray{ q.first, q.second });
+            cj["spice"] = QJsonObject{ {"netlist", stored(sp.netlist)}, {"connections", con},
+                {"insert", sp.insert}, {"compare", sp.compare}, {"tran", sp.tran},
+                {"ac", sp.ac}, {"tstep", sp.tstep}, {"tstop", sp.tstop},
+                {"ac_points", sp.acPoints}, {"f0", sp.f0}, {"f1", sp.f1},
+                {"probes", sp.probes} };
+        }
+        const CircuitBoard bd, &b = p.circuitBoard();
+        if (!b.files.isEmpty()) {
+            QJsonArray files, terms;
+            for (const QString &f : b.files) files.append(stored(f));
+            for (const BoardTerminal &t : b.terminals)
+                terms.append(QJsonObject{ {"kind", t.kind}, {"a", t.a}, {"b", t.b},
+                                          {"ohm", t.ohm} });
+            QJsonObject o{ {"files", files}, {"terminals", terms} };
+            if (b.thick_mm != bd.thick_mm || b.copper_um != bd.copper_um
+                || b.epsr != bd.epsr || b.tand != bd.tand)
+                o["stack"] = QJsonObject{ {"thick_mm", b.thick_mm},
+                    {"copper_um", b.copper_um}, {"epsr", b.epsr}, {"tand", b.tand} };
+            cj["board"] = o;
         }
         if (!cj.isEmpty()) root["circuit"] = cj;
     }
@@ -1491,7 +1530,7 @@ bool OfdxIO::save(const QString &path, const Project &p, QString *err)
         if (err) *err = f.errorString();
         return false;
     }
-    f.write(serialize(p));
+    f.write(serialize(p, QFileInfo(path).absolutePath()));
     return true;
 }
 
@@ -1992,6 +2031,9 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
             t.eyeRise_ps = ej.value("rise_ps").toDouble(t.eyeRise_ps);
         }
         TransmissionLineOpts &t = p.tline();
+        const QJsonObject xj = tj["coupled"].toObject();
+        t.xtalkShow = xj.value("show").toBool(t.xtalkShow);
+        t.xtalkGap_mm = xj.value("gap_mm").toDouble(t.xtalkGap_mm);
         t.kind = qBound(0, tj.value("kind").toInt(t.kind), 4);
         t.w_mm = tj.value("w_mm").toDouble(t.w_mm);
         t.h_mm = tj.value("h_mm").toDouble(t.h_mm);
@@ -2078,8 +2120,50 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
             c.peecRetardation = sj.value("peec_retardation").toBool(c.peecRetardation);
             c.peecMesh_mm = sj.value("peec_mesh_mm").toDouble(c.peecMesh_mm);
             c.peecSigma_Spm = sj.value("peec_sigma_spm").toDouble(c.peecSigma_Spm);
+            c.peecSpice = sj.value("peec_spice").toBool(c.peecSpice);
             c.femAnalysis = sj.value("fem_analysis").toString(c.femAnalysis);
             c.femVoltage_V = sj.value("fem_voltage_v").toDouble(c.femVoltage_V);
+        }
+        if (cj.contains("spice")) {
+            const QJsonObject o = cj["spice"].toObject();
+            CircuitSpice &s = p.circuitSpice();
+            s = CircuitSpice{};
+            const QString net = o["netlist"].toString();
+            if (!net.isEmpty())
+                s.netlist = QDir::cleanPath(
+                    QDir(QFileInfo(path).absolutePath()).absoluteFilePath(net));
+            for (const QJsonValue &v : o["connections"].toArray())
+                s.connections.push_back({ v.toArray().at(0).toString(),
+                                          v.toArray().at(1).toString() });
+            s.insert = o["insert"].toBool(s.insert);
+            s.compare = o["compare"].toBool(s.compare);
+            s.tran = o["tran"].toBool(s.tran);
+            s.ac = o["ac"].toBool(s.ac);
+            s.tstep = o["tstep"].toString(s.tstep);
+            s.tstop = o["tstop"].toString(s.tstop);
+            s.acPoints = o["ac_points"].toString(s.acPoints);
+            s.f0 = o["f0"].toString(s.f0);
+            s.f1 = o["f1"].toString(s.f1);
+            s.probes = o["probes"].toString();
+        }
+        if (cj.contains("board")) {
+            const QJsonObject o = cj["board"].toObject();
+            CircuitBoard &b = p.circuitBoard();
+            b = CircuitBoard{};
+            const QDir base(QFileInfo(path).absolutePath());
+            for (const QJsonValue &v : o["files"].toArray())
+                if (!v.toString().isEmpty())
+                    b.files << QDir::cleanPath(base.absoluteFilePath(v.toString()));
+            for (const QJsonValue &v : o["terminals"].toArray()) {
+                const QJsonObject t = v.toObject();
+                b.terminals.push_back({ qBound(0, t["kind"].toInt(), 1), t["a"].toString(),
+                                        t["b"].toString(), t["ohm"].toDouble(50.0) });
+            }
+            const QJsonObject st = o["stack"].toObject();
+            b.thick_mm = st["thick_mm"].toDouble(b.thick_mm);
+            b.copper_um = st["copper_um"].toDouble(b.copper_um);
+            b.epsr = st["epsr"].toDouble(b.epsr);
+            b.tand = st["tand"].toDouble(b.tand);
         }
         if (cj.contains("ports")) {
             QVector<CircuitPortRow> &ports = p.circuitPorts();
@@ -2284,7 +2368,8 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
     // 管理する必要がなく、キーを追加し忘れて誤って「未知」扱いする事故も無い。
     // 先に空にする (再利用された Project の前回の extra を混ぜない)
     p.ofdxExtra() = QJsonObject();
-    const QJsonDocument fresh = QJsonDocument::fromJson(serialize(p));
+    const QJsonDocument fresh = QJsonDocument::fromJson(
+        serialize(p, QFileInfo(path).absolutePath()));
     p.ofdxExtra() = ofdxExtraDiff(root, fresh.object());
 
     return true;

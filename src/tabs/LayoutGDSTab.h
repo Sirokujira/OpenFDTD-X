@@ -5,7 +5,7 @@
 //   - DRC: 線幅・間隔・密度を投影フットプリントから実計算する
 //     (曲率半径・パッド間隔は対応データがモデルに無いので「対象外」)
 //   - FDTD-IC 連携 (選択領域のみ FDTD、残りは S パラメータライブラリ)
-//   - GDS の取込 → 選択レイヤーを直方体ユニットへ変換 (io/GdsGeometry)
+//   - GDS の取込 (セルの階層・配列・パスを展開) → 選択レイヤーを直方体ユニットへ変換 (io/GdsGeometry)
 // KLayout / SiEPIC PDK / RSoft CAD 風。光ドメイン選択時のみ表示される。
 #pragma once
 #include <QScrollArea>
@@ -46,9 +46,13 @@ class LayoutGDSTab : public QScrollArea {
 public:
     explicit LayoutGDSTab(Project *project, QWidget *parent = nullptr);
 
+    // GDSII を読む (importGds の本体)。階層は展開し、表に無いレイヤーは
+    // 行を足す。読めなければ false (理由は画面に出す)
+    bool loadLayout(const QString &path);
+
 private slots:
     void exportGds();         // Footprint → GDSII (BOUNDARY)
-    void importGds();         // GDSII → 内容の要約 + ライブラリの保持
+    void importGds();         // ファイルを選ばせて loadLayout へ
     void convertToGeometry(); // 取り込んだ GDS の選択レイヤ → 形状ユニット
 
 private:
@@ -66,6 +70,7 @@ private:
     // 取り込んだ GDS (「形状へ変換」で使う)。空なら未取込
     GdsLibrary    m_lib;
     QString       m_libPath;
+    QLineEdit    *m_slantStep = nullptr;     // 斜辺を階段にする刻み [µm]
     QPushButton  *m_convertBtn = nullptr;
     QLabel       *m_convertStatus = nullptr;
     // 直前の投影 (Project::changed の度に DRC を回さないためのキャッシュ)

@@ -20,10 +20,17 @@ struct SchroederOptions {
     std::size_t minTailSamples;    // 同・最小サンプル数 (既定 256)
     double analysisEndMarginDb;    // 分析終了点: ノイズフロア + margin 交差
     double smoothingWindowSeconds; // 包絡線平滑化窓 (終了点判定用, 既定 5ms)
+    // 分析終了点の候補 (包絡線がノイズフロア + margin を最初に下回った点) の
+    // 後で、包絡線がその基準よりさらにこの dB 以上戻ったら候補を捨てて
+    // 探し直す (既定 20 dB、0 以下で無効 = 従来の「最初に下回った点」)。
+    // 雑音の無い RIR の直接音と最初の反射の間の無音 (ITDG) で打ち切らない
+    // ため — 詳細は SchroederDecay.cpp
+    double analysisEndRearmDb;
 
     SchroederOptions()
         : noiseCompensation(false), tailFraction(0.10), minTailSamples(256),
-          analysisEndMarginDb(10.0), smoothingWindowSeconds(0.005) {}
+          analysisEndMarginDb(10.0), smoothingWindowSeconds(0.005),
+          analysisEndRearmDb(20.0) {}
 };
 
 struct SchroederResult {
@@ -44,7 +51,9 @@ struct SchroederResult {
 // 二乗後方積分 E(n) = Σ_{k≥n} x[k]^2 を dB 化した減衰カーブを返す。
 // - ノイズ補正 (オプション): E(n) から推定ノイズ p*(N-n) を減算
 // - 数値下限 1e-30 (エネルギー比) でクランプ
-// - 分析終了点: 平滑化包絡線がノイズフロア + margin を下回る点 (なければ末尾)
+// - 分析終了点: 平滑化包絡線がノイズフロア + margin を下回る最初の点
+//   (なければ末尾)。ただしその後で包絡線が基準 + analysisEndRearmDb を
+//   越えたら、その点は無音の隙間だったとみなして次の交差を探す
 SchroederResult computeSchroederDecay(ArrayView<const double> rir,
                                       double sampleRateHz,
                                       const SchroederOptions &options =

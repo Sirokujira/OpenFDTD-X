@@ -80,7 +80,7 @@ end
 
 ```json
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "domain": "optical",
   "linkedOfd": "patch.ofd",
 
@@ -153,7 +153,8 @@ end
 | `io/H5Writer.{h,cpp}`      | HDF5 時系列エクスポート |
 | `io/Touchstone.{h,cpp}`    | `.s2p` 形式 |
 | `io/Tidy3dExporter.{h,cpp}`| tidy3d `.py` 生成 |
-| `io/StlImporter.{h,cpp}`   | STL/OBJ/STEP → mesh |
+| `io/MeshImporter.{h,cpp}`  | STL/OBJ/PLY → mesh |
+| `io/CadConverter.{h,cpp}`  | STEP/IGES/BREP → 外部ツール `ofdx_step2mesh` → OBJ (ADR-0011) |
 | `io/Voxelizer.{h,cpp}`     | mesh → Yee格子 (conformal/PVF) |
 | `io/EvReader.{h,cpp}`      | `.ev2/.ev3` パーサ (Qt Charts へ転送) |
 | `kernel/Runner.{h,cpp}`    | QProcess で本家バイナリを実行 |

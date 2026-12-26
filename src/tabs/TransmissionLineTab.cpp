@@ -2,6 +2,7 @@
 #include "TransmissionLineTab.h"
 #include "TabHelpers.h"
 #include "../core/Project.h"
+#include "../core/CoupledLines.h"
 #include "../core/EyeDiagram.h"
 #include "../core/TransmissionLine.h"
 #include "../io/Touchstone.h"
@@ -120,12 +121,48 @@ const bool s_i18n = [] {
               "Near/far-end crosstalk NEXT/FEXT");
     I18n::reg("tln_d_eye", "アイダイアグラム", "Eye diagram");
     I18n::reg("tln_uw_disc",
-              "ベンド・ステップ・クロストークの 3 項目 (等価回路モデルが"
-              "未実装 — ベンド/ステップは等価容量/インダクタンス、"
-              "クロストークは結合線路が要ります)",
-              "the bend, step and crosstalk items (no equivalent-circuit model "
-              "yet: bends and steps need equivalent C/L, crosstalk needs "
-              "coupled lines)");
+              "ベンド・ステップの 2 項目 (等価容量 / インダクタンスのモデルが未実装)",
+              "the bend and step items (no equivalent C/L model yet)");
+    // クロストーク (実装済み)
+    I18n::reg("tln_xt_show", "同じ線路をもう 1 本並べたときのクロストークを計算する",
+              "Compute the crosstalk to a second identical line");
+    I18n::reg("tln_xt_gap", "線路の間隔 S (縁から縁) [mm]", "Edge-to-edge gap S [mm]");
+    I18n::reg("tln_xt_hint",
+              "▸ 2 本とも、上の断面・線路長・基準インピーダンスを使います。両端とも基準"
+              "インピーダンスで終端した値です。ポート 1 / 2 = 線路 A の手前 / 奥、"
+              "3 / 4 = 線路 B の手前 / 奥。",
+              "▸ Both lines use the cross-section, length and reference impedance above, with "
+              "all four ends terminated in the reference impedance. Ports 1 / 2 are the near / "
+              "far ends of line A, 3 / 4 those of line B.");
+    I18n::reg("tln_xt_kind",
+              "▸ クロストークはマイクロストリップとストリップラインだけに対応しています。",
+              "▸ Crosstalk is available for microstrip and stripline only.");
+    I18n::reg("tln_xt_bad",
+              "▸ この寸法では解けません (間隔が 0、または幅が基板厚に比べて広すぎます)。",
+              "▸ These dimensions cannot be solved (zero gap, or a strip far too wide for the "
+              "substrate).");
+    I18n::reg("tln_xt_ze", "偶モード Z₀e", "Even-mode Z₀e");
+    I18n::reg("tln_xt_zo", "奇モード Z₀o", "Odd-mode Z₀o");
+    I18n::reg("tln_xt_zd", "差動インピーダンス 2·Z₀o", "Differential impedance 2·Z₀o");
+    I18n::reg("tln_xt_ee", "ε_eff (偶 / 奇)", "ε_eff (even / odd)");
+    I18n::reg("tln_xt_dt", "偶・奇モードの到着時刻の差", "Even/odd arrival-time difference");
+    I18n::reg("tln_xt_next", "近端クロストーク NEXT (S31)", "Near-end crosstalk NEXT (S31)");
+    I18n::reg("tln_xt_fext", "遠端クロストーク FEXT (S41)", "Far-end crosstalk FEXT (S41)");
+    I18n::reg("tln_xt_num", "電荷分布を数値で解いた値 (準 TEM、導体厚 0)",
+              "Numerical charge solution (quasi-TEM, zero thickness)");
+    I18n::reg("tln_xt_modes", "偶・奇モードの重ね合わせ", "Even/odd mode superposition");
+    I18n::reg("tln_xt_f", "周波数 [GHz]", "Frequency [GHz]");
+    I18n::reg("tln_xt_y", "クロストーク [dB]", "Crosstalk [dB]");
+    I18n::reg("tln_xt_note",
+              "▸ 導体厚は 0 とします。厚い導体では奇モードの Z₀ が下がり、結合はこれより"
+              "強くなります。ストリップラインは 2 つのモードの速さが同じなので、遠端に出るのは"
+              "終端の不整合の分だけです。",
+              "▸ The conductor thickness is zero. Thick conductors lower the odd-mode Z₀ and "
+              "couple more strongly. In stripline both modes travel at the same speed, so the "
+              "far end only sees what the termination mismatch reflects.");
+    I18n::reg("tln_s4p_btn", "💾 .s4p 書出 (周波数掃引)", "💾 Export .s4p (frequency sweep)");
+    I18n::reg("tln_s4p_filter", "Touchstone 4ポート (*.s4p);;すべてのファイル (*)",
+              "Touchstone 4-port (*.s4p);;All files (*)");
     // アイダイアグラム (実装済み)
     I18n::reg("tln_eye_show", "アイダイアグラムを描く", "Draw the eye diagram");
     I18n::reg("tln_eye_rate", "ビットレート [Gbps]", "Bit rate [Gbps]");
@@ -188,10 +225,10 @@ const bool s_i18n = [] {
               "must be positive, and the outer dimension larger than the "
               "inner one).");
     I18n::reg("tln_note",
-              "▸ 値はすべて準 TEM の閉形式による計算結果です。導体厚 t の補正・"
+              "▸ この表の値はすべて準 TEM の閉形式による計算結果です。導体厚 t の補正・"
               "高次モード・分散 (マイクロストリップの ε_eff(f)) は扱いません。"
               "任意断面は OpenFEM / OpenPEEC の領分です。",
-              "▸ Every number is a quasi-TEM closed-form result. Conductor "
+              "▸ Every number in this table is a quasi-TEM closed-form result. Conductor "
               "thickness, higher-order modes and dispersion (the microstrip "
               "eps_eff(f)) are not covered. Arbitrary cross-sections belong to "
               "OpenFEM / OpenPEEC.");
@@ -216,8 +253,25 @@ const char *const kSKeys[] = { "tln_s_mag", "tln_s_il", "tln_s_rl",
                                "tln_s_delay", "tln_s_touchstone" };
 const char kAccEm[] = "#0078D4";     // Theme.cpp の既定 accent (--acc-em)
 
-// アイダイアグラムは実装済みなので、ここ (未実装の一覧) には残さない
-const char *const kDiscKeys[] = { "tln_d_bend", "tln_d_step", "tln_d_xtalk" };
+// アイダイアグラムとクロストークは実装済みなので、ここ (未実装の一覧) には残さない
+const char *const kDiscKeys[] = { "tln_d_bend", "tln_d_step" };
+
+// 書き出しと図の周波数: 指定周波数の 1 桁下から 1 桁上まで (対数等間隔)
+double sweepFreq(double f0, int i, int n)
+{
+    return f0 * std::pow(10.0, -1.0 + 2.0 * i / (n - 1));
+}
+
+tline::Line lineOf(const TransmissionLineOpts &t)
+{
+    tline::Line L;
+    L.kind = static_cast<tline::Kind>(qBound(0, t.kind, 4));
+    L.w_mm = t.w_mm; L.h_mm = t.h_mm; L.a_mm = t.a_mm; L.b_mm = t.b_mm;
+    L.d_mm = t.d_mm; L.dia_mm = t.dia_mm; L.slot_mm = t.slot_mm;
+    L.epsr = t.epsr; L.tanD = t.tanD; L.sigma_Sm = t.sigma_Sm;
+    L.length_mm = t.length_mm;
+    return L;
+}
 
 QTableWidgetItem *cell(const QString &t)
 {
@@ -356,7 +410,60 @@ TransmissionLineTab::TransmissionLineTab(Project *project, QWidget *parent)
     sD->vbox()->addWidget(tabhelp::unwiredNote(sD, I18n::tr("tln_uw_disc")));
     v->addWidget(sD);
 
-    // ── アイダイアグラム (実装済み — 上の 3 項目とは別扱い) ───────────────
+    // ── クロストーク ───────────────────────────────────────────────────────
+    auto *sX = new SectionBox(I18n::tr("tln_d_xtalk"), body);
+    m_xtShow = new QCheckBox(I18n::tr("tln_xt_show"), sX);
+    sX->vbox()->addWidget(m_xtShow);
+    m_xtGap = spin(sX, 0.001, 1000.0, 3.0, 3);
+    sX->form()->addRow(I18n::tr("tln_xt_gap"), m_xtGap);
+    auto *xHint = new QLabel(I18n::tr("tln_xt_hint"), sX);
+    xHint->setWordWrap(true);
+    sX->vbox()->addWidget(xHint);
+    m_xtTable = new QTableWidget(0, 3, sX);
+    m_xtTable->setHorizontalHeaderLabels({ I18n::tr("tln_c_item"), I18n::tr("tln_c_value"),
+                                           I18n::tr("tln_c_basis") });
+    m_xtTable->verticalHeader()->setVisible(false);
+    m_xtTable->verticalHeader()->setDefaultSectionSize(24);
+    m_xtTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_xtTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    m_xtTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_xtTable->setMinimumHeight(205);
+    sX->vbox()->addWidget(m_xtTable);
+    m_xtPlot = new MiniPlot(sX);
+    m_xtPlot->setMinimumHeight(190);
+    m_xtPlot->setXTickPow10(true);
+    m_xtPlot->setLabels(I18n::tr("tln_xt_f"), I18n::tr("tln_xt_y"));
+    sX->vbox()->addWidget(m_xtPlot);
+    m_xtNote = new QLabel(sX);
+    m_xtNote->setWordWrap(true);
+    sX->vbox()->addWidget(m_xtNote);
+    m_s4pBtn = new QPushButton(I18n::tr("tln_s4p_btn"), sX);
+    connect(m_s4pBtn, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getSaveFileName(
+            this, I18n::tr("tln_s4p_btn"), QStringLiteral("coupled.s4p"),
+            I18n::tr("tln_s4p_filter"));
+        if (path.isEmpty()) return;
+        QString err;
+        const int n = writeCoupledTouchstone(path, &err);
+        const double f0 = m_p->tline().freq_GHz;
+        if (n > 0)
+            QMessageBox::information(this, I18n::tr("tln_s4p_btn"),
+                I18n::tr("tln_s2p_ok").arg(path, QString::number(n),
+                                           QString::number(0.1 * f0, 'g', 4),
+                                           QString::number(10.0 * f0, 'g', 4)));
+        else
+            QMessageBox::warning(this, I18n::tr("tln_s4p_btn"),
+                                 I18n::tr("tln_s2p_ng").arg(err));
+    });
+    auto *xRow = new QHBoxLayout();
+    xRow->addWidget(m_s4pBtn);
+    xRow->addStretch(1);
+    sX->vbox()->addLayout(xRow);
+    v->addWidget(sX);
+    connect(m_xtShow, &QCheckBox::toggled, this, [this](bool) { onEdited(); });
+    connect(m_xtGap, &QDoubleSpinBox::valueChanged, this, [this](double) { onEdited(); });
+
+    // ── アイダイアグラム (実装済み — 上の 2 項目とは別扱い) ───────────────
     auto *sE = new SectionBox(I18n::tr("tln_d_eye"), body);
     m_eyeShow = new QCheckBox(I18n::tr("tln_eye_show"), sE);
     sE->vbox()->addWidget(m_eyeShow);
@@ -477,6 +584,8 @@ void TransmissionLineTab::apply()
     t.eyeBitRate_Gbps = m_eyeRate->value();
     t.eyePrbsOrder = m_eyePrbs->value();
     t.eyeRise_ps = m_eyeRise->value();
+    t.xtalkShow = m_xtShow->isChecked();
+    t.xtalkGap_mm = m_xtGap->value();
     m_p->touch();
 }
 
@@ -506,6 +615,8 @@ void TransmissionLineTab::refresh()
     m_eyeRate->setValue(t.eyeBitRate_Gbps);
     m_eyePrbs->setValue(qBound(3, t.eyePrbsOrder, 11));
     m_eyeRise->setValue(t.eyeRise_ps);
+    m_xtShow->setChecked(t.xtalkShow);
+    m_xtGap->setValue(t.xtalkGap_mm);
     m_gamma[0]->setChecked(t.showBeta);
     m_gamma[1]->setChecked(t.showVp);
     m_gamma[2]->setChecked(t.showVg);
@@ -534,15 +645,11 @@ void TransmissionLineTab::recompute()
     const TransmissionLineOpts &t = m_p->tline();
     m_geom->setCurrentIndex(qBound(0, t.kind, 4));
 
-    tline::Line L;
-    L.kind = static_cast<tline::Kind>(qBound(0, t.kind, 4));
-    L.w_mm = t.w_mm; L.h_mm = t.h_mm; L.a_mm = t.a_mm; L.b_mm = t.b_mm;
-    L.d_mm = t.d_mm; L.dia_mm = t.dia_mm; L.slot_mm = t.slot_mm;
-    L.epsr = t.epsr; L.tanD = t.tanD; L.sigma_Sm = t.sigma_Sm;
-    L.length_mm = t.length_mm;
+    const tline::Line L = lineOf(t);
     const double f = t.freq_GHz * 1.0e9;
     const tline::Result r = tline::analyze(L, f);
 
+    updateCrosstalk();
     m_s2pBtn->setEnabled(r.valid && t.showTouchstone);
     m_table->clearContents();
     if (!r.valid) {
@@ -647,6 +754,105 @@ void TransmissionLineTab::recompute()
     updateEye();
 }
 
+// クロストーク — 断面は 1 回だけ解き、周波数の掃引は 2 つのモードの重ね合わせで行う
+void TransmissionLineTab::updateCrosstalk()
+{
+    const TransmissionLineOpts &t = m_p->tline();
+    const bool kindOk = t.kind == 0 || t.kind == 1;
+    m_xtShow->setEnabled(kindOk);
+    m_xtGap->setEnabled(kindOk && t.xtalkShow);
+    const tline::Line L = lineOf(t);
+    tline::CoupledStatic st;
+    if (t.xtalkShow && kindOk) st = tline::coupledStatic(L, t.xtalkGap_mm);
+    m_xtTable->setVisible(st.valid);
+    m_xtPlot->setVisible(st.valid);
+    m_s4pBtn->setVisible(st.valid);
+    m_xtTable->setRowCount(0);
+    m_xtPlot->setSeries({});
+    m_xtNote->setVisible(!kindOk || t.xtalkShow);
+    m_xtNote->setText(I18n::tr(!kindOk ? "tln_xt_kind" : st.valid ? "tln_xt_note" : "tln_xt_bad"));
+    if (!st.valid) return;
+
+    const QString basis = I18n::tr(t.kind == 1 ? "tln_b_exact" : "tln_xt_num");
+    const QString modes = I18n::tr("tln_xt_modes");
+    auto db = [](const std::complex<double> &z) {
+        const double m = std::abs(z);
+        return m > 1e-10 ? QString::number(20.0 * std::log10(m), 'f', 2) + QStringLiteral(" dB")
+                         : QStringLiteral("< −200 dB");
+    };
+    auto num = [](double v, int d) { return QString::number(v, 'f', d); };
+    const double f0 = t.freq_GHz * 1.0e9;
+    const tline::CoupledSParam s = tline::coupledSParameters(L, st, f0, t.z0Ref_ohm);
+    const double dt = t.length_mm * 1.0e-3 / 299792458.0
+                      * (std::sqrt(st.epsEven) - std::sqrt(st.epsOdd));
+    const QString rows[][3] = {
+        { I18n::tr("tln_xt_ze"), num(st.zEven_ohm, 2) + QStringLiteral(" Ω"), basis },
+        { I18n::tr("tln_xt_zo"), num(st.zOdd_ohm, 2) + QStringLiteral(" Ω"), basis },
+        { I18n::tr("tln_xt_zd"), num(2.0 * st.zOdd_ohm, 2) + QStringLiteral(" Ω"), basis },
+        { I18n::tr("tln_xt_ee"), num(st.epsEven, 4) + QStringLiteral(" / ") + num(st.epsOdd, 4),
+          basis },
+        { I18n::tr("tln_xt_dt"), num(dt * 1.0e12, 2) + QStringLiteral(" ps"), modes },
+        { I18n::tr("tln_xt_next"), db(s.s31), modes },
+        { I18n::tr("tln_xt_fext"), db(s.s41), modes },
+    };
+    for (const auto &row : rows) {
+        const int k = m_xtTable->rowCount();
+        m_xtTable->insertRow(k);
+        for (int c = 0; c < 3; ++c) m_xtTable->setItem(k, c, cell(row[c]));
+    }
+
+    MiniSeries next, fext;
+    next.color = QColor(kAccEm);
+    next.label = QStringLiteral("NEXT");
+    fext.color = QColor("#D83B01");
+    fext.label = QStringLiteral("FEXT");
+    double top = -200.0;
+    for (int i = 0; i < 401; ++i) {
+        const double fx = sweepFreq(f0, i, 401);
+        const tline::CoupledSParam q = tline::coupledSParameters(L, st, fx, t.z0Ref_ohm);
+        if (!q.valid) continue;
+        const double x = std::log10(fx * 1.0e-9);
+        // 節では −∞ になるので図の下限で止める
+        const double a = 20.0 * std::log10(std::max(std::abs(q.s31), 1e-10));
+        const double b = 20.0 * std::log10(std::max(std::abs(q.s41), 1e-10));
+        next.pts << QPointF(x, a);
+        fext.pts << QPointF(x, b);
+        top = std::max({ top, a, b });
+    }
+    const double hi = 10.0 * std::ceil(top / 10.0) + 10.0, lo = hi - 80.0;
+    for (MiniSeries *q : { &next, &fext })
+        for (QPointF &pt : q->pts) pt.setY(std::max(pt.y(), lo));
+    m_xtPlot->setYRange(lo, hi);
+    m_xtPlot->setSeries({ next, fext });
+}
+
+int TransmissionLineTab::writeCoupledTouchstone(const QString &path, QString *err)
+{
+    const TransmissionLineOpts &t = m_p->tline();
+    const tline::Line L = lineOf(t);
+    const tline::CoupledStatic st = tline::coupledStatic(L, t.xtalkGap_mm);
+    TouchstoneData d;
+    d.ports = 4;
+    d.z0 = t.z0Ref_ohm;
+    for (int i = 0; i < 201; ++i) {
+        const double fx = sweepFreq(t.freq_GHz * 1.0e9, i, 201);
+        const tline::CoupledSParam s = tline::coupledSParameters(L, st, fx, t.z0Ref_ohm);
+        if (!s.valid) continue;
+        // 1-2 が線路 A、3-4 が線路 B。左右・手前と奥の対称で 4 つの値だけになる
+        const std::complex<double> v[4] = { s.s11, s.s21, s.s31, s.s41 };
+        QVector<std::complex<double>> m(16);
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) m[r * 4 + c] = v[r ^ c];
+        d.freqHz << fx;
+        d.s << m;
+    }
+    if (d.isEmpty()) {
+        if (err) *err = I18n::tr("tln_xt_bad");
+        return 0;
+    }
+    return Touchstone::writeSnp(path, d, err) ? int(d.freqHz.size()) : 0;
+}
+
 // アイダイアグラム — 線路の S21(f) をそのまま伝達関数に使う。
 // **表示している Z₀ / γ と同じ `tline::` の式**から作るので、結果表の数値と
 // 図が食い違うことはない。
@@ -662,12 +868,7 @@ void TransmissionLineTab::updateEye()
     m_eyeRise->setEnabled(on);
     if (!on) { m_eyePlot->setSeries({}); m_eyeNote->clear(); return; }
 
-    tline::Line L;
-    L.kind = static_cast<tline::Kind>(qBound(0, t.kind, 4));
-    L.w_mm = t.w_mm; L.h_mm = t.h_mm; L.a_mm = t.a_mm; L.b_mm = t.b_mm;
-    L.d_mm = t.d_mm; L.dia_mm = t.dia_mm; L.slot_mm = t.slot_mm;
-    L.epsr = t.epsr; L.tanD = t.tanD; L.sigma_Sm = t.sigma_Sm;
-    L.length_mm = t.length_mm;
+    const tline::Line L = lineOf(t);
     const double z0Ref = t.z0Ref_ohm;
 
     eye::Config c;
@@ -727,12 +928,7 @@ void TransmissionLineTab::updateEye()
 void TransmissionLineTab::exportTouchstone()
 {
     const TransmissionLineOpts &t = m_p->tline();
-    tline::Line L;
-    L.kind = static_cast<tline::Kind>(qBound(0, t.kind, 4));
-    L.w_mm = t.w_mm; L.h_mm = t.h_mm; L.a_mm = t.a_mm; L.b_mm = t.b_mm;
-    L.d_mm = t.d_mm; L.dia_mm = t.dia_mm; L.slot_mm = t.slot_mm;
-    L.epsr = t.epsr; L.tanD = t.tanD; L.sigma_Sm = t.sigma_Sm;
-    L.length_mm = t.length_mm;
+    const tline::Line L = lineOf(t);
 
     const QString path = QFileDialog::getSaveFileName(
         this, I18n::tr("tln_s2p_title"), QStringLiteral("line.s2p"),
@@ -745,7 +941,7 @@ void TransmissionLineTab::exportTouchstone()
     QVector<double> freq;
     QVector<std::complex<double>> s11, s21;
     for (int i = 0; i < n; ++i) {
-        const double fx = f0 * std::pow(10.0, -1.0 + 2.0 * i / (n - 1));
+        const double fx = sweepFreq(f0, i, n);
         const tline::Result r = tline::analyze(L, fx);
         const tline::SParam s = tline::sParameters(r, t.length_mm, t.z0Ref_ohm);
         if (!s.valid) continue;

@@ -176,6 +176,7 @@ void markNotImplemented(QWidget *w, const QString &why)
 {
     if (!w) return;
     w->setEnabled(false);
+    w->setProperty("ofdxNotImplemented", true);   // 計算書に書かない目印
     // 「未実装」だけで終わらせず、何が足りないのかを必ず添える
     w->setToolTip(why.isEmpty() ? I18n::tr("th_notimpl")
                                 : I18n::tr("th_notimpl_why").arg(why));

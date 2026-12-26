@@ -24,6 +24,8 @@
 #ifndef OFD_EM_LUMPEDRLC_H
 #define OFD_EM_LUMPEDRLC_H
 
+#include <vector>
+
 namespace ofd {
 namespace em {
 
@@ -54,6 +56,19 @@ RlcImpedance rlcImpedance(const RlcModel &m, double f_Hz);
 
 // LC 共振周波数 f0 = 1/(2π√(LC)) [Hz]。L または C が 0 以下なら 0。
 double rlcResonanceHz(double l_H, double c_F);
+
+// ── 周波数特性 → 直列 RLC ────────────────────────────────────────────────
+struct ZSample { double f_Hz, r_ohm, x_ohm; };
+
+struct RlcFit {
+    RlcModel model;            // 直列。使わない素子は 0
+    double   maxRelError = 0;  // max |Zfit − Z| / |Z|
+    bool     valid = false;
+};
+
+// Z(f) に直列 RLC を当てはめる (|Z| に対する相対誤差の最小二乗)。素子は R + L か
+// R + C で足りるならそれを使い、誤差が半分より減るときだけ 3 つにする。
+RlcFit fitSeriesRlc(const std::vector<ZSample> &z);
 
 } // namespace em
 } // namespace ofd
