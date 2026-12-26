@@ -712,6 +712,154 @@ double metaVortexEfficiency(const MetaDesignSpec &s, double axis, QVector<QPoint
     return sum / n * (1.0 - u0);
 }
 
+namespace {
+
+// 開口を面積の等しい小片に分け、構造が与える傾き (gx, gy) を渡す
+// (out = 出る光が伝搬する)
+template <class F> void eachBend(const MetaDesignSpec &s, F f)
+{
+    const int nr = 1000, na = 120;
+    const double a = 0.5 * s.aperture_um * 1e3, focal = s.focal_um * 1e3;
+    for (int i = 0; i < nr; ++i) {
+        const double r = a * std::sqrt((i + 0.5) / nr);
+        const bool lens = s.kind == MetaPhaseKind::Lens;
+        const double q = lens ? -s.exitIndex * r / std::hypot(r, focal)
+                              : s.charge * s.lambda_nm / (2.0 * kPi * r);
+        for (int j = 0; j < na; ++j) {
+            const double b = 2.0 * kPi * (j + 0.5) / na;
+            const double qx = lens ? q * std::cos(b) : -q * std::sin(b);
+            const double qy = lens ? q * std::sin(b) : q * std::cos(b);
+            f(qx - s.incident, qy - s.incidentY, std::fabs(q) < s.exitIndex);
+        }
+    }
+}
+
+// 向き 0〜3 = +x, +y, −x, −y。入射面について鏡像の向きは片方へまとめる
+int bendAxis(const MetaDesignSpec &s, bool y, double g)
+{
+    const int d = (y ? 1 : 0) + (g < 0.0 ? 2 : 0);
+    return (y ? s.incidentY : s.incident) == 0.0 ? d % 2 : d;
+}
+
+double cellBend(const MetaDesignSpec &s, const MetaSteeringCell &c)
+{
+    return s.lambda_nm / (s.period_nm * c.sizes_nm.size());
+}
+
+} // namespace
+
+QVector<MetaSteeringCell> metaObliqueCells(const MetaDesignSpec &s, const MetaPhaseLibrary &lib,
+                                           int maxCells, int maxExtra)
+{
+    QVector<MetaSteeringCell> out;
+    if (s.kind == MetaPhaseKind::Steering || !specOk(s) || !(s.aperture_um > 0.0)
+        || !s.oblique()) return out;
+    const double ratio = s.lambda_nm / s.period_nm;            // = N |G|
+    // 向きごとの |G| の分布 (重み Gx²/G² または Gy²/G²)
+    std::vector<std::pair<double, double>> seen[4];
+    double sum[4] = {}, all = 0.0;
+    eachBend(s, [&](double gx, double gy, bool ok) {
+        const double g = std::hypot(gx, gy);
+        all += 1.0;
+        if (!ok || !(g > 0.0)
+            || (s.kind == MetaPhaseKind::Vortex && g > ratio / 3.0 * (1.0 + 1e-9))) return;
+        for (const bool y : { false, true }) {
+            const double v = y ? gy : gx, w = v * v / (g * g);
+            const int d = bendAxis(s, y, v);
+            seen[d].push_back({ g, w });
+            sum[d] += w;
+        }
+    });
+    MetaDesignSpec q = s;                                      // 寸法の並びは入射角によらない
+    q.kind = MetaPhaseKind::Steering;
+    q.incident = q.incidentY = 0.0;
+    q.exitIndex = ratio;                                       // N ≥ 3 なら必ず向きが決まる
+    for (int d = 0; d < 4; ++d) {
+        if (sum[d] < 0.02 * all) continue;                     // 効かない向きは解かない
+        std::sort(seen[d].begin(), seen[d].end());
+        auto quantile = [&](double f) {
+            double acc = 0.0;
+            for (const auto &e : seen[d]) if ((acc += e.second) >= f * sum[d]) return e.first;
+            return seen[d].back().first;
+        };
+        // 進む向き: 入射光の傾きを曲げる向きの座標で見て g を足す
+        const double along = (d % 2 ? s.incidentY : s.incident) * (d < 2 ? 1.0 : -1.0);
+        const double side = d % 2 ? s.incident : s.incidentY;
+        auto leaves = [&](int n) {
+            return std::hypot(along + ratio / n, side) < s.exitIndex * (1.0 - 1e-6);
+        };
+        int first = std::max(3, int(std::floor(std::min(ratio / quantile(0.99), 1e6) + 1e-9)));
+        while (first <= maxCells && !leaves(first)) ++first;
+        if (first > maxCells) continue;
+        const int last = std::max(first, std::min({ maxExtra, 100,
+                             int(std::ceil(std::min(ratio / quantile(0.01), 1e6) - 1e-9)) }));
+        int prev = 0;
+        for (const int n : { first, int(std::lround(std::sqrt(double(first) * last))), last }) {
+            if (n == prev || !leaves(n)) continue;
+            prev = n;
+            q.angle_deg = std::asin(1.0 / n) / kDeg;
+            MetaSteeringCell c = designSteeringCell(q, lib);
+            if (c.error != MetaDesignError::None) return {};
+            c.azimuth_deg = 90.0 * d;
+            c.angle_deg = std::asin((along + ratio / n) / s.exitIndex) / kDeg;
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+MetaObliqueCheck metaObliqueEfficiency(const MetaDesignSpec &s, double axis,
+                                       const QVector<MetaSteeringCell> &cells,
+                                       const QVector<double> &t)
+{
+    MetaObliqueCheck out;
+    if (cells.isEmpty() || cells.size() != t.size()) return out;
+    const double ratio = s.lambda_nm / s.period_nm;
+    QVector<QPointF> v[4];
+    for (int i = 0; i < cells.size(); ++i)
+        v[int(std::lround(cells[i].azimuth_deg / 90.0)) % 4]
+            .push_back({ cellBend(s, cells[i]), t[i] });
+    std::vector<AngleCurve> curve;
+    double gentlest[4] = {};
+    for (int d = 0; d < 4; ++d) {
+        curve.emplace_back(axis, v[d]);
+        gentlest[d] = curve[d].v.value(1).x();                 // [0] は |G| = 0
+    }
+    double all = 0.0;
+    eachBend(s, [&](double gx, double gy, bool ok) {
+        const double g = std::hypot(gx, gy);
+        all += 1.0;
+        if (!ok || (s.kind == MetaPhaseKind::Vortex && g > ratio / 3.0 * (1.0 + 1e-9))) {
+            out.center += 1.0;
+            return;
+        }
+        if (!(g > 0.0)) { out.efficiency += axis; return; }
+        const int dx = bendAxis(s, false, gx), dy = bendAxis(s, true, gy);
+        double wx = gx * gx / (g * g), wy = 1.0 - wx;
+        // 解いていない向きは、解いてある方で代用する
+        if (v[dx].isEmpty()) { wx = 0.0; wy = v[dy].isEmpty() ? 0.0 : 1.0; }
+        else if (v[dy].isEmpty()) { wx = 1.0; wy = 0.0; }
+        if (wx + wy == 0.0) {
+            int n = 0;
+            double m = 0.0;
+            for (int d = 0; d < 4; ++d) if (!v[d].isEmpty()) { m += curve[d].at(g); ++n; }
+            out.efficiency += m / n;
+            return;
+        }
+        for (const auto &e : { std::make_pair(dx, wx), std::make_pair(dy, wy) }) {
+            if (e.second == 0.0) continue;
+            out.efficiency += e.second * curve[e.first].at(g);
+            if (g < gentlest[e.first] * (1.0 - 1e-9)) out.gentle += e.second;
+            if (g > curve[e.first].v.last().x() * (1.0 + 1e-9)) out.steep += e.second;
+        }
+    });
+    out.efficiency /= all;
+    out.gentle /= all;
+    out.steep /= all;
+    out.center /= all;
+    return out;
+}
+
 int rcwaMatrixSize(const OpticalOpts &o)
 {
     return 2 * (2 * o.rcwaNx + 1) * (2 * o.rcwaNy + 1);
