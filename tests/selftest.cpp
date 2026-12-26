@@ -7567,6 +7567,82 @@ static void testMetaDesign()
                   && metaVortexCells(vx, full, 3, 3).isEmpty(),
               "meta-design: vortex periods stay inside the aperture and propagate");
 
+        // 斜め入射でのレンズと渦光の検証: 構造が曲げる向きごとに解く
+        {
+            MetaDesignSpec ol = lz;                  // λ/p = 2.25、n = 1.5
+            ol.focal_um = 60.0;                      // 縁の n sinθ = 0.247
+            check(metaObliqueCells(ol, full, 30, 30).isEmpty(),
+                  "meta-oblique: normal incidence keeps the other method");
+            // 垂直入射の極限では TE と TM (= 向き x と y) の平均に一致する
+            MetaDesignSpec tiny = lz;
+            tiny.incidentY = 1e-9;
+            auto cellAt = [](int n, double az) {
+                MetaSteeringCell q;
+                q.sizes_nm = QVector<double>(n, 200.0);
+                q.azimuth_deg = az;
+                return q;
+            };
+            const double la1 = metaLensEfficiency(lz, 0.9, { { 1.5 / 4, 0.5 }, { 1.5 / 8, 0.7 } });
+            const MetaObliqueCheck o0 = metaObliqueEfficiency(tiny, 0.9,
+                { cellAt(4, 0), cellAt(8, 0), cellAt(4, 90), cellAt(8, 90), cellAt(4, 270),
+                  cellAt(8, 270) }, { 0.4, 0.8, 0.6, 0.6, 0.6, 0.6 });
+            check(std::fabs(o0.efficiency - la1) < 2e-4 && o0.steep == 0.0 && o0.center == 0.0,
+                  "meta-oblique: the limit of normal incidence is the TE/TM average");
+            ol.incident = 0.5;                       // G は −x 側に 0.25〜0.75
+            const auto oc = metaObliqueCells(ol, full, 30, 30);
+            bool only = !oc.isEmpty(), steepFirst = true, inLens = true;
+            for (int i = 0; i < oc.size(); ++i) {
+                only = only && (oc[i].azimuth_deg == 180.0 || oc[i].azimuth_deg == 90.0);
+                if (oc[i].azimuth_deg != 180.0) continue;
+                if (i > 0 && oc[i - 1].azimuth_deg == 180.0)
+                    steepFirst = steepFirst && oc[i].sizes_nm.size() > oc[i - 1].sizes_nm.size();
+                const double g = 2.25 / oc[i].sizes_nm.size();
+                inLens = inLens && g > 0.2 && g < 0.8
+                         && std::fabs(1.5 * std::sin(oc[i].angle_deg * pi / 180.0) - (g - 0.5)) < 1e-9;
+            }
+            check(only && steepFirst && inLens && oc.last().azimuth_deg == 180.0,
+                  "meta-oblique: only the directions the lens bends to are solved");
+            // T = 1 − |G| を与えると、開口の面積平均 1 − <|G|> になる
+            QVector<MetaSteeringCell> all;
+            QVector<double> lin;
+            for (const double az : { 0.0, 90.0, 180.0, 270.0 })
+                for (const int n : { 3, 9 }) {
+                    all << cellAt(n, az);
+                    lin << 1.0 - 2.25 / n;
+                }
+            double mean = 0.0;
+            const int ng = 400;
+            for (int i = 0; i < ng; ++i)
+                for (int j = 0; j < ng; ++j) {
+                    const double r = 10.0 * std::sqrt((i + 0.5) / ng), b = 2 * pi * j / ng;
+                    const double q = 1.5 * r / std::hypot(r, 60.0);
+                    mean += std::hypot(q * std::cos(b) + 0.5, q * std::sin(b)) / (ng * ng);
+                }
+            const MetaObliqueCheck o1 = metaObliqueEfficiency(ol, 1.0, all, lin);
+            check(std::fabs(o1.efficiency - (1.0 - mean)) < 1e-4,
+                  "meta-oblique: the efficiency is the area average over the lens");
+            // 渦光: 開口の大半は、傾いた光をまっすぐに戻す 1 方向だけになる
+            MetaDesignSpec ov = vx;
+            ov.lambda_nm = ol.lambda_nm;
+            ov.charge = 1;
+            ov.aperture_um = 10.0;
+            ov.incident = 0.0;
+            ov.incidentY = -0.45;                    // G ≈ +0.45 ŷ → N = 5
+            const auto ovc = metaObliqueCells(ov, full, 30, 30);
+            bool plusY = !ovc.isEmpty(), five = false;
+            for (const MetaSteeringCell &q : ovc) {
+                plusY = plusY && q.azimuth_deg == 90.0;
+                five = five || q.sizes_nm.size() == 5;
+            }
+            const MetaObliqueCheck o2 = metaObliqueEfficiency(ov, 1.0, ovc,
+                                                              QVector<double>(ovc.size(), 0.8));
+            check(plusY && five && o2.center > 0.0 && o2.center < 0.01
+                      && o2.efficiency > 0.78 && o2.efficiency < 0.81,
+                  "meta-oblique: a vortex mostly straightens the tilted light");
+            check(metaObliqueCells(ov, full, 2, 2).isEmpty(),
+                  "meta-oblique: periods that are too heavy are refused");
+        }
+
         OpticalOpts heavy;
         heavy.rcwaNx = 159;
         heavy.rcwaNy = 3;
@@ -12970,6 +13046,42 @@ static void testOrcwaIntegration()
                   "orcwa: the zero order leaves along the tilt used by the design");
             check(cl.validCount() == 2 && cl.points[0].copol > 0.9 && cl.points[0].copol <= 1.0,
                   "orcwa: the co-polarized share is computed for conical incidence");
+        }
+
+        // 斜め入射でのレンズ・渦光の検証は、1 周期を x に並べたまま入射面を回す。
+        // −y へ曲げる 1 周期を元の入射角で y に並べて解いた値と一致する
+        {
+            const QVector<double> z = { 120.0, 200.0, 280.0 };
+            double got[2][2] = {};
+            for (const bool turned : { false, true }) {
+                Project c;
+                setup(c, 6.0, 1.0);
+                OpticalOpts &o = c.optical();
+                o.rcwaRaster = 32;
+                o.rcwaTheta_deg = 20.0;
+                o.rcwaPhi_deg = turned ? 30.0 - 270.0 : 30.0;
+                check(applyRcwaMetaSupercell(o, 2, z) == 0, "orcwa: the turned cell is applied");
+                if (!turned) {
+                    for (int k = 0; k < o.rcwaShapes.size(); ++k) {
+                        RcwaShape &h = o.rcwaShapes[k];
+                        h.cx_nm -= k * 350.0;
+                        h.cy_nm += (3 - k) % 3 * 350.0;
+                    }
+                    std::swap(o.rcwaPeriodX, o.rcwaPeriodY);
+                    std::swap(o.rcwaNx, o.rcwaNy);
+                }
+                const QString at = runCase(c, turned ? "bend_turned" : "bend_direct", nullptr);
+                for (const rcwa::OrderPoint &op :
+                     rcwa::readOrders(at + QStringLiteral("/rcwa_orders.csv")).points)
+                    if (op.m == (turned ? 1 : 0) && op.n == (turned ? 0 : -1))
+                        got[turned][op.te] = op.t;
+            }
+            std::printf("  bend toward -y at 20/30 deg: TE %.5f %.5f, TM %.5f %.5f\n",
+                        got[0][1], got[1][1], got[0][0], got[1][0]);
+            check(got[0][0] > 0.05 && got[0][1] > 0.05
+                      && std::fabs(got[0][0] - got[1][0]) < 1e-4
+                      && std::fabs(got[0][1] - got[1][1]) < 1e-4,
+                  "orcwa: turning the plane of incidence equals turning the structures");
         }
 
         // 斜め入射 (20°): 設計した次数へ行き、その TM の電場の向きから求めた

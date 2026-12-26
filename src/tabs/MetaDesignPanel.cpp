@@ -54,8 +54,30 @@ void registerStrings()
     I18n::reg("mdg_gds", "配置 GDS", "Layout GDS");
     I18n::reg("mdg_verify", "偏向を orcwa で検証", "Check steering with orcwa");
     I18n::reg("mdg_verify_lens", "レンズの効率を orcwa で検証", "Check lens efficiency with orcwa");
-    I18n::reg("mdg_lens_normal", "レンズと渦光の検証は垂直入射のときだけできます",
-              "The lens and vortex checks are available at normal incidence only");
+    I18n::reg("mdg_obl_verified",
+              "orcwa の結果: 設計した波面への透過は開口の平均で %1 % (見積り %2 %)。"
+              "曲げる向きと 1 周期の構造の数ごとの値: %3。格子に沿う向きを厳密に解き、間の方位は"
+              "つないで面積で平均しました (表示中の偏波)。",
+              "orcwa result: %1 % goes into the designed wavefront on average over the aperture "
+              "(estimate %2 %). By bending direction and structures per period: %3. Directions "
+              "along the lattice are solved rigorously, those in between are interpolated, and "
+              "the result is averaged by area (for the displayed polarization).");
+    I18n::reg("mdg_obl_cell", "%1 %2 個 %3 %", "%1 %2: %3 %");
+    I18n::reg("mdg_obl_gentle",
+              "開口の %1 % は曲げる量が小さく、1 周期が長すぎて解けないため、見積りとの間を"
+              "直線でつないだ値です。",
+              "%1 % of the aperture bends light too little to solve (the period is too long); "
+              "there the value is a straight line toward the estimate.");
+    I18n::reg("mdg_obl_steep",
+              "開口の %1 % は解いた範囲より急に曲げるため、最も急な所の値で代用しました。"
+              "実際の効率はこれより低い可能性があります。",
+              "%1 % of the aperture bends light more steeply than was solved, so the steepest "
+              "solved value is used. The real efficiency may be lower.");
+    I18n::reg("mdg_obl_err",
+              "この設計は検証できません。解ける大きさの 1 周期がありません。回折次数を減らすか、"
+              "曲げる角度が大きくなるように条件を変えてください。",
+              "This design cannot be checked: no period is small enough to solve. Use fewer "
+              "harmonics or conditions that bend the light more.");
     I18n::reg("mdg_err_lens",
               "このレンズは光を曲げる角度が小さく、縁でも 1 周期が長いため、厳密計算は時間が"
               "かかりすぎます。焦点距離を短くするか、回折次数を減らしてください。",
@@ -402,12 +424,10 @@ void MetaDesignPanel::updateButtons()
     const bool have = !m_design.sites.isEmpty();
     m_csv->setEnabled(have);
     m_gds->setEnabled(have);
-    // レンズと渦光の検証は方位によらないことが前提なので、垂直入射だけ。偏向は
-    // 1 周期が x 方向に並ぶ形なので、入射光が y 方向に傾いているとできない
-    const bool can = have && (m_kind == 1 ? m_ctx.incidentY == 0.0 : !spec().oblique());
+    // 偏向は 1 周期が x 方向に並ぶ形なので、入射光が y 方向に傾いているとできない
+    const bool can = have && (m_kind != 1 || m_ctx.incidentY == 0.0);
     m_verify->setEnabled(can || m_busy);
-    m_verify->setToolTip(have && !can ? I18n::tr(m_kind == 1 ? "mdg_steer_plane"
-                                                                : "mdg_lens_normal")
+    m_verify->setToolTip(have && !can ? I18n::tr("mdg_steer_plane")
                                     : QString());
     m_verify->setText(I18n::tr(m_busy ? "mdg_stop"
                                : m_kind == 0 ? "mdg_verify_lens"
@@ -614,10 +634,13 @@ void MetaDesignPanel::verifyOrStop()
             return int((size / (2.0 * (2 * o.rcwaNy + 1)) - 1.0) / (2.0 * std::max(o.rcwaNx, 1)));
         };
         const bool lens = s.kind == MetaPhaseKind::Lens;
-        m_cells = (lens ? metaLensCells : metaVortexCells)(s, m_lib, cells(kMetaMaxCellMatrix),
+        if (s.oblique())                   // 向きごとに数個解くので、1 個を軽くする
+            m_cells = metaObliqueCells(s, m_lib, cells(1100), cells(800));
+        else
+            m_cells = (lens ? metaLensCells : metaVortexCells)(s, m_lib, cells(kMetaMaxCellMatrix),
                                                            cells(1100));
         if (m_cells.isEmpty()) {
-            setStatus(m_verifyStatus, I18n::tr(lens ? "mdg_err_lens" : "mdg_err_vortex"), true);
+            setStatus(m_verifyStatus, I18n::tr(s.oblique() ? "mdg_obl_err" : lens ? "mdg_err_lens" : "mdg_err_vortex"), true);
             return;
         }
     } else {
@@ -649,6 +672,7 @@ void MetaDesignPanel::startCell()
         updateButtons();
         return;
     }
+    m_work->optical().rcwaPhi_deg -= cell.azimuth_deg;
     if (rcwaMatrixSize(m_work->optical()) > kMetaMaxCellMatrix) {
         setStatus(m_verifyStatus, I18n::tr("mdg_err_heavy").arg(cell.sizes_nm.size()), true);
         updateButtons();
@@ -702,7 +726,11 @@ void MetaDesignPanel::onVerified(bool ok)
     if (m_kind != 1) {
         double t = 0.0;
         for (const rcwa::OrderPoint &o : ord.points)
-            if (o.m == cell.order && o.n == 0) t += 0.5 * o.t;     // TE と TM
+            if (o.m == cell.order && o.n == 0) {
+                // 垂直入射は方位の平均 = TE と TM の平均。斜めは表示中の偏波
+                if (!spec().oblique()) t += 0.5 * o.t;
+                else if (o.te == m_ctx.te) t += o.t;
+            }
         m_cellT.push_back(t);
         if (++m_at >= m_cells.size()) {
             showAveraged();
@@ -739,6 +767,24 @@ void MetaDesignPanel::showAveraged()
     auto pc = [](double v) { return QString::number(100.0 * v, 'f', 1); };
     QVector<QPointF> v;
     QStringList each;
+    if (s.oblique()) {
+        static const char *const dir[4] = { "+x", "+y", "−x", "−y" };
+        for (int i = 0; i < m_cells.size(); ++i)
+            each << I18n::tr("mdg_obl_cell")
+                        .arg(QString::fromUtf8(dir[qRound(m_cells[i].azimuth_deg / 90.0) % 4]))
+                        .arg(m_cells[i].sizes_nm.size()).arg(pc(m_cellT[i]));
+        const MetaObliqueCheck c = metaObliqueEfficiency(s, m_design.efficiency, m_cells, m_cellT);
+        QString text = I18n::tr("mdg_obl_verified")
+                           .arg(pc(c.efficiency), pc(m_design.efficiency),
+                                each.join(QStringLiteral(", ")));
+        // 1 % までは、解く角度を選ぶときに両端として切り捨てた分
+        if (c.gentle >= 0.015) text += QLatin1Char('\n') + I18n::tr("mdg_obl_gentle").arg(pc(c.gentle));
+        if (c.steep >= 0.015) text += QLatin1Char('\n') + I18n::tr("mdg_obl_steep").arg(pc(c.steep));
+        if (c.center >= 5e-4)
+            text += QLatin1Char('\n') + I18n::tr("mdg_vortex_center").arg(pc(c.center));
+        setStatus(m_verifyStatus, text, false);
+        return;
+    }
     for (int i = 0; i < m_cells.size(); ++i) {
         const double a = std::fabs(m_cells[i].angle_deg);
         v.push_back({ std::sin(a * 3.14159265358979323846 / 180.0), m_cellT[i] });

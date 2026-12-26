@@ -137,6 +137,9 @@ struct MetaSteeringCell {
     double angle_deg = 0.0;        // 丸めた後の角度
     int    order = 1;
     double efficiency = 0.0;       // 局所周期近似の見積り
+    // 構造が曲げる向き (0 / 90 / 180 / 270°)。1 周期は必ず x 方向に並べ、代わりに
+    // 入射面を φ − azimuth へ回して解く (4 回対称の構造が前提)。偏向では 0
+    double azimuth_deg = 0.0;
 };
 MetaSteeringCell designSteeringCell(const MetaDesignSpec &s, const MetaPhaseLibrary &lib);
 
@@ -176,6 +179,25 @@ double metaVortexShare(const MetaDesignSpec &s, double n);
 // samples = (sinθ, 透過率)。解いた最も急な角度より内側は、向きを決められないので
 // 透過 0 と数える (控えめな側)。
 double metaVortexEfficiency(const MetaDesignSpec &s, double axis, QVector<QPointF> samples);
+
+// 斜め入射でのレンズ・渦光の検証。構造が与える位相の傾き G = n ŝ − n_i ŝ_i (ŝ は
+// 進む向きの面内成分、k0 = 1 の単位) は大きさも向きも場所で変わる。格子に沿う
+// 4 方向 (±x, ±y) は 1 周期が 1 列で済むので厳密に解き、間の方位は Gx²/G², Gy²/G²
+// の重みでつなぐ (垂直入射では TE と TM の平均になり、上の方法と一致する)。|G| → 0
+// は局所周期近似の見積りにつなぐ。入射面が x か y 方向なら、鏡像の向きは 1 つで済む。
+//   返り値: 向きごとに急な順。空 = 解ける大きさの 1 周期が無い、または斜めでない
+QVector<MetaSteeringCell> metaObliqueCells(const MetaDesignSpec &s, const MetaPhaseLibrary &lib,
+                                           int maxCells, int maxExtra);
+struct MetaObliqueCheck {
+    double efficiency = 0.0;       // 開口の平均
+    // 開口に占める割合: 緩くて解けず見積りとの間をつないだ所、急で端の値を使った所、
+    // 1 周期が構造 3 個に満たない (または伝搬しない) ので透過 0 と数えた所 (渦光の中心)
+    double gentle = 0.0, steep = 0.0, center = 0.0;
+};
+// t = cells と 1:1 の、設計した次数への透過
+MetaObliqueCheck metaObliqueEfficiency(const MetaDesignSpec &s, double axis,
+                                       const QVector<MetaSteeringCell> &cells,
+                                       const QVector<double> &t);
 
 // 配置を GDS の多角形にする (図形 = ε1 の領域。円は面積の等しい正 32 角形)。
 GdsLibrary metaDesignToGds(const MetaDesign &d, int metaShape, double crossW_nm);
