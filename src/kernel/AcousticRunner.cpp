@@ -1,5 +1,6 @@
 // AcousticRunner.cpp
 #include "AcousticRunner.h"
+#include "ScratchDir.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -155,9 +156,7 @@ void AcousticRunner::start(const AcousticRunConfig &cfg)
     }
 
     if (m_cfg.workingDir.isEmpty()) {
-        m_cfg.workingDir =
-            QStandardPaths::writableLocation(QStandardPaths::TempLocation)
-            + "/openfdtd-x-acoustics";
+        m_cfg.workingDir = scratchDir(QStringLiteral("openfdtd-x-acoustics"));
     }
     QDir().mkpath(m_cfg.workingDir);
 

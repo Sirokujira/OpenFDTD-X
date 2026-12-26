@@ -62,6 +62,7 @@
 #include "io/OfdIO.h"
 #include "optics/FdeModeSolver.h"
 #include "kernel/Runner.h"
+#include "kernel/ScratchDir.h"
 #include "kernel/SweepRunner.h"
 #include "kernel/OptimizeFom.h"
 #include "io/EvReader.h"
@@ -4549,6 +4550,21 @@ static void testAudioEditEngine()
                   && do8.acoustic().ga.diffractionOrder == 2
                   && do8.acoustic().ga.diffraction,
                   "ga-ofdx: diffraction order round-trips");
+            // 別々の障害物の間の 2 次回折 : 既定 false では書かない
+            check(!ga8().contains("diffraction_between_obstacles")
+                  && !do8.acoustic().ga.hasDiffractionGap
+                  && !do8.acoustic().ga.diffractionGap,
+                  "ga-ofdx: diffraction between obstacles defaults to off (no key)");
+            do8.acoustic().ga.hasDiffractionGap = true;
+            do8.acoustic().ga.diffractionGap = true;
+            check(do8.save(p8, &e8)
+                  && ga8().value("diffraction_between_obstacles").toBool(false)
+                  && ga8().value("diffraction_order").toInt() == 2,
+                  "ga-ofdx: diffraction between obstacles is written under acoustic.ga");
+            ofd::Project dg8;
+            check(dg8.load(p8, &e8) && dg8.acoustic().ga.hasDiffractionGap
+                  && dg8.acoustic().ga.diffractionGap,
+                  "ga-ofdx: diffraction between obstacles round-trips");
             df8.acoustic().ga = ofd::AcousticOpts::GaParams{};
             check(df8.save(p8, &e8) && bytes8() == base8,
                   "ga-ofdx: clearing diffraction restores byte-identical output");
@@ -9654,8 +9670,32 @@ static void testRunGating()
               QDir::tempPath() + "/ofdx_gate",
           "wd: derived from the project file location");
     p.setFilePath(QString());
-    check(Runner::resolveWorkingDir(&p, autoWd).endsWith("/openfdtd-x"),
+    // 他のアプリが動いていれば "-2" などが付く
+    check(Runner::resolveWorkingDir(&p, autoWd) == scratchDir()
+              && scratchDir().contains("/openfdtd-x"),
           "wd: unsaved project falls back to the temp location");
+    {
+        // 同時に開いた 2 つ目は別の場所を使い、閉じれば番号が再利用される
+        QTemporaryDir root;
+        const QString one = root.path() + "/openfdtd-x", ac = one + "-acoustics";
+        auto a = std::make_unique<ScratchSlot>(root.path());
+        ScratchSlot b(root.path());
+        check(a->dir("openfdtd-x") == one && a->dir("openfdtd-x-acoustics") == ac,
+              "wd: a single instance keeps the usual scratch folder");
+        check(b.dir("openfdtd-x") == one + "-2" && b.dir("openfdtd-x-acoustics") == ac + "-2",
+              "wd: a second instance never shares the scratch folder");
+        a.reset();
+        ScratchSlot c(root.path());
+        check(c.dir("openfdtd-x") == one, "wd: a closed instance frees its scratch folder");
+        // 異常終了で残ったロック (居ないプロセス) は無効
+        QTemporaryDir dead;
+        QFile lock(dead.path() + "/openfdtd-x.lock");
+        check(lock.open(QIODevice::WriteOnly), "wd: stale lock written");
+        lock.write("2147483000\nofdx_selftest\n" + QSysInfo::machineHostName().toUtf8() + "\n");
+        lock.close();
+        check(ScratchSlot(dead.path()).dir("openfdtd-x") == dead.path() + "/openfdtd-x",
+              "wd: a lock left by a crash does not block the folder");
+    }
     check(Runner::resolveWorkingDir(nullptr, autoWd).isEmpty(),
           "wd: no project and no explicit dir -> empty");
 
