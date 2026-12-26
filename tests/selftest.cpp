@@ -31573,6 +31573,25 @@ int main(int argc, char *argv[])
             }
             check(pv.ofdRows > 0 && pv.ofdBytes > 0, "preview: counts positive");
         }
+
+        // コメント行 (# で始まる) が保存で消えないこと。位置は `end` の直前へ
+        // 移るが、読んだ順のまま全部残る (2026-12-26 まで捨てていた)。
+        {
+            QFile src(path);
+            QStringList want, got;
+            if (src.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                for (const QString &l : QString::fromUtf8(src.readAll()).split('\n')) {
+                    const QString s = l.trimmed();
+                    if (s.startsWith(QLatin1String("end"))) break;
+                    if (s.startsWith('#')) want << s;
+                }
+            }
+            for (const QString &l : text.split('\n'))
+                if (l.startsWith('#')) got << l;
+            check(want == got, "comments: every '#' line survives a save, in order");
+            check(OfdIO::serialize(p2) == text,
+                  "comments: a second save does not move or duplicate them");
+        }
     }
 
     testOfdPreviewExtraLines();

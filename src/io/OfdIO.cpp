@@ -375,7 +375,15 @@ bool OfdIO::parse(const QString &text, Project &project, QString *err)
     const QStringList lines = text.split('\n');
     for (QString rawLine : lines) {
         QString line = rawLine.trimmed();
-        if (line.isEmpty() || line.startsWith('#')) continue;
+        if (line.isEmpty()) continue;
+        // コメント行 (本家サンプルの "#plot3dgeom = 1" のような無効化したキー等)
+        // は捨てずに extraLines へ — `end` の直前に読んだ順で書き戻す。位置は
+        // 変わるが、カーネルはコメントをどこにあっても読み飛ばす。2026-12-26 まで
+        // 捨てていて、GUI から計算を実行するたびに利用者のコメントが消えていた。
+        if (line.startsWith('#')) {
+            project.extraLines().push_back(line);
+            continue;
+        }
         if (line.startsWith("end")) break;
 
         if (!header) {
