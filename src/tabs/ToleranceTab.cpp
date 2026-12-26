@@ -86,8 +86,8 @@ const bool s_i18n = [] {
     I18n::reg("tol_yield_fmt", "歩留まり %1 % (%2 / %3 サンプル)",
               "Yield %1 % (%2 of %3 samples)");
     I18n::reg("tol_stats_fmt",
-              "平均 %1 dB / σ %2 dB / 99.73 %% 区間 [%3, %4] dB",
-              "mean %1 dB / sigma %2 dB / 99.73 %% interval [%3, %4] dB");
+              "平均 %1 dB / σ %2 dB / 99.73 % 区間 [%3, %4] dB",
+              "mean %1 dB / sigma %2 dB / 99.73 % interval [%3, %4] dB");
     I18n::reg("tol_hist_fom", "FoM の分布", "FoM distribution");
     I18n::reg("tol_c_dist", "分布", "Distribution");
     I18n::reg("tol_c_center", "中心", "Center");

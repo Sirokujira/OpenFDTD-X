@@ -14,11 +14,16 @@
 // 収差が大きいと両者は離れるので、**どちらで測ったかを必ず示す**こと。
 // ここは中心を引数で受け取るだけにして、選択は呼び手に任せる。
 //
-// ── 出さないもの ──────────────────────────────────────────────────────────
-// 回折の包絡エネルギー (エアリーパターン: 1 − J₀²(x) − J₁²(x)) は出さない。
-// 第 1 種ベッセル関数が要り、MSVC に `std::cyl_bessel_j` が無い
-// (`core/SourceDirectivity` で円形ピストンを見送ったのと同じ理由)。
-// 幾何の包絡エネルギーだけを出し、回折を含まないことを画面に書く。
+// ── 回折限界 (エアリー) の包絡エネルギー ──────────────────────────────────
+// 収差の無い円形瞳 (一様照明) の焦点面での包絡エネルギー (Rayleigh の式):
+//
+//   EE(r) = 1 − J₀²(x) − J₁²(x),   x = π·r / (λ·F#)
+//
+// 導関数が 2J₁²(x)/x ≥ 0 なので単調非減少。第 1 暗環 (J₁ の第 1 零点
+// x = 3.8317…) の内側に約 84 % が入る。J₀ / J₁ は core/Bessel。
+// **これは「この F 値で収差が無ければ」という基準線**で、実際のレンズの
+// 回折を含んだ包絡エネルギー (波面から PSF を作る) ではない。光線から
+// 出す幾何の曲線は回折を含まないので、両者を並べて見る (MTF と同じ作法)。
 #ifndef OFD_OPTICS_ENCIRCLEDENERGY_H
 #define OFD_OPTICS_ENCIRCLEDENERGY_H
 
@@ -46,6 +51,12 @@ EeCurve encircledEnergy(const std::vector<double> &x_mm,
 double radiusForFraction(const std::vector<double> &x_mm,
                          const std::vector<double> &y_mm,
                          double cx_mm, double cy_mm, double f);
+
+// 回折限界の包絡エネルギー (上の式)。lambda_nm と fnumber が正でなければ 0。
+double airyEncircledEnergy(double r_mm, double lambda_nm, double fnumber);
+// 回折限界で割合 f (0 < f < 1) を包む半径 [mm] (単調なので二分法)。
+// 範囲外の f や不正な引数では 0。
+double airyRadiusForFraction(double f, double lambda_nm, double fnumber);
 
 } // namespace optics
 } // namespace ofd

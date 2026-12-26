@@ -109,6 +109,7 @@ const bool s_i18nUnderwater = [] {
     I18n::reg("uwx_dir_omni", "全方位", "Omni");
     I18n::reg("uwx_dir_dir", "指向性", "Directional");
     I18n::reg("uwx_dir_array", "アレイ", "Array");
+    I18n::reg("uwx_dir_piston", "円形ピストン", "Circular piston");
     I18n::reg("uwx_beam_width", "ビーム幅 [°]", "Beamwidth [°]");
     // 伝搬損失 (TL)
     I18n::reg("uwx_tl_section", "伝搬損失 (TL)", "Transmission loss (TL)");
@@ -240,13 +241,22 @@ const bool s_i18nUnderwater = [] {
               "Uniform line aperture. First sidelobe %1 dB, first null at %2. "
               "-3 dB width %3 deg, table %4 points (step %5 deg). "
               "Equivalent width %6 in sin(theta)");
+    I18n::reg("uwx_sbp_piston",
+              "無限バフル中の一様な円形ピストン (2J₁(u)/u)。第 1 サイドローブ %1 dB、"
+              "第 1 ヌルは %2。半値全幅 %3°、表 %4 点 (刻み %5°)。等価幅 %6 (sinθ)。"
+              "ビーム軸まわりに軸対称な形を、鉛直面の断面として渡します。",
+              "Uniform circular piston in an infinite baffle (2 J1(u)/u). First "
+              "sidelobe %1 dB, first null at %2. -3 dB width %3 deg, table %4 "
+              "points (step %5 deg). Equivalent width %6 in sin(theta). The "
+              "pattern is axisymmetric about the beam axis; its vertical cut is "
+              "what is passed.");
     I18n::reg("uwx_sbp_null_at", "%1° (sinθ = %2)", "%1 deg (sin theta = %2)");
     I18n::reg("uwx_sbp_null_none", "可視域の外", "outside the visible region");
     I18n::reg("uwx_sbp_off",
               "指向パターンは渡しません (無指向、または .sbp を使わない設定)。"
-              "「指向性」または「アレイ」を選んでから有効にしてください。",
+              "「指向性」「アレイ」「円形ピストン」のどれかを選んでから有効にしてください。",
               "No beam pattern is passed (omnidirectional, or the .sbp option "
-              "is off). Select “directional” or “array” first, then enable it.");
+              "is off). Select “directional”, “array” or “circular piston” first, then enable it.");
     I18n::reg("uwx_sbp_dbnote",
               " ※ .sbp の dB は 10^(dB/20) で振幅に戻されます "
               "(表の見出しは Power ですが振幅の dB です)。表の間は振幅で"
@@ -699,7 +709,8 @@ UnderwaterTab::UnderwaterTab(Project *project, QWidget *parent)
     ss->form()->addRow(I18n::tr("uw_freq"), m_sonarFreq);
     // 指向性 / ビーム幅 (mock 追加分) — ローカル状態
     m_sonarDir = makeSeg(ss, { I18n::tr("uwx_dir_omni"), I18n::tr("uwx_dir_dir"),
-                               I18n::tr("uwx_dir_array") }, 1);
+                               I18n::tr("uwx_dir_array"),
+                               I18n::tr("uwx_dir_piston") }, 1);
     ss->form()->addRow(I18n::tr("uwx_sonar_dir"), m_sonarDir);
     m_beamWidth = makeSpin(ss, 1.0, 180.0, 15.0, 0);
     ss->form()->addRow(I18n::tr("uwx_beam_width"), m_beamWidth);
@@ -877,7 +888,7 @@ void UnderwaterTab::apply()
     u.surfBragg = m_surfBragg->isChecked();
     u.tlAbsorb = m_tlAbsorb->isChecked();
     u.tlRangeMin_km = m_tlRangeMin->value();
-    u.sonarDir = qBound(0, m_sonarDir->currentIndex(), 2);
+    u.sonarDir = qBound(0, m_sonarDir->currentIndex(), 3);
     u.beamWidth_deg = m_beamWidth->value();
     u.sbpPattern = m_sbpPattern->isChecked();
     if (m_tlRangeMax->value() != u.rangeMax_km) {
@@ -1047,7 +1058,8 @@ void UnderwaterTab::updateBeamPattern()
                       .arg(QString::number(std::asin(sn) * 180.0 / M_PI, 'f', 2),
                            QString::number(sn, 'f', 4))
                 : I18n::tr("uwx_sbp_null_none");
-        note = I18n::tr("uwx_sbp_line")
+        note = I18n::tr(shape == dir::Shape::CircularPiston ? "uwx_sbp_piston"
+                                                            : "uwx_sbp_line")
                    .arg(QString::number(dir::firstSidelobeDb(shape), 'f', 2),
                         nullTxt,
                         QString::number(u.beamWidth_deg, 'f', 1))
@@ -1212,7 +1224,7 @@ void UnderwaterTab::refresh()
     m_surfBragg->setChecked(u.surfBragg);
     m_tlAbsorb->setChecked(u.tlAbsorb);
     m_tlRangeMin->setValue(u.tlRangeMin_km);
-    m_sonarDir->setCurrentIndex(qBound(0, u.sonarDir, 2));
+    m_sonarDir->setCurrentIndex(qBound(0, u.sonarDir, 3));
     m_beamWidth->setValue(u.beamWidth_deg);
     m_sbpPattern->setChecked(u.sbpPattern);
     {

@@ -8,6 +8,7 @@
 #include "../optics/DistortionGrid.h"
 #include "../optics/FieldCurvature.h"
 #include "../optics/EncircledEnergy.h"
+#include "../core/Bessel.h"
 #include "../optics/Mtf.h"
 #include "../optics/RayTrace.h"
 #include "../optics/SeidelAberration.h"
@@ -365,11 +366,11 @@ const bool s_i18n = [] {
     I18n::reg("lde_dg_x", "像面 x [mm]", "Image plane x [mm]");
     I18n::reg("lde_dg_y", "像面 y [mm]", "Image plane y [mm]");
     I18n::reg("lde_dg_res",
-              "隅 (視野半角 %1°) での歪曲は %2 %%、格子内の最大は %3 %% です。"
+              "隅 (視野半角 %1°) での歪曲は %2 %、格子内の最大は %3 % です。"
               "薄い線が理想の格子 (y = f'·tanθ、f' = %4 mm)、濃い線が主光線の"
               "実追跡です。",
-              "At the corner (half-field %1 deg) the distortion is %2 %%; the "
-              "largest in the grid is %3 %%. The faint lines are the ideal grid "
+              "At the corner (half-field %1 deg) the distortion is %2 %; the "
+              "largest in the grid is %3 %. The faint lines are the ideal grid "
               "(y = f'*tan(theta), f' = %4 mm) and the solid lines are the real "
               "chief-ray trace.");
     I18n::reg("lde_dg_note",
@@ -386,30 +387,42 @@ const bool s_i18n = [] {
     I18n::reg("lde_ee_x", "重心からの半径 [mm]", "Radius from the centroid [mm]");
     I18n::reg("lde_ee_y", "包絡エネルギー", "Encircled energy");
     I18n::reg("lde_ee_res",
-              "光線 %1 本、RMS スポット半径 %2 mm。重心から見て 50 %% が "
-              "%3 mm、80 %% が %4 mm、90 %% が %5 mm の円に入ります "
+              "光線 %1 本、RMS スポット半径 %2 mm。重心から見て 50 % が "
+              "%3 mm、80 % が %4 mm、90 % が %5 mm の円に入ります "
               "(最外は %6 mm)。",
               "%1 rays, RMS spot radius %2 mm. Measured from the centroid, "
-              "50 %% falls inside %3 mm, 80 %% inside %4 mm and 90 %% inside "
+              "50 % falls inside %3 mm, 80 % inside %4 mm and 90 % inside "
               "%5 mm (the outermost ray is at %6 mm).");
+    I18n::reg("lde_ee_airy",
+              "\n回折限界 (灰色、λ = %1 nm・F/%2 で収差が無い場合): 80 % が "
+              "%3 mm、第 1 暗環 (%4 mm) の内側に %5 % が入ります。",
+              "\nDiffraction limit (grey; lambda = %1 nm, F/%2, no aberration): "
+              "80 % falls inside %3 mm, and %5 % inside the first dark ring "
+              "(%4 mm).");
     I18n::reg("lde_ee_note",
-              " 光線 1 本を等しい重みとして数えた幾何の値で、回折は含みません "
-              "(エアリーの包絡エネルギーは第 1 種ベッセル関数が要り、MSVC に"
-              "無いため未実装)。半径は補間せず、実際にその割合を包む光線の"
-              "距離をそのまま出しています。",
-              " These are geometric values counting each ray equally; "
-              "diffraction is not included (the Airy encircled energy needs "
-              "Bessel functions, which MSVC lacks). Radii are not interpolated "
-              "-- each is the distance of the ray that actually encloses that "
-              "fraction.");
+              " 青は光線 1 本を等しい重みとして数えた幾何の値で、回折は含みません。"
+              "灰色はこの F 値の円形瞳に収差が無いときのエアリーの包絡エネルギー "
+              "1 − J₀² − J₁² で、このレンズの回折を含んだ値ではありません "
+              "(比べるための基準線)。幾何の半径は補間せず、実際にその割合を包む"
+              "光線の距離をそのまま出しています。",
+              " Blue is the geometric value counting each ray equally; it does "
+              "not include diffraction. Grey is the Airy encircled energy "
+              "1 - J0^2 - J1^2 of an aberration-free circular pupil at this "
+              "F-number -- a reference line, not this lens's own diffraction. "
+              "Geometric radii are not interpolated: each is the distance of "
+              "the ray that actually encloses that fraction.");
+    I18n::reg("lde_ee_nof",
+              "\n回折限界の基準線は、近軸の F 値が求まらないため描いていません。",
+              "\nThe diffraction-limit reference is not drawn because the "
+              "paraxial F-number could not be found.");
     I18n::reg("lde_mtf_x", "空間周波数 [cycles/mm]", "Spatial frequency [cyc/mm]");
     I18n::reg("lde_mtf_y", "MTF", "MTF");
     I18n::reg("lde_mtf_res",
-              "λ = %1 nm・F/%2 → カットオフ %3 cyc/mm。回折限界が 50 %% に"
+              "λ = %1 nm・F/%2 → カットオフ %3 cyc/mm。回折限界が 50 % に"
               "落ちるのは %4 cyc/mm、この系の幾何 MTF は %5 cyc/mm です "
               "(光線 %6 本、RMS スポット半径 %7 mm)。",
               "lambda = %1 nm, F/%2 -> cutoff %3 cyc/mm. The diffraction limit "
-              "falls to 50 %% at %4 cyc/mm; this system's geometric MTF does so "
+              "falls to 50 % at %4 cyc/mm; this system's geometric MTF does so "
               "at %5 cyc/mm (%6 rays, RMS spot radius %7 mm).");
     I18n::reg("lde_mtf_note",
               " 幾何 MTF は光線の当たり方だけから出しているので回折を含みま"
@@ -2291,6 +2304,20 @@ void LensEditorTab::runDistortion()
                       + I18n::tr("lde_dg_note"));
 }
 
+// 回折限界の包絡エネルギーの数値 (80 % 半径と第 1 暗環の内側の割合)。
+// 暗環の位置は記憶した 1.22 を使わず J₁ の第 1 零点から求める。
+static QString airyText(double lambda_nm, double fnumber)
+{
+    const double kPiL = 3.14159265358979323846;
+    const double ring = bessel::jnZero(1, 3.0, 4.5) * lambda_nm * 1.0e-6 * fnumber / kPiL;
+    return I18n::tr("lde_ee_airy")
+        .arg(QString::number(lambda_nm, 'f', 1),
+             QString::number(fnumber, 'f', 2),
+             QString::number(optics::airyRadiusForFraction(0.8, lambda_nm, fnumber), 'f', 4),
+             QString::number(ring, 'f', 4),
+             QString::number(100.0 * optics::airyEncircledEnergy(ring, lambda_nm, fnumber), 'f', 1));
+}
+
 // ── 包絡エネルギー (optics/EncircledEnergy) ────────────────────────────────
 // MTF と同じ実光線追跡の交点を使う。中心は重心 (どこから測ったかを画面に
 // 書く — 主光線基準とは値が変わるため)。
@@ -2327,13 +2354,36 @@ void LensEditorTab::runEncircled()
         return;
     }
 
+    // 回折限界の基準線 (近軸の F 値。MTF の回折限界と同じ取り方)
+    const paraxial::SystemData d =
+        paraxial::analyze(surfs, imageDistance, epd, field);
+    const bool airyOk = d.valid && d.fnumber > 0.0;
+    const double r95 = airyOk ? optics::airyRadiusForFraction(0.95, primary, d.fnumber) : 0.0;
+    // 横軸は幾何の最外と回折限界の 95 % 半径の大きい方まで (回折が支配的な
+    // 系ではスポットがエアリー円盤より小さく、幾何の範囲だけだと基準線が切れる)
+    const double rmax = std::max(ee.maxRadius_mm, r95);
+
     MiniSeries s;
     s.color = QColor("#0078D4");
-    s.label = "encircled energy";
+    s.label = "geometric";
     for (std::size_t i = 0; i < ee.radius_mm.size(); ++i)
         s.pts.push_back(QPointF(ee.radius_mm[i], ee.fraction[i]));
+    if (rmax > ee.maxRadius_mm)
+        s.pts.push_back(QPointF(rmax, 1.0));     // 最外の光線より外は全部入っている
+    QVector<MiniSeries> series;
+    if (airyOk) {
+        MiniSeries a;
+        a.color = QColor("#8899AA");
+        a.label = "diffraction limit";
+        for (int i = 0; i <= 256; ++i) {
+            const double r = rmax * i / 256.0;
+            a.pts.push_back(QPointF(r, optics::airyEncircledEnergy(r, primary, d.fnumber)));
+        }
+        series.push_back(a);
+    }
+    series.push_back(s);
     m_fanPlot->setYRange(0.0, 1.05);
-    m_fanPlot->setSeries({ s });
+    m_fanPlot->setSeries(series);
     m_fanPlot->setLabels(I18n::tr("lde_ee_x"), I18n::tr("lde_ee_y"));
     m_fanPlot->setVisible(true);
     m_spotView->setVisible(false);
@@ -2349,7 +2399,8 @@ void LensEditorTab::runEncircled()
                                QString::number(rad(0.8), 'f', 4),
                                QString::number(rad(0.9), 'f', 4),
                                QString::number(ee.maxRadius_mm, 'f', 4))
-                      + I18n::tr("lde_ee_note"));
+                      + I18n::tr("lde_ee_note")
+                      + (airyOk ? airyText(primary, d.fnumber) : I18n::tr("lde_ee_nof")));
 }
 
 // ── MTF (optics/Mtf) ───────────────────────────────────────────────────────

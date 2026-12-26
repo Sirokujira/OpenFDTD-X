@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "audio/AudioEditEngine.h"
+#include "core/Bessel.h"
 #include "core/ComponentCatalog.h"
 #include "core/NavCatalog.h"
 // 外部音響ソルバー起動前の入力点検 (室外の音源など)
@@ -25180,6 +25181,125 @@ static void testSourceDirectivity()
         check(ofd::BellhopIO::envText(p) == before,
               "sbp: turning the feature off restores the byte-identical .env");
     }
+
+    // ── 円形ピストン (2J₁(u)/u) ────────────────────────────────────────────
+    // 根は定義式で、サイドローブは数値微分で、等価幅は数値積分で突き合わせる
+    // (記憶した 1.6163 / -17.57 dB だけを見ない)。
+    {
+        namespace bes = ofd::bessel;
+        const double u3 = sd::pistonHalfPowerRoot();
+        const double z1 = bes::jnZero(1, 3.0, 4.5);
+        check(std::fabs(bes::jinc(u3) - 1.0 / std::sqrt(2.0)) < 1e-12
+                  && u3 > 0.0 && u3 < z1,
+              "sbp-piston: the half-power root satisfies 2J1(u)/u = 1/sqrt(2) "
+              "inside the main lobe");
+        check(u3 > 1.61 && u3 < 1.62, "sbp-piston: which is about 1.616");
+        const double us = sd::pistonFirstSidelobeRoot();
+        check(std::fabs(bes::jn(2, us)) < 1e-12 && us > z1
+                  && us < bes::jnZero(1, 6.5, 7.5),
+              "sbp-piston: the sidelobe root is the J2 zero between the first "
+              "two nulls");
+        // 極大であること: 中心差分の傾きが 0、両隣より大きい
+        const double h = 1e-4;
+        const double a0 = std::fabs(bes::jinc(us));
+        check(std::fabs(std::fabs(bes::jinc(us + h)) - std::fabs(bes::jinc(us - h)))
+                  < 1e-10
+                  && a0 > std::fabs(bes::jinc(us + 1e-2))
+                  && a0 > std::fabs(bes::jinc(us - 1e-2)),
+              "sbp-piston: |2J1(u)/u| has its first sidelobe peak there");
+        const double sl = sd::firstSidelobeDb(sd::Shape::CircularPiston);
+        check(std::fabs(sl - 20.0 * std::log10(a0)) < 1e-12
+                  && sl < -17.5 && sl > -17.7,
+              "sbp-piston: the sidelobe level is -17.6 dB (lower than the line "
+              "aperture's -13.3 dB)");
+
+        // 正規化 (狭いビームでは u が大きくなる — w = 1° で ±90° 端は u ≒ 185)
+        const double half = 1.0 / std::sqrt(2.0);
+        bool peakOk = true, halfOk = true;
+        for (double w : { 1.0, 5.0, 15.0, 60.0, 120.0 }) {
+            const sd::Shape s = sd::Shape::CircularPiston;
+            if (std::fabs(sd::amplitude(s, w, 0.0) - 1.0) > 1e-15) peakOk = false;
+            if (std::fabs(sd::amplitude(s, w,  0.5 * w) - half) > 1e-12
+                || std::fabs(sd::amplitude(s, w, -0.5 * w) - half) > 1e-12)
+                halfOk = false;
+        }
+        check(peakOk && halfOk,
+              "sbp-piston: 1 on the axis and 1/sqrt(2) at +/- w/2 for every width");
+        check(sd::amplitude(sd::Shape::CircularPiston, 1.0, 90.0) < 1e-3,
+              "sbp-piston: a 1 deg beam is far down at broadside (u ~ 185)");
+
+        // 第 1 ヌル: その角度で振幅が 0、直線開口より外側 (3.83/1.62 > π/1.39)
+        const double w = 10.0;
+        const double sn = sd::firstNullSin(sd::Shape::CircularPiston, w);
+        check(sn > 0.0
+                  && sd::amplitude(sd::Shape::CircularPiston, w,
+                                   std::asin(sn) * 180.0 / kPi) < 1e-10,
+              "sbp-piston: the pattern vanishes at the reported first null");
+        check(sn > sd::firstNullSin(sd::Shape::LineAperture, w),
+              "sbp-piston: and that null lies outside the line aperture's");
+
+        // 等価幅: (2/u₃)∫₀^U (2J₁(u)/u)² du を Simpson で積み、閉形式 32/(3π u₃)
+        // と比べる。U = 200 から先の裾は ≒ 2/(πU²) (相対 4e-5) なので許容 1e-4。
+        const int nSeg = 10000;
+        const double U = 200.0, du = U / nSeg;
+        double acc = 0.0;
+        for (int i = 0; i <= nSeg; ++i) {
+            const double jv = bes::jinc(i * du);
+            const double wgt = (i == 0 || i == nSeg) ? 1.0 : ((i % 2) ? 4.0 : 2.0);
+            acc += wgt * jv * jv;
+        }
+        const double integ = acc * du / 3.0;                 // ∫₀^U jinc² du
+        const double sh = std::sin(0.5 * w * kPi / 180.0);
+        const double numeric = sh * 2.0 / u3 * integ;
+        const double closed = sd::equivalentWidthSin(sd::Shape::CircularPiston, w);
+        check(std::fabs(numeric / closed - 1.0) < 1e-4,
+              "sbp-piston: the equivalent width matches a numerical integral");
+
+        // 配線: 円形ピストンの選択 → 形 → .sbp の註釈
+        ofd::Project p;
+        ofd::UnderwaterOpts &u = p.underwater();
+        u.sonarDir = 3;
+        u.beamWidth_deg = 12.0;
+        u.sbpPattern = true;
+        check(ofd::BellhopIO::patternShape(u) == sd::Shape::CircularPiston,
+              "sbp-piston: the piston selection maps to the circular piston");
+        const QString sbp = ofd::BellhopIO::sbpText(p);
+        check(sbp.contains(QStringLiteral("uniform circular piston")),
+              "sbp-piston: and the .sbp header says so");
+        double a1 = 0.0, a2 = 0.0;
+        u.sbpPattern = false;
+        ofd::BellhopIO::beamAngles(u, &a1, &a2);
+        check(a1 == -6.0 && a2 == 6.0,
+              "sbp-piston: without the pattern the fan is clipped like the others");
+
+        // .ofdx: directivity は 2 のまま (旧版は 0..2 に丸める)、aperture を足す
+        u.sbpPattern = true;
+        const QString path = btyTmpPath("uw_piston.ofdx");
+        ofd::OfdxIO::save(path, p);
+        QFile jf(path);
+        jf.open(QIODevice::ReadOnly);
+        const QJsonObject bm = QJsonDocument::fromJson(jf.readAll()).object()
+                                   ["underwater"].toObject()["beam"].toObject();
+        jf.close();
+        check(bm.value("directivity").toInt() == 2
+                  && bm.value("aperture").toString() == QLatin1String("piston"),
+              "sbp-piston: saved as directivity 2 plus aperture \"piston\"");
+        ofd::Project q;
+        QString err;
+        check(ofd::OfdxIO::load(path, q, &err) && q.underwater().sonarDir == 3,
+              "sbp-piston: and read back as the piston");
+        // アレイは従来どおり aperture を書かない (旧ファイルとバイト一致)
+        u.sonarDir = 2;
+        ofd::OfdxIO::save(path, p);
+        jf.open(QIODevice::ReadOnly);
+        const QByteArray arr = jf.readAll();
+        jf.close();
+        check(!arr.contains("\"aperture\""),
+              "sbp-piston: the array selection writes no aperture key");
+        ofd::Project r;
+        check(ofd::OfdxIO::load(path, r, &err) && r.underwater().sonarDir == 2,
+              "sbp-piston: and stays the array on reload");
+    }
 }
 
 // ── 減衰最小二乗 (optics/DampedLeastSquares) ──────────────────────────────
@@ -25726,6 +25846,108 @@ static void testEncircledEnergy()
         const EeCurve c = encircledEnergy({}, {}, 0.0, 0.0, 16);
         check(!c.valid() && c.rays == 0,
               "ee: no rays gives an empty curve rather than a full one");
+    }
+}
+
+// ── ベッセル関数 (core/Bessel) ─────────────────────────────────────────────
+// 台形則の結果を**別の計算法**と突き合わせる: 小さな引数は冪級数 (long double)、
+// 大きな引数は Neumann の和 J₀² + 2ΣJₙ² = 1・漸化式・Hankel の漸近形。
+static void testBessel()
+{
+    g_file = "bessel";
+    using namespace ofd;
+    // 冪級数 Jₙ(x) = Σ (−1)^k (x/2)^(2k+n) / (k!(k+n)!) — x ≤ 6 なら long double で十分
+    auto series = [](int n, double x) {
+        long double term = 1.0L;
+        for (int k = 1; k <= n; ++k) term *= (long double)x / 2.0L / k;
+        long double s = term;
+        for (int k = 1; k < 60; ++k) {
+            term *= -((long double)x * x / 4.0L) / ((long double)k * (k + n));
+            s += term;
+        }
+        return (double)s;
+    };
+    double worst = 0.0;
+    for (int n = 0; n <= 3; ++n)
+        for (double x = 0.0; x <= 6.0; x += 0.125)
+            worst = std::max(worst, std::fabs(bessel::jn(n, x) - series(n, x)));
+    check(worst < 1e-14, "bessel: matches the power series for x <= 6, n = 0..3");
+    check(bessel::j0(0.0) == 1.0 && bessel::j1(0.0) == 0.0 && bessel::jn(4, 0.0) == 0.0,
+          "bessel: J0(0) = 1, Jn(0) = 0 exactly");
+    check(std::fabs(bessel::jn(-3, 7.5) + bessel::jn(3, 7.5)) < 1e-15,
+          "bessel: J(-n) = (-1)^n J(n)");
+
+    // 大きな引数 (θ₃ = 1° の円形ピストンで u ≒ 185 まで伸びる)
+    for (double x : { 37.3, 185.0, 640.5 }) {
+        double s = bessel::j0(x) * bessel::j0(x);
+        for (int n = 1; n < int(x) + 80; ++n) s += 2.0 * bessel::jn(n, x) * bessel::jn(n, x);
+        check(std::fabs(s - 1.0) < 1e-12, "bessel: Neumann sum J0^2 + 2 sum Jn^2 = 1");
+        double rec = 0.0;
+        for (int n = 1; n <= 5; ++n)
+            rec = std::max(rec, std::fabs(bessel::jn(n - 1, x) + bessel::jn(n + 1, x)
+                                          - 2.0 * n / x * bessel::jn(n, x)));
+        check(rec < 1e-13, "bessel: recurrence J(n-1) + J(n+1) = (2n/x) J(n)");
+    }
+    {
+        // Hankel の漸近形 (x = 1000、次の項は x^-3 で 1e-11 級)
+        const double x = 1000.0, kPi = 3.14159265358979323846, c = x - kPi / 4.0;
+        const double a = std::sqrt(2.0 / (kPi * x))
+                         * (std::cos(c) * (1.0 - 9.0 / (128.0 * x * x)) + std::sin(c) / (8.0 * x));
+        check(std::fabs(bessel::j0(x) - a) < 1e-10, "bessel: Hankel asymptotic form at x = 1000");
+    }
+    {
+        // J0' = −J1 (中心差分)
+        const double h = 1e-5;
+        double w = 0.0;
+        for (double x : { 0.7, 3.1, 12.0, 90.0 })
+            w = std::max(w, std::fabs((bessel::j0(x + h) - bessel::j0(x - h)) / (2 * h)
+                                      + bessel::j1(x)));
+        check(w < 1e-9, "bessel: J0' = -J1");
+    }
+    // 零点 (よく知られた値) と、零点で符号が変わること
+    const double z0 = bessel::jnZero(0, 2.0, 3.0), z1 = bessel::jnZero(1, 3.0, 4.5);
+    check(std::fabs(z0 - 2.404825557695773) < 1e-12, "bessel: first zero of J0 = 2.4048...");
+    check(std::fabs(z1 - 3.831705970207512) < 1e-12, "bessel: first zero of J1 = 3.8317...");
+    check(std::isnan(bessel::jnZero(1, 0.5, 1.0)), "bessel: no sign change gives NaN");
+    // jinc: 原点で 1、級数と台形則の切り替えで段差が無い
+    check(bessel::jinc(0.0) == 1.0, "bessel: jinc(0) = 1");
+    check(std::fabs(bessel::jinc(0.0099999) - 2.0 * bessel::j1(0.0100001) / 0.0100001) < 1e-9,
+          "bessel: jinc is continuous across the series switch");
+    check(std::fabs(bessel::jinc(z1)) < 1e-13, "bessel: jinc vanishes at the first zero of J1");
+
+    // ── 回折限界の包絡エネルギー (optics/EncircledEnergy) ──
+    // 閉形式 1 − J0² − J1² を、導関数 2J1²/x の数値積分 (Simpson) と突き合わせる
+    {
+        using namespace ofd::optics;
+        const double lam = 587.6, F = 4.0, kPi = 3.14159265358979323846;
+        const double unit = lam * 1e-6 * F / kPi;       // x = 1 に当たる半径 [mm]
+        for (double X : { 1.5, z1, 7.0, 10.17 }) {
+            const int n = 4000;
+            const double h = X / n;
+            double s = 0.0;
+            for (int i = 0; i <= n; ++i) {
+                const double t = i * h;
+                const double f = (t == 0.0) ? 0.0 : 2.0 * bessel::j1(t) * bessel::j1(t) / t;
+                s += f * ((i == 0 || i == n) ? 1.0 : (i % 2 ? 4.0 : 2.0));
+            }
+            s *= h / 3.0;
+            check(std::fabs(airyEncircledEnergy(X * unit, lam, F) - s) < 1e-10,
+                  "airy-ee: 1 - J0^2 - J1^2 equals the integral of 2 J1^2 / x");
+        }
+        const double ring = airyEncircledEnergy(z1 * unit, lam, F);
+        check(ring > 0.837 && ring < 0.839, "airy-ee: about 83.8 % inside the first dark ring");
+        for (double f : { 0.5, 0.8, 0.9, 0.99 }) {
+            const double r = airyRadiusForFraction(f, lam, F);
+            check(std::fabs(airyEncircledEnergy(r, lam, F) - f) < 1e-10,
+                  "airy-ee: radius-for-fraction inverts the curve");
+        }
+        // 半径は λ·F に比例する
+        check(std::fabs(airyRadiusForFraction(0.8, lam, 2 * F)
+                        - 2 * airyRadiusForFraction(0.8, lam, F)) < 1e-15,
+              "airy-ee: radius scales with the F-number");
+        check(airyEncircledEnergy(1.0, 0.0, F) == 0.0 && airyRadiusForFraction(1.0, lam, F) == 0.0
+                  && airyRadiusForFraction(0.5, lam, -1.0) == 0.0,
+              "airy-ee: invalid arguments give 0");
     }
 }
 
@@ -29928,7 +30150,7 @@ static void testNoMarkdownInUiStrings()
     // べき乗)。UI へ出る文言ではないので対象外にする。
     const QString kPythonEmitter = QStringLiteral("H5ViewerTab.cpp");
 
-    QStringList offenders;
+    QStringList offenders, pctOffenders;
     int scanned = 0;
     QDirIterator it(srcDir, { QStringLiteral("*.cpp") }, QDir::Files,
                     QDirIterator::Subdirectories);
@@ -29942,9 +30164,13 @@ static void testNoMarkdownInUiStrings()
             QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'));
         for (int i = 0; i < lines.size(); ++i) {
             const QString &line = lines[i];
-            if (!line.contains(QLatin1String("**"))) continue;
+            // QString::arg は %% を % に戻さない (printf と違う) ので、UI 文言に
+            // %% と書くと画面にそのまま 2 つ出る (2026-12-26 にレンズ / 公差タブで発見)
+            const bool pctLine = line.contains(QLatin1String("%%"))
+                                 && !line.contains(QLatin1String("printf"));
+            if (!line.contains(QLatin1String("**")) && !pctLine) continue;
             // 文字列リテラルの中の ** だけを見る (C++ コメントや `T **p` は除く)
-            bool inStr = false, esc = false, hit = false;
+            bool inStr = false, esc = false, hit = false, hitPct = false;
             QString cur;
             for (int j = 0; j < line.size(); ++j) {
                 const QChar c = line.at(j);
@@ -29955,6 +30181,7 @@ static void testNoMarkdownInUiStrings()
                     else {
                         cur.append(c);
                         if (cur.endsWith(QLatin1String("**"))) hit = true;
+                        if (pctLine && cur.endsWith(QLatin1String("%%"))) hitPct = true;
                     }
                 } else if (c == QLatin1Char('"')) {
                     inStr = true;
@@ -29967,9 +30194,18 @@ static void testNoMarkdownInUiStrings()
             if (hit)
                 offenders << (QFileInfo(path).fileName() + QStringLiteral(":")
                               + QString::number(i + 1));
+            if (hitPct)
+                pctOffenders << (QFileInfo(path).fileName() + QStringLiteral(":")
+                                 + QString::number(i + 1));
         }
     }
     check(scanned > 50, "ui-markdown: scanned the source tree");
+    if (!pctOffenders.isEmpty())
+        std::printf("  '%%%%' in UI strings: %s\n",
+                    qPrintable(pctOffenders.join(QStringLiteral(", "))));
+    check(pctOffenders.isEmpty(),
+          "ui-markdown: no doubled percent sign inside UI strings (QString::arg leaves "
+          "both of them on screen)");
     if (!offenders.isEmpty())
         std::printf("  markdown in UI strings: %s\n",
                     qPrintable(offenders.join(QStringLiteral(", "))));
@@ -31277,6 +31513,7 @@ int main(int argc, char *argv[])
     testMtf();
     testWavefront();
     testEncircledEnergy();
+    testBessel();
     testDistortionGrid();
     testFieldCurvature();
     testDampedLeastSquares();
