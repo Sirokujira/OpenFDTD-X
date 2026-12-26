@@ -105,6 +105,7 @@ private:
     QCheckBox      *m_gaAir = nullptr;
     QCheckBox      *m_gaDiffr = nullptr;     // 1 次エッジ回折 (acoustic.ga.diffraction)
     QCheckBox      *m_gaDiffr2 = nullptr;    // 2 次回折も (acoustic.ga.diffraction_order)
+    QCheckBox      *m_gaDiffrGap = nullptr;  // 別々の障害物の間も (…diffraction_between_obstacles)
     QDoubleSpinBox *m_gaTemp = nullptr, *m_gaHumid = nullptr, *m_gaPress = nullptr;
     QCheckBox      *m_gaRadiusAuto = nullptr, *m_gaDurAuto = nullptr;
     QDoubleSpinBox *m_gaRadius = nullptr, *m_gaDur = nullptr;

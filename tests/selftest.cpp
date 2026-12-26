@@ -4443,6 +4443,21 @@ static void testAudioEditEngine()
                   && do8.acoustic().ga.diffractionOrder == 2
                   && do8.acoustic().ga.diffraction,
                   "ga-ofdx: diffraction order round-trips");
+            // 別々の障害物の間の 2 次回折 : 既定 false では書かない
+            check(!ga8().contains("diffraction_between_obstacles")
+                  && !do8.acoustic().ga.hasDiffractionGap
+                  && !do8.acoustic().ga.diffractionGap,
+                  "ga-ofdx: diffraction between obstacles defaults to off (no key)");
+            do8.acoustic().ga.hasDiffractionGap = true;
+            do8.acoustic().ga.diffractionGap = true;
+            check(do8.save(p8, &e8)
+                  && ga8().value("diffraction_between_obstacles").toBool(false)
+                  && ga8().value("diffraction_order").toInt() == 2,
+                  "ga-ofdx: diffraction between obstacles is written under acoustic.ga");
+            ofd::Project dg8;
+            check(dg8.load(p8, &e8) && dg8.acoustic().ga.hasDiffractionGap
+                  && dg8.acoustic().ga.diffractionGap,
+                  "ga-ofdx: diffraction between obstacles round-trips");
             df8.acoustic().ga = ofd::AcousticOpts::GaParams{};
             check(df8.save(p8, &e8) && bytes8() == base8,
                   "ga-ofdx: clearing diffraction restores byte-identical output");

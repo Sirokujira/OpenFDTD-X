@@ -398,15 +398,29 @@ const bool s_i18n = [] {
         "面でつながる 2 本の稜線を続けて回る経路 (衝立・箱を越える / 回り込む) も"
         "足す。1 次回折は衝立や箱の真裏には届かないので、そこに受音点があるときに"
         "使う。計算時間は大きく増える (ホール規模で受音点 1 つあたり約 10 秒)。"
-        "別々の障害物の間の回折と 3 次以上は扱わない。稜線の回折がオンのときだけ"
+        "別々の障害物の間は下の項目で足す。3 次以上は扱わない。稜線の回折がオンのときだけ"
         "効く。",
         "On: writes acoustic.ga.diffraction_order = 2 to the .ofdx and adds paths "
         "that go round two edges joined by a face of the same obstacle (over or "
         "around a screen or box). First-order diffraction does not reach directly "
         "behind a screen or box, so use this when a receiver is there. It takes "
         "much longer (about 10 s per receiver at hall scale). Diffraction between "
-        "different obstacles and third or higher order are not included. Only "
+        "different obstacles is the item below; third or higher order is not included. Only "
         "effective while edge diffraction is on.");
+    I18n::reg("acs_ga_diffrgap", "別々の障害物の間の 2 次回折も計算する",
+              "Also second-order diffraction between different obstacles");
+    I18n::reg("acs_ga_diffrgap_note",
+        "オンで .ofdx に acoustic.ga.diffraction_between_obstacles を書き、衝立から"
+        "別の衝立へ続けて回る経路と、床などで反射してから次の稜線へ向かう経路も"
+        "足す。反射板の端で反射が途切れるときの音の段差も埋まる。稜線の対が障害物の"
+        "数の 2 乗で増えるので、計算時間はさらに大きく増える。2 次回折がオンのとき"
+        "だけ効く。",
+        "On: writes acoustic.ga.diffraction_between_obstacles to the .ofdx and adds "
+        "paths that go from one screen to another, and paths that reflect (e.g. on "
+        "the floor) between two edges. It also removes the step where a reflection "
+        "runs off the end of a reflector. The number of edge pairs grows with the "
+        "square of the number of obstacles, so it takes even longer. Only effective "
+        "while second-order diffraction is on.");
     I18n::reg("acs_ga_temp", "温度 [°C]", "Temperature [°C]");
     I18n::reg("acs_ga_humid", "相対湿度 [%]", "Relative humidity [%]");
     I18n::reg("acs_ga_press", "気圧 [kPa]", "Pressure [kPa]");
@@ -764,6 +778,9 @@ AcousticSolverTab::AcousticSolverTab(Project *project, QWidget *parent)
         m_gaDiffr2 = new QCheckBox(I18n::tr("acs_ga_diffr2"), m_extGroup);
         m_gaDiffr2->setToolTip(I18n::tr("acs_ga_diffr2_note"));
         gf->addRow(QString(), m_gaDiffr2);
+        m_gaDiffrGap = new QCheckBox(I18n::tr("acs_ga_diffrgap"), m_extGroup);
+        m_gaDiffrGap->setToolTip(I18n::tr("acs_ga_diffrgap_note"));
+        gf->addRow(QString(), m_gaDiffrGap);
         auto dspin = [this](double lo, double hi, int dec, double step) {
             auto *sp = new QDoubleSpinBox(m_extGroup);
             sp->setRange(lo, hi);
@@ -796,8 +813,8 @@ AcousticSolverTab::AcousticSolverTab(Project *project, QWidget *parent)
                                     m_gaRadius, m_gaDur })
             connect(sp, &QDoubleSpinBox::valueChanged, this,
                     [this](double) { apply(); });
-        for (QCheckBox *cb : { m_gaAir, m_gaDiffr, m_gaDiffr2, m_gaRadiusAuto,
-                               m_gaDurAuto })
+        for (QCheckBox *cb : { m_gaAir, m_gaDiffr, m_gaDiffr2, m_gaDiffrGap,
+                               m_gaRadiusAuto, m_gaDurAuto })
             connect(cb, &QCheckBox::toggled, this, [this](bool) { apply(); });
     }
 
@@ -1186,6 +1203,11 @@ void AcousticSolverTab::apply()
             g.hasDiffractionOrder = g.diffractionOrder != d.diffractionOrder;
         }
         m_gaDiffr2->setEnabled(g.diffraction);   // 稜線の回折オフでは効かない
+        if (m_gaDiffrGap->isChecked() != g.diffractionGap) {
+            g.diffractionGap = m_gaDiffrGap->isChecked();
+            g.hasDiffractionGap = g.diffractionGap != d.diffractionGap;
+        }
+        m_gaDiffrGap->setEnabled(g.diffraction && g.diffractionOrder >= 2);
         if (moved(m_gaTemp->value(), g.temperatureC, m_gaTemp->decimals())) {
             g.temperatureC = m_gaTemp->value();
             g.hasTemp = g.temperatureC != d.temperatureC;
@@ -1421,6 +1443,8 @@ void AcousticSolverTab::refresh()
         m_gaDiffr->setChecked(g.diffraction);
         m_gaDiffr2->setChecked(g.diffractionOrder >= 2);
         m_gaDiffr2->setEnabled(g.diffraction);
+        m_gaDiffrGap->setChecked(g.diffractionGap);
+        m_gaDiffrGap->setEnabled(g.diffraction && g.diffractionOrder >= 2);
         m_gaTemp->setValue(g.temperatureC);
         m_gaHumid->setValue(g.humidityPct);
         m_gaPress->setValue(g.pressureKpa);
