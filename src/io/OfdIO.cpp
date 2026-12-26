@@ -114,7 +114,8 @@ QString OfdIO::serialize(const Project &p)
     for (const Geometry &ge : p.geometries()) {
         out << "geometry = " << ge.materialId << " " << ge.shape
             << joinNums(ge.g, Geometry::paramCount(ge.shape));
-        if (!ge.name.isEmpty()) out << " # " << ge.name;
+        if (!ge.name.isEmpty() && !ge.nameLine) out << " # " << ge.name;
+        if (!ge.name.isEmpty() && ge.nameLine) out << "\nname = " << ge.name;
         out << "\n";
     }
 
@@ -372,6 +373,7 @@ bool OfdIO::parse(const QString &text, Project &project, QString *err)
     project.analysisGroups() = defaultAnalysisGroups(project.activeDomain());
 
     bool header = false;
+    int nameTarget = -1;   // 直前の行で追加した形状の番号 (name = 行の付け先)
     const QStringList lines = text.split('\n');
     for (QString rawLine : lines) {
         QString line = rawLine.trimmed();
@@ -400,6 +402,8 @@ bool OfdIO::parse(const QString &text, Project &project, QString *err)
         const QStringList t = val.split(ws, Qt::SkipEmptyParts);
         auto d = [&t](int i) { return (i < t.size()) ? t[i].toDouble() : 0.0; };
         auto n = [&t](int i) { return (i < t.size()) ? t[i].toInt()    : 0;   };
+        const int attachTo = nameTarget;
+        nameTarget = -1;
 
         if (key == "title") {
             g.title = val;
@@ -443,9 +447,20 @@ bool OfdIO::parse(const QString &text, Project &project, QString *err)
             for (int i = 0; i < np && i < 8; ++i) ge.g[i] = d(2 + i);
             ge.name = name;
             project.geometries().push_back(ge);
+            nameTarget = project.geometries().size() - 1;
         }
         else if (key == "name") {
-            // 本家カーネルは無視する — GUI も読み飛ばす
+            // 本家のサンプルは geometry の次の行に名前を書く (カーネルは使わない)。
+            // 直前の形状に付ける。読み飛ばすと保存で名前が消える (2026-12-26 まで
+            // そうだった)。付け先が無い行は extraLines に残して捨てない。
+            if (attachTo >= 0 && attachTo < project.geometries().size()
+                && project.geometries()[attachTo].name.isEmpty() && !val.isEmpty()) {
+                Geometry &last = project.geometries()[attachTo];
+                last.name = val;
+                last.nameLine = true;
+            } else {
+                project.extraLines().push_back(line);
+            }
         }
         else if (key == "feed" && t.size() >= 7) {
             Feed fd;
