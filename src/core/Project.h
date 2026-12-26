@@ -677,6 +677,9 @@ struct AcousticOpts {
         // 回折の次数 (acoustic.ga.diffraction_order — 1 = 稜線 1 本、2 = 同じ
         // 障害物の面でつながる稜線 2 本も)。diffraction が true のときだけ効く
         bool   hasDiffractionOrder = false; int diffractionOrder = 1; // 1..2
+        // 別々の障害物の間の 2 次回折 (acoustic.ga.diffraction_between_obstacles。
+        // 既定 false)。diffraction_order = 2 のときだけ効く
+        bool   hasDiffractionGap = false; bool diffractionGap = false;
     };
     GaParams ga;
 
