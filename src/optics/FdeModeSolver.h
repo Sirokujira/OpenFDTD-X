@@ -33,7 +33,7 @@ struct ModeResult {
     double neff = 0.0;
     double gamma = 0.0;                // コア閉込め係数 (0..1)
     double aeff_um2 = 0.0;             // 実効断面積
-    bool   guided = false;             // neff > 最大クラッド屈折率
+    bool   guided = false;             // neff > 横方向の遮断 (下記)
     std::vector<double> intensity;     // |E|^2 (ny*nx, 最大値 1 に正規化)
     // 符号付きの主電界成分 (ny*nx, 離散 L2 ノルム 1)。intensity は
     // これの 2 乗を最大 1 に正規化したもの。モード間の直交性検証や
@@ -50,11 +50,22 @@ struct SolveOptions {
 
 // λ [um] で解く。neff 降順に最大 opt.modes 個。
 // 収束しなかったモードは返さない (存在しないモードを作らない)。
-// 非導波 (neff ≤ 最大クラッド屈折率) に落ちた反復は Dirichlet 窓が作る箱モード
+// 非導波 (neff ≤ cutoffIndex) に落ちた反復は Dirichlet 窓が作る箱モード
 // であって導波路のモードではないため、そこで探索を打ち切る。したがって返る
 // ModeResult は常に guided == true になる。
 std::vector<ModeResult> solveModes(const CrossSection &cs, double lambda_um,
                                    const SolveOptions &opt);
+
+// 導波モードの下限 neff。最大クラッド屈折率と、**窓の左右端の縦断面 (1 次元の
+// 層構造) が持つ最大の neff** の大きい方。リブ導波路では横に続くスラブが
+// それ自体で光を導くので、neff がスラブモードを下回る状態はクラッド屈折率より
+// 上でもスラブへ逃げる (閉じ込めているのは Dirichlet 壁だけ)。ストリップでは
+// 端がクラッドだけなので最大クラッド屈折率に一致する。x 方向に一様な断面
+// (窓いっぱいのスラブ = 1 次元の問題) では横の遮断を考えない。
+// 遮断のすぐ上のモードは裾が窓より広いので、窓を広げないと落ちることがある。
+// 同じ偏波のスラブモードだけを見る (半ベクトル解なので、TM リブモードが TE
+// スラブモードへ変換して漏れる現象は扱えない)。
+double cutoffIndex(const CrossSection &cs, double lambda_um, Polarization pol);
 
 // 矩形コアの断面を組み立てるヘルパ (GUI が使う)。
 // 窓は自動 (コアの周囲に marginRatio 倍のクラッドを確保。ただしモードの裾が

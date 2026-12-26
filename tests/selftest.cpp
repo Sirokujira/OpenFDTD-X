@@ -14277,6 +14277,60 @@ static void testFdeModeSolver()
             check(b[0].neff > a[0].neff, "fde: rib raises neff over strip");
             check(b[0].gamma > 0.0 && b[0].gamma < 1.0, "fde: rib gamma in (0,1)");
         }
+        // 導波の下限: ストリップはクラッド屈折率、リブは横のスラブのモード
+        check(cutoffIndex(strip, lam, Polarization::SemiVecTE) == nOx,
+              "fde: the strip cutoff is the cladding index");
+    }
+    // リブの遮断 = 横のスラブの実効屈折率。3 層スラブの超越方程式と比べ、
+    // 刻みを半分にすると誤差が 1/4 になること (2 次収束)
+    for (bool tm : { false, true }) {
+        const double k0 = 2.0 * M_PI / lam;
+        double lo = nOx + 1e-9, hi = nSi - 1e-9;
+        for (int it = 0; it < 200; ++it) {
+            const double n = 0.5 * (lo + hi);
+            const double kt = k0 * std::sqrt(nSi * nSi - n * n);
+            const double a = k0 * std::sqrt(n * n - nOx * nOx);
+            const double rr = tm ? nSi * nSi / (nOx * nOx) : 1.0;
+            (kt * 0.11 - 2.0 * std::atan(rr * a / kt) > 0.0 ? lo : hi) = n;
+        }
+        const Polarization p = tm ? Polarization::SemiVecTM
+                                  : Polarization::SemiVecTE;
+        double err[2];
+        for (int q = 0; q < 2; ++q) {
+            // 窓が裾を切らないよう上下に 6 um ずつ取る (横は 3 列で足りる)
+            CrossSection cs;
+            cs.dx_um = 0.01; cs.dy_um = q ? 0.005 : 0.01;
+            const int nSlab = q ? 22 : 11, pad = q ? 1200 : 600;
+            cs.nx = 3; cs.ny = 2 * pad + 2 * nSlab;
+            cs.n.assign(std::size_t(3) * cs.ny, nOx);
+            cs.core.assign(std::size_t(3) * cs.ny, 0);
+            for (int iy = 0; iy < 2 * nSlab; ++iy)
+                for (int ix = 0; ix < 3; ++ix)
+                    if (iy < nSlab || ix == 1) {       // 中央の列だけ厚い
+                        cs.n[std::size_t(pad + iy) * 3 + ix] = nSi;
+                        cs.core[std::size_t(pad + iy) * 3 + ix] = 1;
+                    }
+            err[q] = cutoffIndex(cs, lam, p) - lo;
+        }
+        check(std::fabs(err[1]) < 2e-3
+                  && std::fabs(err[0] / err[1] - 4.0) < 0.3,
+              "fde: the rib cutoff converges to the exact slab mode");
+    }
+    // スラブへ漏れる状態を導波モードに数えない (窓を広げても答えが変わらない)
+    {
+        SolveOptions o; o.modes = 4; o.pol = Polarization::SemiVecTE;
+        std::size_t count[2]; bool above = true;
+        for (int q = 0; q < 2; ++q) {
+            const CrossSection rib = makeRectangularCore(
+                0.45, 0.22, 0.09, nSi, nOx, nOx, 0.02, q ? 2.0 : 1.0);
+            const std::vector<ModeResult> r = solveModes(rib, lam, o);
+            const double cut = cutoffIndex(rib, lam, o.pol);
+            for (const ModeResult &md : r) above = above && md.neff > cut;
+            count[q] = r.size();
+        }
+        check(above, "fde: every rib mode lies above the slab mode");
+        check(count[0] == 1 && count[1] == 1,
+              "fde: slab-leaking box modes are not counted as rib modes");
     }
 
     // ── (6) 決定性: 同じ入力を 2 回解いて完全一致 (乱数を使っていないこと)
@@ -25491,6 +25545,17 @@ static void testDistortionGrid()
         // 隅がちょうど最大視野になっていること
         check(std::fabs(g.nodes.front().field_deg - hf) < 1e-12,
               "distort: the corner node sits at the full field angle");
+        // 物体面の正方格子なので、理想の像も等間隔の正方格子 (曲がらない)
+        const double pitch = 2.0 * f * std::tan(hf * M_PI / 180.0)
+                           / std::sqrt(2.0) / 6.0;
+        double off = 0.0;
+        for (int j = 0; j < 7; ++j)
+            for (int i = 0; i < 7; ++i) {
+                const DistortionNode &nd = g.nodes[std::size_t(j) * 7 + i];
+                off = std::max(off, std::hypot(nd.xIdeal_mm - (i - 3) * pitch,
+                                               nd.yIdeal_mm - (j - 3) * pitch));
+            }
+        check(off < 1e-12, "distort: the ideal grid is a straight, even lattice");
     }
 
     // ② 3 次の歪曲 y = f·tanθ·(1 + k·tan²θ) なら D = k·tan²θ が厳密解
@@ -25550,6 +25615,8 @@ static void testDistortionGrid()
               "distort: a zero focal length gives an empty grid");
         check(!distortionGrid([&](double){ return 0.0; }, f, hf, 1).valid(),
               "distort: a 1 x 1 grid is rejected");
+        check(!distortionGrid([&](double){ return 0.0; }, f, 90.0, 5).valid(),
+              "distort: a 90 degree half field has no flat object plane");
     }
 }
 

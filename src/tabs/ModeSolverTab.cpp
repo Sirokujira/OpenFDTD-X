@@ -118,10 +118,15 @@ const bool s_i18n = [] {
               "higher-order ones)");
     I18n::reg("mds_grid_note",
         "▸ 格子 %1 × %2 nm の有限差分による離散化誤差を含みます (neff の絶対値で "
-        "1e-3 程度。掃引・コーナーで使う差分量はこれより 1〜2 桁小さい)。",
+        "1e-3 程度。掃引・コーナーで使う差分量はこれより 1〜2 桁小さい)。"
+        "リブでは、neff が横のスラブの実効屈折率を下回るモードはスラブへ漏れる"
+        "ので数えません (そのすぐ上のモードは窓の余白を広げて確かめてください)。",
         "▸ Values carry the discretisation error of the %1 × %2 nm finite-"
         "difference grid (~1e-3 on the absolute neff; the differences used by "
-        "the sweep and the corner analysis are one to two orders smaller).");
+        "the sweep and the corner analysis are one to two orders smaller). For "
+        "a rib, modes whose neff falls below the effective index of the "
+        "lateral slab leak into it and are not counted (check modes just "
+        "above that limit with a wider window margin).");
     I18n::reg("mds_show_field", "🗺 モード分布 |E|² 表示", "🗺 Show |E|² mode profile");
     I18n::reg("mds_hide_field", "🗺 モード分布を隠す", "🗺 Hide |E|² mode profile");
     I18n::reg("mds_field_cap",
@@ -193,13 +198,17 @@ const bool s_i18n = [] {
         "共形変換 n_eq(x) = n(x)·(1+x/R) (Heiblum-Harris 1975) で曲げ導波路を"
         "等価直線導波路に置き換え、その断面を FDE で解いて直線モードとの"
         "重なり積分から「直線⇄曲げ接続のモード不整合損」を実計算します。"
-        "カウスティック位置 x_c = R·(neff/n_clad − 1) も同じ変換から求めます。",
+        "カウスティック位置 x_c = R·(neff/n_out − 1) も同じ変換から求めます "
+        "(n_out は光が逃げる先の屈折率 — ストリップではクラッドと基板の"
+        "大きい方、リブでは横のスラブの実効屈折率)。",
         "The bend is replaced by an equivalent straight guide through the "
         "conformal transformation n_eq(x) = n(x)·(1+x/R) (Heiblum-Harris "
         "1975). Solving that cross-section with the FDE and overlapping it "
         "with the straight mode gives the straight-to-bend mode mismatch "
-        "loss. The caustic position x_c = R·(neff/n_clad − 1) comes from the "
-        "same transformation.");
+        "loss. The caustic position x_c = R·(neff/n_out − 1) comes from the "
+        "same transformation, where n_out is the index the light escapes "
+        "into: the larger of cladding and substrate for a strip, the "
+        "effective index of the lateral slab for a rib.");
     I18n::reg("mds_bend_run", "▶ 曲げ計算", "▶ Compute bends");
     I18n::reg("mds_bend_idle",
         "▸ 未計算 — 「▶ 曲げ計算」で直線モード + 4 半径の等価断面を解きます "
@@ -593,10 +602,6 @@ const int kNBend = static_cast<int>(sizeof(kBendRadii) / sizeof(kBendRadii[0]));
 void computeBend(const Setup &s, BendJob &job, std::atomic<int> *prog)
 {
     const double t0 = nowSec();
-    double nClad = 0.0;
-    bool ta = false;
-    opt::refractiveIndexAt(s.cladId.c_str(), s.lambda_um, s.temp_C, nClad, ta);
-
     opt::CrossSection cs;
     const std::vector<opt::ModeResult> straight =
         solveAt(s, s.w_um, s.h_um, s.lambda_um, s.temp_C, s.te, 1, &cs);
@@ -611,13 +616,15 @@ void computeBend(const Setup &s, BendJob &job, std::atomic<int> *prog)
     opt::SolveOptions o;
     o.pol = s.te ? opt::Polarization::SemiVecTE : opt::Polarization::SemiVecTM;
     o.modes = 1;
+    // 光が逃げる先の屈折率。リブでは外周側に続くスラブの実効屈折率になる
+    const double nOut = opt::cutoffIndex(cs, s.lambda_um, o.pol);
     for (int i = 0; i < kNBend; ++i) {
         ofd::mds::BendRow row;
         row.R_um = kBendRadii[i];
         row.ratio = opt::conformalRatio(cs, row.R_um);
         job.ratio = std::max(job.ratio, row.ratio);
-        // 放射カウスティック x_c = R(neff/n_clad − 1) は直線モードの neff から
-        row.caustic_um = opt::radiationCaustic(row.R_um, straight[0].neff, nClad);
+        // 放射カウスティック x_c = R(neff/n_out − 1) は直線モードの neff から
+        row.caustic_um = opt::radiationCaustic(row.R_um, straight[0].neff, nOut);
         row.hasCaustic = (row.caustic_um > 0.0);
 
         const opt::CrossSection bent = opt::bendEquivalent(cs, row.R_um);

@@ -4054,7 +4054,7 @@ void RoomAcousticsTab::exportReport()
     out << "## " << I18n::tr("ra_reverb_section") << "\n";
     out << QStringLiteral("- V = %1 m³, S = %2 m², %3\n")
         .arg(a.volume).arg(a.surface)
-        .arg(a.rtFormula ? "Eyring" : "Sabine");
+        .arg(vaFormulaName(qBound(0, a.rtFormula, 2)));
     out << "\n| f [Hz] | A [Sabin] | RT60 [s] |\n|---|---|---|\n";
     for (int b = 0; b < 6; ++b)
         out << QStringLiteral("| %1 | %2 | %3 |\n")
