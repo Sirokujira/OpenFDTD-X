@@ -6008,7 +6008,9 @@ static void testHybridRir()
     }
 
     // 4) 音源パルスの逆フィルタ: t0 が消え、反射の相対振幅が戻る。
-    //    (FDTD の出力は Green 関数ではなく「音源パルスとの畳み込み」)
+    //    (FDTD の出力は Green 関数ではなく「音源パルス s の時間微分との
+    //    畳み込み」— ソフト音源 dp/dt = ... + q の解は q'(t - r/c)/(4 pi r)。
+    //    この前提そのものは下の 9) が実際の FDTD で確かめる)
     {
         const double fsL = 1201.0, fmax = 68.6;
         const double sigma = 2.0 / (PI * fmax), t0 = 5.0 * sigma;
@@ -6019,7 +6021,7 @@ static void testHybridRir()
         std::vector<double> s(std::size_t(2.0 * t0 * fsL) + 200, 0.0);
         for (std::size_t i = 0; i < s.size(); ++i) {
             const double u = (double(i) / fsL - t0) / sigma;
-            s[i] = -u * std::exp(0.5 - 0.5 * u * u);
+            s[i] = (u * u - 1.0) * std::exp(0.5 - 0.5 * u * u);
         }
         std::vector<double> p(h.size(), 0.0);
         for (std::size_t i = 0; i < h.size(); ++i) {
@@ -6077,7 +6079,7 @@ static void testHybridRir()
         std::vector<double> low(3600, 0.0);
         for (std::size_t i = 0; i < low.size(); ++i) {
             const double u = (double(i) / fsL - t0 - 0.03) / sigma;
-            low[i] = -u * std::exp(0.5 - 0.5 * u * u);
+            low[i] = (u * u - 1.0) * std::exp(0.5 - 0.5 * u * u);
         }
         std::vector<double> high(144000, 0.0);
         high[std::size_t(0.03 * fs)] = 1.0;
@@ -6167,6 +6169,87 @@ static void testHybridRir()
         cfg2.sourceSigmaS = 0.0;
         check(!buildHybridRir(mono(x, 1201.0), mono(x, fs), cfg2).success(),
               "hybrid: crossover above the FDTD Nyquist is an error");
+    }
+
+    // 9) 自由音場の通し検証: 実際に 3 次元 FDTD (圧力にガウシアン微分 s を
+    //    足し込むソフト音源 — OpenAcoustics の ofdx_acoustic_fdtd と同じ
+    //    注入) を解いた受音波形を低域、幾何音響の規約 (直接音 1/(4 pi r) の
+    //    インパルス) を高域に入れて合成する。期待値は波動方程式の自由空間の
+    //    Green 関数 exp(-i w r/c)/(4 pi r): どの周波数でも振幅が 1/(4 pi r)、
+    //    位相が遅延 r/c だけ。受音波形を s そのものとの畳み込みと誤解すると、
+    //    低域が 6 dB/oct 下がり位相が 90 度ずれる (実際に起きていた)。
+    {
+        const double c = 343.0, dx = 0.125, r = 12 * dx;
+        const double fmax = c / (10.0 * dx), sigma = 2.0 / (PI * fmax);
+        const double t0 = 5.0 * sigma;
+        const double fsL = std::ceil(c * std::sqrt(3.0) / (0.99 * dx));
+        const double lam = c / (fsL * dx);          // クーラン数 (rho c で正規化)
+        const int n = 88, m = n / 2;                // 壁の反射は窓の後に届く
+        const int steps = int((2.0 * t0 + r / c) * fsL);
+        const std::size_t nn = std::size_t(n) * n * n;
+        const auto id = [n](int i, int j, int k) {
+            return (std::size_t(k) * n + j) * n + i;
+        };
+        std::vector<double> q(nn, 0.0), vx(nn, 0.0), vy(nn, 0.0), vz(nn, 0.0);
+        std::vector<double> rec;
+        for (int t = 0; t < steps; ++t) {
+            for (int k = 0; k < n - 1; ++k)
+                for (int j = 0; j < n - 1; ++j)
+                    for (int i = 0; i < n - 1; ++i) {
+                        const std::size_t a = id(i, j, k);
+                        vx[a] -= lam * (q[a + 1] - q[a]);
+                        vy[a] -= lam * (q[a + n] - q[a]);
+                        vz[a] -= lam * (q[a + std::size_t(n) * n] - q[a]);
+                    }
+            for (int k = 1; k < n - 1; ++k)
+                for (int j = 1; j < n - 1; ++j)
+                    for (int i = 1; i < n - 1; ++i) {
+                        const std::size_t a = id(i, j, k);
+                        q[a] -= lam * (vx[a] - vx[a - 1] + vy[a] - vy[a - n] +
+                                       vz[a] - vz[a - std::size_t(n) * n]);
+                    }
+            const double u = (double(t) / fsL - t0) / sigma;
+            q[id(m, m, m)] += -u * std::exp(0.5 - 0.5 * u * u);
+            rec.push_back(q[id(m + 12, m, m)]);
+        }
+        rec.resize(std::size_t(0.2 * fsL), 0.0);
+
+        // 高域の長さを変えても低域のレベルは変わらない (レベル整合は
+        // エネルギーを比べるので、RIR の長さに依ってはいけない)
+        const double lens[3] = {0.2, 0.45, 0.1};
+        for (int v = 0; v < 3; ++v) {
+            std::vector<double> ga(std::size_t(lens[v] * fs), 0.0);
+            ga[std::size_t(r / c * fs + 0.5)] = 1.0 / (4.0 * PI * r);
+            HybridRirConfig cfg;
+            cfg.crossoverHz = 100.0;
+            cfg.fdtdFmaxHz = fmax;
+            cfg.sourceSigmaS = sigma;
+            cfg.sourceT0S = t0;
+            const AcousticResult<AudioBuffer> res =
+                buildHybridRir(mono(rec, fsL), mono(ga, fs), cfg);
+            check(res.success(), "hybrid-free: build ok");
+            if (!res.success()) continue;
+            const std::vector<double> &y = res.value().channels[0];
+            double worstDb = 0.0, worstDeg = 0.0;
+            const double freqs[7] = {31.5, 40, 63, 80, 100, 125, 250};
+            for (int b = 0; b < 7; ++b) {
+                std::complex<double> h(0.0, 0.0);
+                for (std::size_t i = 0; i < y.size(); ++i)
+                    h += y[i] * std::polar(1.0, -2.0 * PI * freqs[b] *
+                                                    (double(i) / fs - r / c));
+                h *= 4.0 * PI * r;
+                worstDb = std::max(worstDb,
+                                   std::fabs(20.0 * std::log10(std::abs(h))));
+                worstDeg = std::max(worstDeg,
+                                    std::fabs(std::arg(h)) * 180.0 / PI);
+            }
+            check(worstDb < 0.3,
+                  "hybrid-free: |H| = 1/(4 pi r) from 31.5 Hz to 250 Hz "
+                  "(real FDTD + geometric RIR of any length)");
+            check(worstDeg < 5.0,
+                  "hybrid-free: phase is the pure delay r/c across the "
+                  "crossover");
+        }
     }
 }
 
