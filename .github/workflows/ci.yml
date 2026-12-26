@@ -5,10 +5,11 @@
 # selftest の統合スモーク (OFDX_OFD_BIN — dipole.ofd 実行 → normal end) と、
 # MPI 版 (ofd_mpi) を使う ctest の kernel.runner_mpi (Runner が mpiexec を
 # 起動して完走し、結果が CPU 実行と一致すること) を回す。
-# 水中 (bellhopcxx) も Linux ジョブでビルドし、GUI が書いた .env を実カーネルで
-# 走らせる統合スモーク (OFDX_BELLHOP_BIN) を回す。光の RCWA カーネル (orcwa) も
-# Linux ジョブでビルドし、GUI が書いた RCWA 設定 (2D 格子・損失・分散) を実カーネルで
-# 解く統合スモーク (OFDX_ORCWA_BIN) を回す。obpm はオプションカーネルで CI 対象外。
+# 水中 (bellhopcxx)・回路 (peec / ofe)・光の RCWA (orcwa) も Linux ジョブでビルドし、
+# GUI が書いた入力ファイルを実カーネルで走らせる統合スモーク (OFDX_BELLHOP_BIN /
+# OFDX_PEEC_BIN / OFDX_OFE_BIN / OFDX_ORCWA_BIN) を回す。orcwa は GUI が書いた
+# RCWA 設定 (2D 格子・損失・分散) を解く。obpm はオプションカーネルで CI 対象外
+# (GUI 側の分岐は selftest が担保する)。
 # 3 OS とも USE_HDF5=ON でビルドする (HDF5 の読み書きは結果表示の必須経路で、
 # OFF のジョブでは io/H5Reader・io/H5Writer のテストが丸ごと skip されるため)。
 name: CI
@@ -42,7 +43,8 @@ jobs:
         run: cmake --build build -j"$(nproc)"
 
       # 基幹カーネル OpenFDTD を実ビルドし、selftest の統合スモークに渡す
-      # (GUI → subprocess 連携の回帰検出。光/水中カーネルはオプションのため対象外)
+      # (GUI → subprocess 連携の回帰検出。水中・光 RCWA・回路のカーネルも後続の
+      # 手順でビルドして統合スモークに渡す — 対象外は obpm だけ)
       # CPU 版に加えて MPI 版もビルドする。両方 /tmp/OpenFDTD/bin に入るので、
       # ctest の kernel.runner_mpi (GUI の Runner が mpiexec を起動して
       # 完走し、結果が CPU 実行と一致することを見る統合テスト) が走るようになる。
@@ -93,11 +95,30 @@ jobs:
           cmake --build /tmp/OpenRCWA/build -j"$(nproc)" --target orcwa
           test -x /tmp/OpenRCWA/bin/orcwa
 
+      # 回路 (PEEC / FEM) の統合スモーク。GUI の回路ソルバタブが書いた .peec /
+      # .ofe を実カーネルに解かせ、角線の直流抵抗 (閉形式) とインダクタンス
+      # (OpenPEEC 自身の検証サンプルの記載値) が合うこと、FEM の渦電流解析が
+      # 最後まで解けることを selftest が見る。これまでは OFDX_PEEC_BIN /
+      # OFDX_OFE_BIN が無く skip されていた (selftest に残っていた最後の skip)。
+      # どちらも依存は OpenMP だけの C で、クリーンビルドは各 5 秒ほど (-j4 実測)。
+      # MIT ライセンスだが、ここでも GUI と同じく subprocess として起動するだけ。
+      - name: Build OpenPEEC / OpenFEM (circuit integration smoke)
+        run: |
+          for repo in OpenPEEC OpenFEM; do
+            git clone --depth 1 https://github.com/Sirokujira/$repo.git /tmp/$repo
+            cmake -S /tmp/$repo -B /tmp/$repo/build -DCMAKE_BUILD_TYPE=Release
+            cmake --build /tmp/$repo/build -j"$(nproc)"
+          done
+          test -x /tmp/OpenPEEC/bin/peec
+          test -x /tmp/OpenFEM/bin/ofe
+
       - name: Self test (.ofd round-trip + voxelizer + glass + room acoustics)
         run: ./build/ofdx_selftest
         env:
           OFDX_OFD_BIN: /tmp/OpenFDTD/bin/ofd
           OFDX_BELLHOP_BIN: /tmp/bellhopcuda/bin/bellhopcxx
+          OFDX_PEEC_BIN: /tmp/OpenPEEC/bin/peec
+          OFDX_OFE_BIN: /tmp/OpenFEM/bin/ofe
           OFDX_ORCWA_BIN: /tmp/OpenRCWA/bin/orcwa
 
       # 音響コア (C++14) は上の Build ステップに含まれる。ここでは CTest に
@@ -183,12 +204,72 @@ jobs:
       - name: Build (Release)
         run: cmake --build build --config Release
 
+      # ── MPI 経路の統合テスト (Windows) ─────────────────────────────────────
+      # ctest の kernel.runner_mpi (GUI の Runner が mpiexec を起動して完走し、
+      # 結果が CPU 実行と一致すること) は Linux でしか走っていなかった。Windows
+      # 固有の経路 — MS-MPI の場所の探索 (MSMPI_BIN) と、ofd_mpi.exe が
+      # msmpi.dll を見つけられるよう Runner が子プロセスの PATH にランチャの
+      # ディレクトリを足す処理 — は実際に壊れたことがある (DLL が見つからず
+      # 0xC0000135 で無言のまま落ちた) のに、CI では一度も実行されていなかった。
+      #
+      # MS-MPI は公式インストーラではなく conda-forge の同じバイナリを展開する
+      # (tools/update-and-build.ps1 -SetupMpi と同じ方法・同じ版。手元で
+      # mpiexec -n 2 ofd_mpi が通ることを確認済み)。**PATH には足さず、公式
+      # インストーラも設定する MSMPI_BIN だけを設定する** — PATH にあると
+      # msmpi.dll も PATH で見つかってしまい、Runner の PATH 補完が壊れても
+      # 気付けない。MSMPI_INC / MSMPI_LIB64 は ofd_mpi のビルド (FindMPI) 用。
+      - name: Install MS-MPI (portable, not on PATH)
+        run: |
+          $dest = "$env:RUNNER_TEMP\msmpi"
+          $tbz  = "$env:RUNNER_TEMP\msmpi.tar.bz2"
+          Invoke-WebRequest -UseBasicParsing -OutFile $tbz `
+            -Uri https://conda.anaconda.org/conda-forge/win-64/msmpi-10.1.1-h3502643_7.tar.bz2
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          # Windows 同梱の bsdtar を絶対パスで (Git の GNU tar は C:\ を
+          # リモートホストと解釈して失敗する)
+          & "$env:SystemRoot\System32\tar.exe" -xf $tbz -C $dest
+          if (-not (Test-Path "$dest\Library\bin\mpiexec.exe")) { throw "mpiexec.exe missing" }
+          if (-not (Test-Path "$dest\Library\bin\msmpi.dll"))   { throw "msmpi.dll missing" }
+          Add-Content -Path $env:GITHUB_ENV -Value "MSMPI_BIN=$dest\Library\bin"
+          Add-Content -Path $env:GITHUB_ENV -Value "MSMPI_INC=$dest\Library\include"
+          Add-Content -Path $env:GITHUB_ENV -Value "MSMPI_LIB64=$dest\Library\lib"
+
+      # カーネルは Ninja でビルドする (OpenFDTD 自身の Windows CI と同じ構成)。
+      # GUI のビルドは済んでいるので、ここから先で MSVC の環境を読み込んでも
+      # GUI 側には影響しない。
+      - name: Set up MSVC environment (kernel build)
+        uses: ilammy/msvc-dev-cmd@v1
+
+      # 基幹カーネル OpenFDTD の CPU 版と MPI 版。どちらも <repo>\bin に入るので、
+      # OFDX_OFD_BIN を渡すと selftest の ofd 統合と ctest の kernel.runner_mpi が
+      # 走る。msmpi.dll は ofd_mpi.exe の隣へコピーしない (Runner の PATH 補完を
+      # 検査するため)。
+      - name: Build OpenFDTD kernel (CPU + MPI)
+        run: |
+          $src = "$env:RUNNER_TEMP\OpenFDTD"
+          git clone --depth 1 https://github.com/Sirokujira/OpenFDTD.git $src
+          $tc = "$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake"
+          foreach ($mpi in "OFF", "ON") {
+            $b = "$src\build-mpi-$mpi"
+            cmake -S $src -B $b -G Ninja -DCMAKE_BUILD_TYPE=Release `
+              -DWITH_CUDA=OFF "-DWITH_MPI=$mpi" `
+              "-DCMAKE_TOOLCHAIN_FILE=$tc" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
+            if ($LASTEXITCODE -ne 0) { throw "configure failed (WITH_MPI=$mpi)" }
+            cmake --build $b
+            if ($LASTEXITCODE -ne 0) { throw "build failed (WITH_MPI=$mpi)" }
+          }
+          if (-not (Test-Path "$src\bin\ofd.exe"))     { throw "ofd.exe missing" }
+          if (-not (Test-Path "$src\bin\ofd_mpi.exe")) { throw "ofd_mpi.exe missing" }
+          if (Test-Path "$src\bin\msmpi.dll") { throw "msmpi.dll must not sit next to ofd_mpi.exe here" }
+          Add-Content -Path $env:GITHUB_ENV -Value "OFDX_OFD_BIN=$src\bin\ofd.exe"
+
       - name: Self test
         run: build/Release/ofdx_selftest.exe
         shell: bash
 
       # Linux と同様: CTest 登録済みの acoustics.* を実行する
       # (acoustics.c_api は C99 としてコンパイルされた純 C テスト)。
+      # OFDX_OFD_BIN (上の手順で GITHUB_ENV に入る) があるので kernel.runner_mpi も走る。
       # TMPDIR は test_wav の一時 wav 出力先 (既定 /tmp は Windows に無い)。
       - name: Acoustics tests (ctest)
         run: ctest --test-dir build -C Release --output-on-failure
