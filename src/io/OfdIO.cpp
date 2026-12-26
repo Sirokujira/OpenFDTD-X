@@ -1195,7 +1195,9 @@ QByteArray OfdxIO::serialize(const Project &p, const QString &baseDir)
             if (u.sonarDir != d.sonarDir
                 || u.beamWidth_deg != d.beamWidth_deg
                 || !sbpDefault) {
-                QJsonObject bm{ {"directivity", u.sonarDir},
+                // 円形ピストン (3) は directivity = 2 + aperture = "piston" で書く
+                // — 旧版は directivity を 0..2 に丸めるため (読み込み側で 3 に戻す)
+                QJsonObject bm{ {"directivity", qMin(u.sonarDir, 2)},
                                 {"width_deg", u.beamWidth_deg} };
                 // 指向パターン (.sbp) は既定のままなら書かない
                 // — 旧ファイルとバイト一致を保つため (絶対規則 2)
@@ -1214,6 +1216,7 @@ QByteArray OfdxIO::serialize(const Project &p, const QString &baseDir)
                                          {"points", mp} };
                     }
                 }
+                if (u.sonarDir == 3) bm["aperture"] = QStringLiteral("piston");
                 uwObj["beam"] = bm;
             }
         }
@@ -2169,6 +2172,10 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
         if (uw.contains("beam")) {
             const QJsonObject bm = uw["beam"].toObject();
             u.sonarDir = qBound(0, bm.value("directivity").toInt(u.sonarDir), 2);
+            // 追加キー aperture — 無い旧ファイルは従来どおり
+            if (u.sonarDir == 2
+                && bm.value("aperture").toString() == QLatin1String("piston"))
+                u.sonarDir = 3;
             u.beamWidth_deg = bm.value("width_deg").toDouble(u.beamWidth_deg);
             u.sbpPattern = bm.value("pattern").toBool(u.sbpPattern);
             u.sbpFloor_dB = bm.value("floor_db").toDouble(u.sbpFloor_dB);

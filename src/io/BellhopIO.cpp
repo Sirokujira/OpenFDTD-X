@@ -110,9 +110,10 @@ bool BellhopIO::patternEnabled(const UnderwaterOpts &u)
 
 dir::Shape BellhopIO::patternShape(const UnderwaterOpts &u)
 {
-    // 指向性 = ガウス開口、アレイ = 一様励振の直線開口
+    // 指向性 = ガウス開口、アレイ = 一様励振の直線開口、円形ピストン = エアリー
     if (u.sonarDir == 1) return dir::Shape::Gaussian;
     if (u.sonarDir == 2) return dir::Shape::LineAperture;
+    if (u.sonarDir == 3) return dir::Shape::CircularPiston;
     return dir::Shape::Uniform;
 }
 
@@ -171,7 +172,8 @@ QString BellhopIO::sbpText(const Project &p)
     QTextStream out(&text);
     // 1 行目 = 点数。'!' 以降は註釈 (LDIFile が行末まで読み飛ばす)。
     out << pat.angle_deg.size() << "\t! NSBPPts — "
-        << (shape == dir::Shape::Gaussian ? "gaussian aperture"
+        << (shape == dir::Shape::Gaussian         ? "gaussian aperture"
+            : shape == dir::Shape::CircularPiston ? "uniform circular piston"
                                           : "uniform line aperture")
         << ", -3 dB width " << num(u.beamWidth_deg) << " deg\n";
     // 以降 NSBPPts 行 = 角度 [deg] と相対レベル [dB]。

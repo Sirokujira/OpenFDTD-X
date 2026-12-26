@@ -135,7 +135,7 @@ private:
     QDoubleSpinBox *m_waveHeight;         // 波高 [m]
     QCheckBox      *m_surfSpecular, *m_surfBragg;
 
-    QComboBox      *m_sonarDir;           // 全方位 / 指向性 / アレイ
+    QComboBox      *m_sonarDir;           // 全方位 / 指向性 / アレイ / 円形ピストン
     QDoubleSpinBox *m_beamWidth;
     QCheckBox      *m_sbpPattern = nullptr;  // 指向パターンを .sbp で渡す
     MiniPlot       *m_sbpPlot = nullptr;     // b(θ) [dB]

@@ -1,4 +1,5 @@
 #include "SourceDirectivity.h"
+#include "Bessel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,6 +33,9 @@ double bisect(double (*f)(double), double lo, double hi)
 double fHalfPower(double x) { return sinc(x) - 0.70710678118654752440; }
 // tan x = x を tan の極を跨がない形 (sin x − x cos x) で解く
 double fSidelobe(double x)  { return std::sin(x) - x * std::cos(x); }
+double fPistonHalf(double u) { return bessel::jinc(u) - 0.70710678118654752440; }
+// J₁ の第 1 零点 (円形ピストンの第 1 ヌル)
+double pistonFirstNull() { static const double z = bessel::jnZero(1, 3.0, 4.5); return z; }
 
 bool usable(double w3_deg) { return w3_deg > 0.0 && w3_deg < 180.0; }
 
@@ -57,8 +61,25 @@ double sincFirstSidelobeRoot()
     return r;
 }
 
+double pistonHalfPowerRoot()
+{
+    // 2J₁(u)/u は (0, 第 1 ヌル) で単調減少。1/√2 になる点はこの区間に 1 つだけ。
+    static const double r = bisect(&fPistonHalf, 1.0e-6, pistonFirstNull());
+    return r;
+}
+
+double pistonFirstSidelobeRoot()
+{
+    // d/du (J₁(u)/u) = −J₂(u)/u なので |jinc| の極大は J₂ の零点。
+    // 第 1 ヌル (3.83) と J₁ の第 2 零点 (7.02) の間にある 1 つ目。
+    static const double r = bessel::jnZero(2, 4.5, 6.0);
+    return r;
+}
+
 double firstSidelobeDb(Shape s)
 {
+    if (s == Shape::CircularPiston)
+        return 20.0 * std::log10(std::fabs(bessel::jinc(pistonFirstSidelobeRoot())));
     if (s != Shape::LineAperture) return 0.0;   // サイドローブを持たない
     const double x = sincFirstSidelobeRoot();
     return 20.0 * std::log10(std::fabs(sinc(x)));
@@ -74,6 +95,8 @@ double amplitude(Shape s, double w3_deg, double angle_deg)
         // b = exp(−(ln2/2)·t²) — t = 1 で 2^(−1/2) = 1/√2 (半値)
         return std::exp(-0.5 * std::log(2.0) * t * t);
     }
+    if (s == Shape::CircularPiston)
+        return std::fabs(bessel::jinc(pistonHalfPowerRoot() * t));
     // LineAperture: |sin(x)/x|。位相 (符号) は .sbp が dB なので残せない。
     return std::fabs(sinc(sincHalfPowerRoot() * t));
 }
@@ -115,11 +138,14 @@ Pattern sample(Shape s, double w3_deg, double a0_deg, double a1_deg, int n,
 
 double firstNullSin(Shape s, double w3_deg)
 {
-    if (s != Shape::LineAperture || !usable(w3_deg)) return 0.0;
+    if ((s != Shape::LineAperture && s != Shape::CircularPiston) || !usable(w3_deg))
+        return 0.0;
     const double sh = halfSin(w3_deg);
     if (!(sh > 0.0)) return 0.0;
-    // x = π が第 1 ヌル ⇒ sinθ = (π/x₃)·sin(θ₃/2)
-    const double sn = kPi / sincHalfPowerRoot() * sh;
+    // 直線開口は x = π、円形ピストンは u = (J₁ の第 1 零点) が第 1 ヌル
+    const double sn = (s == Shape::CircularPiston)
+                          ? pistonFirstNull() / pistonHalfPowerRoot() * sh
+                          : kPi / sincHalfPowerRoot() * sh;
     return (sn <= 1.0) ? sn : 0.0;    // 可視域の外なら「ヌルは見えない」
 }
 
@@ -131,6 +157,10 @@ double equivalentWidthSin(Shape s, double w3_deg)
     if (s == Shape::Gaussian) {
         // ∫exp(−ln2·t²)dt = √(π/ln2)
         return sh * std::sqrt(kPi / std::log(2.0));
+    }
+    if (s == Shape::CircularPiston) {
+        // ∫(2J₁(u₃t)/(u₃t))² dt = (8/u₃)·∫₀^∞ J₁²(u)/u² du = 32/(3π·u₃)
+        return sh * 32.0 / (3.0 * kPi * pistonHalfPowerRoot());
     }
     // ∫sinc²(x₃t)dt = π/x₃
     return sh * kPi / sincHalfPowerRoot();

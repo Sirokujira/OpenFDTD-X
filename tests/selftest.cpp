@@ -25117,6 +25117,125 @@ static void testSourceDirectivity()
         check(ofd::BellhopIO::envText(p) == before,
               "sbp: turning the feature off restores the byte-identical .env");
     }
+
+    // ── 円形ピストン (2J₁(u)/u) ────────────────────────────────────────────
+    // 根は定義式で、サイドローブは数値微分で、等価幅は数値積分で突き合わせる
+    // (記憶した 1.6163 / -17.57 dB だけを見ない)。
+    {
+        namespace bes = ofd::bessel;
+        const double u3 = sd::pistonHalfPowerRoot();
+        const double z1 = bes::jnZero(1, 3.0, 4.5);
+        check(std::fabs(bes::jinc(u3) - 1.0 / std::sqrt(2.0)) < 1e-12
+                  && u3 > 0.0 && u3 < z1,
+              "sbp-piston: the half-power root satisfies 2J1(u)/u = 1/sqrt(2) "
+              "inside the main lobe");
+        check(u3 > 1.61 && u3 < 1.62, "sbp-piston: which is about 1.616");
+        const double us = sd::pistonFirstSidelobeRoot();
+        check(std::fabs(bes::jn(2, us)) < 1e-12 && us > z1
+                  && us < bes::jnZero(1, 6.5, 7.5),
+              "sbp-piston: the sidelobe root is the J2 zero between the first "
+              "two nulls");
+        // 極大であること: 中心差分の傾きが 0、両隣より大きい
+        const double h = 1e-4;
+        const double a0 = std::fabs(bes::jinc(us));
+        check(std::fabs(std::fabs(bes::jinc(us + h)) - std::fabs(bes::jinc(us - h)))
+                  < 1e-10
+                  && a0 > std::fabs(bes::jinc(us + 1e-2))
+                  && a0 > std::fabs(bes::jinc(us - 1e-2)),
+              "sbp-piston: |2J1(u)/u| has its first sidelobe peak there");
+        const double sl = sd::firstSidelobeDb(sd::Shape::CircularPiston);
+        check(std::fabs(sl - 20.0 * std::log10(a0)) < 1e-12
+                  && sl < -17.5 && sl > -17.7,
+              "sbp-piston: the sidelobe level is -17.6 dB (lower than the line "
+              "aperture's -13.3 dB)");
+
+        // 正規化 (狭いビームでは u が大きくなる — w = 1° で ±90° 端は u ≒ 185)
+        const double half = 1.0 / std::sqrt(2.0);
+        bool peakOk = true, halfOk = true;
+        for (double w : { 1.0, 5.0, 15.0, 60.0, 120.0 }) {
+            const sd::Shape s = sd::Shape::CircularPiston;
+            if (std::fabs(sd::amplitude(s, w, 0.0) - 1.0) > 1e-15) peakOk = false;
+            if (std::fabs(sd::amplitude(s, w,  0.5 * w) - half) > 1e-12
+                || std::fabs(sd::amplitude(s, w, -0.5 * w) - half) > 1e-12)
+                halfOk = false;
+        }
+        check(peakOk && halfOk,
+              "sbp-piston: 1 on the axis and 1/sqrt(2) at +/- w/2 for every width");
+        check(sd::amplitude(sd::Shape::CircularPiston, 1.0, 90.0) < 1e-3,
+              "sbp-piston: a 1 deg beam is far down at broadside (u ~ 185)");
+
+        // 第 1 ヌル: その角度で振幅が 0、直線開口より外側 (3.83/1.62 > π/1.39)
+        const double w = 10.0;
+        const double sn = sd::firstNullSin(sd::Shape::CircularPiston, w);
+        check(sn > 0.0
+                  && sd::amplitude(sd::Shape::CircularPiston, w,
+                                   std::asin(sn) * 180.0 / kPi) < 1e-10,
+              "sbp-piston: the pattern vanishes at the reported first null");
+        check(sn > sd::firstNullSin(sd::Shape::LineAperture, w),
+              "sbp-piston: and that null lies outside the line aperture's");
+
+        // 等価幅: (2/u₃)∫₀^U (2J₁(u)/u)² du を Simpson で積み、閉形式 32/(3π u₃)
+        // と比べる。U = 200 から先の裾は ≒ 2/(πU²) (相対 4e-5) なので許容 1e-4。
+        const int nSeg = 10000;
+        const double U = 200.0, du = U / nSeg;
+        double acc = 0.0;
+        for (int i = 0; i <= nSeg; ++i) {
+            const double jv = bes::jinc(i * du);
+            const double wgt = (i == 0 || i == nSeg) ? 1.0 : ((i % 2) ? 4.0 : 2.0);
+            acc += wgt * jv * jv;
+        }
+        const double integ = acc * du / 3.0;                 // ∫₀^U jinc² du
+        const double sh = std::sin(0.5 * w * kPi / 180.0);
+        const double numeric = sh * 2.0 / u3 * integ;
+        const double closed = sd::equivalentWidthSin(sd::Shape::CircularPiston, w);
+        check(std::fabs(numeric / closed - 1.0) < 1e-4,
+              "sbp-piston: the equivalent width matches a numerical integral");
+
+        // 配線: 円形ピストンの選択 → 形 → .sbp の註釈
+        ofd::Project p;
+        ofd::UnderwaterOpts &u = p.underwater();
+        u.sonarDir = 3;
+        u.beamWidth_deg = 12.0;
+        u.sbpPattern = true;
+        check(ofd::BellhopIO::patternShape(u) == sd::Shape::CircularPiston,
+              "sbp-piston: the piston selection maps to the circular piston");
+        const QString sbp = ofd::BellhopIO::sbpText(p);
+        check(sbp.contains(QStringLiteral("uniform circular piston")),
+              "sbp-piston: and the .sbp header says so");
+        double a1 = 0.0, a2 = 0.0;
+        u.sbpPattern = false;
+        ofd::BellhopIO::beamAngles(u, &a1, &a2);
+        check(a1 == -6.0 && a2 == 6.0,
+              "sbp-piston: without the pattern the fan is clipped like the others");
+
+        // .ofdx: directivity は 2 のまま (旧版は 0..2 に丸める)、aperture を足す
+        u.sbpPattern = true;
+        const QString path = btyTmpPath("uw_piston.ofdx");
+        ofd::OfdxIO::save(path, p);
+        QFile jf(path);
+        jf.open(QIODevice::ReadOnly);
+        const QJsonObject bm = QJsonDocument::fromJson(jf.readAll()).object()
+                                   ["underwater"].toObject()["beam"].toObject();
+        jf.close();
+        check(bm.value("directivity").toInt() == 2
+                  && bm.value("aperture").toString() == QLatin1String("piston"),
+              "sbp-piston: saved as directivity 2 plus aperture \"piston\"");
+        ofd::Project q;
+        QString err;
+        check(ofd::OfdxIO::load(path, q, &err) && q.underwater().sonarDir == 3,
+              "sbp-piston: and read back as the piston");
+        // アレイは従来どおり aperture を書かない (旧ファイルとバイト一致)
+        u.sonarDir = 2;
+        ofd::OfdxIO::save(path, p);
+        jf.open(QIODevice::ReadOnly);
+        const QByteArray arr = jf.readAll();
+        jf.close();
+        check(!arr.contains("\"aperture\""),
+              "sbp-piston: the array selection writes no aperture key");
+        ofd::Project r;
+        check(ofd::OfdxIO::load(path, r, &err) && r.underwater().sonarDir == 2,
+              "sbp-piston: and stays the array on reload");
+    }
 }
 
 // ── 減衰最小二乗 (optics/DampedLeastSquares) ──────────────────────────────
