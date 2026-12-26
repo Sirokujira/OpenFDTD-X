@@ -39,13 +39,12 @@ void registerStrings()
               "上で選んだ位相設計の種類と、計算済みの位相ライブラリ (表示中の波長・偏波) を"
               "使い、円形開口の各格子点に寸法を割り当てます。レンズの焦点距離と偏向の角度は"
               "出射側 (最後の層) の媒質の中での値です。効率は、各点を同じ構造が並ぶ周期配列で"
-              "代用した見積りです。偏向とレンズの効率は orcwa で厳密に解いて確かめられます。",
+              "代用した見積りです。この効率は orcwa で厳密に解いて確かめられます。",
               "Uses the phase design type selected above and the computed phase library (shown "
               "wavelength and polarization) to assign a size to each lattice point in a "
               "circular aperture. The focal length and steering angle are inside the exit "
               "medium (last layer). The efficiency is an estimate that treats each point as a "
-              "uniform periodic array. The efficiency of steering and lenses can be checked "
-              "rigorously with orcwa.");
+              "uniform periodic array. It can be checked rigorously with orcwa.");
     I18n::reg("mdg_aperture", "開口の直径", "Aperture diameter");
     I18n::reg("mdg_focal", "焦点距離", "Focal length");
     I18n::reg("mdg_angle", "偏向角 (負 = −x 側)", "Steering angle (negative = −x)");
@@ -55,8 +54,8 @@ void registerStrings()
     I18n::reg("mdg_gds", "配置 GDS", "Layout GDS");
     I18n::reg("mdg_verify", "偏向を orcwa で検証", "Check steering with orcwa");
     I18n::reg("mdg_verify_lens", "レンズの効率を orcwa で検証", "Check lens efficiency with orcwa");
-    I18n::reg("mdg_lens_normal", "レンズの検証は垂直入射のときだけできます",
-              "The lens check is available at normal incidence only");
+    I18n::reg("mdg_lens_normal", "レンズと渦光の検証は垂直入射のときだけできます",
+              "The lens and vortex checks are available at normal incidence only");
     I18n::reg("mdg_err_lens",
               "このレンズは光を曲げる角度が小さく、縁でも 1 周期が長いため、厳密計算は時間が"
               "かかりすぎます。焦点距離を短くするか、回折次数を減らしてください。",
@@ -76,6 +75,30 @@ void registerStrings()
               "Steeper angles near the edge hold fewer than 3 structures per period and cannot "
               "be solved, so the steepest solved value is used. The real efficiency may be "
               "lower.");
+    I18n::reg("mdg_verify_vortex", "渦光の効率を orcwa で検証",
+              "Check vortex efficiency with orcwa");
+    I18n::reg("mdg_err_vortex",
+              "この渦光は検証できません。縁でも 1 周期が構造 3 個に満たないか、回折次数が多く"
+              "1 周期の計算に時間がかかりすぎます。開口を大きくするか、|ℓ| か回折次数を"
+              "減らしてください。",
+              "This vortex cannot be checked: either one period holds fewer than 3 structures "
+              "even at the edge, or there are so many harmonics that one period would take too "
+              "long. Use a larger aperture, a smaller |ℓ| or fewer harmonics.");
+    I18n::reg("mdg_vortex_verified",
+              "orcwa の結果: 渦の波面への透過は開口の平均で %1 % (見積り %2 %)。角度ごとの値: %3。"
+              "各半径を円周方向の偏向とみなして厳密に解き、面積で平均しました (TE と TM の平均)。",
+              "orcwa result: %1 % goes into the vortex wavefront on average over the aperture "
+              "(estimate %2 %). By angle: %3. Each radius is solved rigorously as steering along "
+              "the circumference and averaged by area (mean of TE and TM).");
+    I18n::reg("mdg_vortex_between",
+              "開口の %1 % は %2° より緩く、1 周期が長すぎて解けないため、見積りとの間を直線で"
+              "つないだ値です。",
+              "%1 % of the aperture bends light by less than %2°, where one period is too long to "
+              "solve; there the value is a straight line between that result and the estimate.");
+    I18n::reg("mdg_vortex_center",
+              "中心の %1 % は 1 周期が短すぎて波面を作れないため、透過 0 と数えました。",
+              "The central %1 % has periods too short to form the wavefront and is counted as "
+              "zero transmission.");
     I18n::reg("mdg_stop", "検証を中止", "Stop the check");
     I18n::reg("mdg_need_lib", "先に位相ライブラリを計算してください",
               "Compute the phase library first");
@@ -324,7 +347,6 @@ void MetaDesignPanel::setKind(int k)
     m_focalRow->setVisible(k == 0);
     m_angleRow->setVisible(k == 1);
     m_chargeRow->setVisible(k == 2);
-    m_verify->setVisible(k != 2);
     if (k == m_kind) return;
     m_kind = k;
     invalidate();
@@ -372,12 +394,13 @@ void MetaDesignPanel::updateButtons()
     const bool have = !m_design.sites.isEmpty();
     m_csv->setEnabled(have);
     m_gds->setEnabled(have);
-    // レンズの検証は方位によらないことが前提なので、垂直入射だけ
-    const bool can = have && !(m_kind == 0 && m_ctx.incident != 0.0);
+    // レンズと渦光の検証は方位によらないことが前提なので、垂直入射だけ
+    const bool can = have && !(m_kind != 1 && m_ctx.incident != 0.0);
     m_verify->setEnabled(can || m_busy);
     m_verify->setToolTip(have && !can ? I18n::tr("mdg_lens_normal") : QString());
     m_verify->setText(I18n::tr(m_busy ? "mdg_stop"
-                                      : m_kind == 0 ? "mdg_verify_lens" : "mdg_verify"));
+                               : m_kind == 0 ? "mdg_verify_lens"
+                               : m_kind == 1 ? "mdg_verify" : "mdg_verify_vortex"));
 }
 
 MetaDesignSpec MetaDesignPanel::spec() const
@@ -555,7 +578,7 @@ void MetaDesignPanel::verifyOrStop()
     m_cellT.clear();
     m_at = 0;
     const MetaDesignSpec s = spec();
-    if (s.kind == MetaPhaseKind::Lens) {
+    if (s.kind != MetaPhaseKind::Steering) {
         // 1 周期が N 個のときの固有値問題の大きさは 2(2 Nx N + 1)(2 Ny + 1)
         Project base;
         QString err;
@@ -568,9 +591,11 @@ void MetaDesignPanel::verifyOrStop()
         auto cells = [&](int size) {
             return int((size / (2.0 * (2 * o.rcwaNy + 1)) - 1.0) / (2.0 * std::max(o.rcwaNx, 1)));
         };
-        m_cells = metaLensCells(s, m_lib, cells(kMetaMaxCellMatrix), cells(1100));
+        const bool lens = s.kind == MetaPhaseKind::Lens;
+        m_cells = (lens ? metaLensCells : metaVortexCells)(s, m_lib, cells(kMetaMaxCellMatrix),
+                                                           cells(1100));
         if (m_cells.isEmpty()) {
-            setStatus(m_verifyStatus, I18n::tr("mdg_err_lens"), true);
+            setStatus(m_verifyStatus, I18n::tr(lens ? "mdg_err_lens" : "mdg_err_vortex"), true);
             return;
         }
     } else {
@@ -648,13 +673,13 @@ void MetaDesignPanel::onVerified(bool ok)
         return;
     }
     const MetaSteeringCell &cell = m_cells[m_at];
-    if (m_kind == 0) {
+    if (m_kind != 1) {
         double t = 0.0;
         for (const rcwa::OrderPoint &o : ord.points)
             if (o.m == cell.order && o.n == 0) t += 0.5 * o.t;     // TE と TM
         m_cellT.push_back(t);
         if (++m_at >= m_cells.size()) {
-            showLensResult();
+            showAveraged();
             return;
         }
         // 終了の通知の中から次を始めない (Runner がプロセスを片付け終えてから)
@@ -682,7 +707,7 @@ void MetaDesignPanel::onVerified(bool ok)
                        pc(want), pc(zero), pc(opp), pc(all), pc(cell.efficiency)), false);
 }
 
-void MetaDesignPanel::showLensResult()
+void MetaDesignPanel::showAveraged()
 {
     const MetaDesignSpec s = spec();
     auto pc = [](double v) { return QString::number(100.0 * v, 'f', 1); };
@@ -692,6 +717,22 @@ void MetaDesignPanel::showLensResult()
         const double a = std::fabs(m_cells[i].angle_deg);
         v.push_back({ std::sin(a * 3.14159265358979323846 / 180.0), m_cellT[i] });
         each << QStringLiteral("%1° %2 %").arg(QString::number(a, 'f', 1), pc(m_cellT[i]));
+    }
+    if (s.kind == MetaPhaseKind::Vortex) {
+        QString text = I18n::tr("mdg_vortex_verified")
+                           .arg(pc(metaVortexEfficiency(s, m_design.efficiency, v)),
+                                pc(m_design.efficiency), each.join(QStringLiteral(", ")));
+        const double between = 1.0 - metaVortexShare(s, m_cells.first().sizes_nm.size());
+        const double center = metaVortexShare(s, m_cells.last().sizes_nm.size());
+        if (between >= 5e-4)
+            text += QLatin1Char('\n')
+                    + I18n::tr("mdg_vortex_between")
+                          .arg(pc(between), QString::number(std::fabs(m_cells.first().angle_deg),
+                                                            'f', 1));
+        if (center >= 5e-4)
+            text += QLatin1Char('\n') + I18n::tr("mdg_vortex_center").arg(pc(center));
+        setStatus(m_verifyStatus, text, false);
+        return;
     }
     const double edge = metaLensEdgeSin(s);
     QString text = I18n::tr("mdg_lens_verified")

@@ -610,25 +610,88 @@ QVector<MetaSteeringCell> metaLensCells(const MetaDesignSpec &s, const MetaPhase
     return out;
 }
 
-double metaLensEfficiency(const MetaDesignSpec &s, double axis, QVector<QPointF> v)
-{
-    v.push_back({ 0.0, axis });
-    std::sort(v.begin(), v.end(), [](const QPointF &a, const QPointF &b) { return a.x() < b.x(); });
-    auto at = [&](double x) {
+namespace {
+
+// (sinθ, 透過率) の折れ線。θ = 0 は axis、最も急な点より先は端の値
+struct AngleCurve {
+    QVector<QPointF> v;
+    AngleCurve(double axis, const QVector<QPointF> &samples) : v(samples)
+    {
+        v.push_back({ 0.0, axis });
+        std::sort(v.begin(), v.end(),
+                  [](const QPointF &a, const QPointF &b) { return a.x() < b.x(); });
+    }
+    double at(double x) const
+    {
         for (int i = 1; i < v.size(); ++i)
             if (x <= v[i].x())
                 return v[i - 1].y() + (v[i].y() - v[i - 1].y()) * (x - v[i - 1].x())
                                           / (v[i].x() - v[i - 1].x());
         return v.last().y();
-    };
+    }
+};
+
+} // namespace
+
+double metaLensEfficiency(const MetaDesignSpec &s, double axis, QVector<QPointF> samples)
+{
+    const AngleCurve c(axis, samples);
     // 面積の等しい円環ごとの平均
     const int n = 2000;
     double sum = 0.0;
     for (int i = 0; i < n; ++i) {
         const double r = 0.5 * s.aperture_um * std::sqrt((i + 0.5) / n);
-        sum += at(r / std::hypot(r, s.focal_um));
+        sum += c.at(r / std::hypot(r, s.focal_um));
     }
     return sum / n;
+}
+
+QVector<MetaSteeringCell> metaVortexCells(const MetaDesignSpec &s, const MetaPhaseLibrary &lib,
+                                          int maxCells, int maxExtra)
+{
+    QVector<MetaSteeringCell> out;
+    if (s.kind != MetaPhaseKind::Vortex || !specOk(s) || !(s.aperture_um > 0.0)
+        || s.incident != 0.0) return out;
+    const double ratio = s.lambda_nm / (s.exitIndex * s.period_nm);   // = N sinθ
+    int first = 3;                          // 最も急な側。3 未満は向きを選べない
+    while (ratio / first >= 1.0 && first <= maxCells) ++first;
+    const double edge = kPi * s.aperture_um * 1e3 / (std::abs(s.charge) * s.period_nm);
+    if (first > maxCells || edge < first) return out;
+    const int last = std::max(first, std::min({ maxExtra, 100, int(std::ceil(edge)) }));
+    MetaDesignSpec q = s;
+    q.kind = MetaPhaseKind::Steering;
+    int prev = 0;
+    for (const int n : { last, int(std::lround(std::sqrt(double(first) * last))), first }) {
+        if (n == prev) continue;
+        prev = n;
+        q.angle_deg = std::asin(ratio / n) / kDeg;
+        const MetaSteeringCell c = designSteeringCell(q, lib);
+        if (c.error != MetaDesignError::None) return {};
+        out.push_back(c);
+    }
+    return out;
+}
+
+double metaVortexShare(const MetaDesignSpec &s, double n)
+{
+    const double r = n * std::abs(s.charge) * s.period_nm / (kPi * s.aperture_um * 1e3);
+    return std::min(1.0, r * r);
+}
+
+double metaVortexEfficiency(const MetaDesignSpec &s, double axis, QVector<QPointF> samples)
+{
+    const AngleCurve c(axis, samples);
+    const double steepest = c.v.last().x();
+    const double edge = std::abs(s.charge) * s.lambda_nm
+                        / (kPi * s.exitIndex * s.aperture_um * 1e3);
+    if (!(edge < steepest)) return 0.0;
+    // 半径の 2 乗 u (縁 = 1) について u0〜1 を平均する。sinθ = edge / √u
+    const double u0 = (edge / steepest) * (edge / steepest);
+    const int n = 2000;
+    double sum = 0.0;
+    for (int i = 0; i < n; ++i)
+        sum += c.at(edge / std::sqrt(u0 + (1.0 - u0) * (i + 0.5) / n));
+    return sum / n * (1.0 - u0);
 }
 
 int rcwaMatrixSize(const OpticalOpts &o)
