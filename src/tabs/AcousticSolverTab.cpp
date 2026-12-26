@@ -1,5 +1,6 @@
 // AcousticSolverTab.cpp
 #include "AcousticSolverTab.h"
+#include "../kernel/ScratchDir.h"
 #include "../core/Project.h"
 #include "../core/AcousticPreflight.h"
 #include "../acoustics/core/HybridRir.h"
@@ -1495,8 +1496,7 @@ QString AcousticSolverTab::prepareRunInput(QString *workingDir, QString *err,
         ? QStringLiteral("untitled")
         : QFileInfo(projPath).completeBaseName();
     QString dir = projPath.isEmpty()
-        ? QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-              .absoluteFilePath(QStringLiteral("openfdtd-x-acoustics"))
+        ? scratchDir(QStringLiteral("openfdtd-x-acoustics"))
         : QDir(QFileInfo(projPath).path())
               .absoluteFilePath(QStringLiteral("acoustic_run"));
     // ハイブリッド実行は 2 つのソルバーが同じ名前の契約ファイル

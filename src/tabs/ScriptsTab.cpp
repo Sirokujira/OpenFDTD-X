@@ -1,5 +1,6 @@
 // ScriptsTab.cpp
 #include "ScriptsTab.h"
+#include "../kernel/ScratchDir.h"
 #include "../core/Project.h"
 #include "../widgets/SectionBox.h"
 #include "../I18n.h"
@@ -541,9 +542,7 @@ void ScriptsTab::runScript()
         return;
     }
     // 一時ファイルへ書いてから渡す (エディタの内容をそのまま実行する)
-    const QString dir = QStandardPaths::writableLocation(
-                            QStandardPaths::TempLocation)
-                        + QStringLiteral("/openfdtd-x");
+    const QString dir = scratchDir();
     QDir().mkpath(dir);
     m_scriptPath = QDir(dir).filePath(QStringLiteral("script.py"));
     QFile f(m_scriptPath);

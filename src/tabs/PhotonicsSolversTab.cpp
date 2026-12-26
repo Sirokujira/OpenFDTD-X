@@ -1,5 +1,6 @@
 // PhotonicsSolversTab.cpp
 #include "PhotonicsSolversTab.h"
+#include "../kernel/ScratchDir.h"
 #include "TabHelpers.h"
 #include "../core/Project.h"
 #include "../core/SeriesCompare.h"
@@ -1096,8 +1097,7 @@ void PhotonicsSolversTab::runCrossValidation()
     m_crossTable->setRowCount(0);
     m_crossTable->setVisible(true);
     m_crossDir = m_p->filePath().isEmpty()
-        ? QStandardPaths::writableLocation(QStandardPaths::TempLocation)
-              + QStringLiteral("/openfdtd-x/cross")
+        ? scratchDir() + QStringLiteral("/cross")
         : QFileInfo(m_p->filePath()).path() + QStringLiteral("/cross_run");
     QDir().mkpath(m_crossDir);
     m_crossRun->setEnabled(false);

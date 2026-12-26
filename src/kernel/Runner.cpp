@@ -1,5 +1,6 @@
 // Runner.cpp
 #include "Runner.h"
+#include "ScratchDir.h"
 #include "../io/BellhopIO.h"
 #include "../core/Project.h"
 #include "../io/OfdIO.h"
@@ -322,8 +323,7 @@ QString Runner::resolveWorkingDir(const Project *project, const RunConfig &cfg)
     if (!cfg.workingDir.isEmpty()) return cfg.workingDir;
     if (!project) return QString();
     return project->filePath().isEmpty()
-        ? QStandardPaths::writableLocation(QStandardPaths::TempLocation)
-          + "/openfdtd-x"
+        ? scratchDir()
         : QFileInfo(project->filePath()).path();
 }
 
