@@ -97,6 +97,11 @@ MetaPhaseLibrary buildMetaPhaseLibrary(const QVector<MetaPhaseRun> &runs,
             double deg = std::arg(v) * 180.0 / kPi;
             if (have) deg += 360.0 * std::round((prev - deg) / 360.0);
             pt.phase_deg = prev = deg;
+            // 0 次光の電場は s 成分 (TE、水平) と p 成分に分かれる
+            const double all = std::norm(a.t[0]) + std::norm(a.t[1]) + std::norm(a.t[2]);
+            const double s = std::norm(a.t[1] * std::cos(ph) - a.t[0] * std::sin(ph)) / all;
+            pt.copol = te ? s : 1.0 - s;
+            if (pt.copol > 1.0 - 1e-9) pt.copol = 1.0;       // 対称な場合の丸め誤差
             pt.ok = have = true;
         }
         lib.points.push_back(pt);

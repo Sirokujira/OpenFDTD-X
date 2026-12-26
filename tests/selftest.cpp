@@ -141,6 +141,7 @@
 #include "acoustics/io/WavWriter.h"
 #include "acoustics/qt/QtAcousticAdapter.h"
 #include "tabs/TabHelpers.h"
+#include "widgets/MiniPlot.h"
 #include "acoustics/qt/AcousticReportBuilder.h"
 #include "acoustics/qt/AcousticResultModel.h"
 // 音源リスト → ソルバ波源 (feed) の反映本体。ofdx_selftest は GUI_SOURCES を
@@ -170,6 +171,7 @@
 #include <QRegularExpression>
 #include <QDirIterator>
 #include <QStandardPaths>
+#include <QSettings>
 #include <QTemporaryDir>
 #include "../src/io/OfdPreview.h"
 #include "../src/io/RefractiveIndexDb.h"
@@ -4863,6 +4865,114 @@ static void testAudioEditEngine()
                   QString::fromStdString(dryPath),
                   QString::fromStdString(rirPath), outE, 0, bad).success(),
               "prep-conv: an out-of-range trim still renders the full source");
+
+        // ⑤ A/B 試聴用の前処理後ドライ (ADR-0005 決定 5)。前処理を掛けた
+        //    ときだけ「実際に畳み込んだドライ」を書き出し、元ファイルと
+        //    比べて前処理の差が混ざるのを防ぐ。利用者の音源は上書きしない。
+        check(ofd::tabhelp::preppedDryPathFor(dir.filePath("hall.wav"))
+                  == dir.filePath("hall_dry.wav"),
+              "ab-dry: the dry for A/B sits next to the wet as <name>_dry.wav");
+        check(ofd::tabhelp::preppedDryPathFor(dir.filePath("a.b.wav"))
+                  == dir.filePath("a.b_dry.wav"),
+              "ab-dry: only the last extension is replaced");
+
+        const QString wetF = dir.filePath("f.wav");
+        const QString dryF = ofd::tabhelp::preppedDryPathFor(wetF);
+        bool written = true;
+        // 恒等の前処理 → 元ファイルがそのまま「畳み込んだドライ」なので書かない
+        check(ofd::tabhelp::convolveWithPrep(
+                  QString::fromStdString(dryPath),
+                  QString::fromStdString(rirPath), wetF, 0,
+                  ofd::audioedit::SourcePrep(), nullptr, nullptr, nullptr,
+                  nullptr, nullptr, dryF, &written).success(),
+              "ab-dry: identity run succeeds");
+        check(!written && !QFileInfo::exists(dryF),
+              "ab-dry: identity pre-processing writes no extra dry file");
+
+        // ゲイン +6.02 dB → 書いたドライは元の 2 倍 (畳み込みに使った値そのもの)
+        written = false;
+        check(ofd::tabhelp::convolveWithPrep(
+                  QString::fromStdString(dryPath),
+                  QString::fromStdString(rirPath), wetF, 0, g, nullptr,
+                  nullptr, nullptr, nullptr, nullptr, dryF, &written).success(),
+              "ab-dry: gain run succeeds");
+        check(written && QFileInfo::exists(dryF),
+              "ab-dry: pre-processing writes the convolved dry");
+        const AcousticResult<AudioBuffer> wd = readWavFile(dryF.toStdString());
+        const AudioBuffer expect = ofd::audioedit::prepareSource(dryBuf, g);
+        check(wd.success(), "ab-dry: the written dry is a readable WAV");
+        if (wd.success()) {
+            const AudioBuffer &b = wd.value();
+            check(b.sampleRateHz == fs,
+                  "ab-dry: the dry keeps the source sample rate");
+            check(b.channelCount() == expect.channelCount()
+                      && b.sampleCount() == expect.sampleCount(),
+                  "ab-dry: the dry has the convolved layout and length");
+            double maxErr = 0.0;
+            if (b.channelCount() == expect.channelCount()
+                && b.sampleCount() == expect.sampleCount())
+                for (std::size_t c = 0; c < b.channelCount(); ++c)
+                    for (std::size_t i = 0; i < b.sampleCount(); ++i)
+                        maxErr = std::max(maxErr,
+                            std::fabs(b.channels[c][i] - expect.channels[c][i]));
+            // Float32 で書くので丸め誤差は 2^-24 程度 (振幅 0.5 で ~3e-8)
+            check(maxErr < 1e-6,
+                  "ab-dry: the dry equals the pre-processed source "
+                  "(not the original file)");
+        }
+
+        // トリム → 書いたドライも切り出した長さ
+        written = false;
+        check(ofd::tabhelp::convolveWithPrep(
+                  QString::fromStdString(dryPath),
+                  QString::fromStdString(rirPath), wetF, 0, t, nullptr,
+                  nullptr, nullptr, nullptr, nullptr, dryF, &written).success()
+                  && written,
+              "ab-dry: trim run writes the dry");
+        const AcousticResult<AudioBuffer> wt = readWavFile(dryF.toStdString());
+        check(wt.success()
+                  && wt.value().sampleCount()
+                         == ofd::audioedit::prepareSource(dryBuf, t)
+                                .sampleCount(),
+              "ab-dry: the trimmed dry has the trimmed length");
+
+        // 入力のドライと同じパスを指しても上書きしない (利用者の音源を守る)
+        const QByteArray dryBefore = fileBytes(QString::fromStdString(dryPath));
+        written = true;
+        check(ofd::tabhelp::convolveWithPrep(
+                  QString::fromStdString(dryPath),
+                  QString::fromStdString(rirPath), dir.filePath("h.wav"), 0, g,
+                  nullptr, nullptr, nullptr, nullptr, nullptr,
+                  QString::fromStdString(dryPath), &written).success(),
+              "ab-dry: a clashing path does not fail the run");
+        check(!written && fileBytes(QString::fromStdString(dryPath)) == dryBefore,
+              "ab-dry: never overwrites the user's dry source");
+        // ウェットと同じパスでも書かない (結果を壊さない)
+        const QString wetI = dir.filePath("i.wav");
+        written = true;
+        check(ofd::tabhelp::convolveWithPrep(
+                  QString::fromStdString(dryPath),
+                  QString::fromStdString(rirPath), wetI, 0, g, nullptr,
+                  nullptr, nullptr, nullptr, nullptr, wetI, &written).success()
+                  && !written,
+              "ab-dry: never overwrites the wet result");
+        const AcousticResult<AudioBuffer> wi = readWavFile(wetI.toStdString());
+        const AcousticResult<AudioBuffer> wc = readWavFile(outC.toStdString());
+        check(wi.success() && wc.success()
+                  && wi.value().sampleCount() == wc.value().sampleCount()
+                  && wi.value().sampleCount() > expect.sampleCount(),
+              "ab-dry: the wet stays the convolution output, not the dry");
+
+        // 畳み込みが失敗した実行では書かない (失敗の副産物を残さない)
+        const QString dryJ = dir.filePath("j_dry.wav");
+        written = true;
+        check(!ofd::tabhelp::convolveWithPrep(
+                   QString::fromStdString(dryPath), dir.filePath("nope.wav"),
+                   dir.filePath("j.wav"), 0, g, nullptr, nullptr, nullptr,
+                   nullptr, nullptr, dryJ, &written).success(),
+              "ab-dry: a missing RIR fails the run");
+        check(!written && !QFileInfo::exists(dryJ),
+              "ab-dry: a failed run writes no dry file");
     }
 }
 
@@ -7054,6 +7164,14 @@ static void testMetaPhase()
               && nearlyEq(buildMetaPhaseLibrary({ run(1, 70, c, s, 0.5, false) }, f0, false, 20, 30)
                               .points[0].phase_deg, 70.0),
           "meta-phase: oblique incidence projects onto the incident polarization");
+    // 入射面が対称面でないと別の偏波が混ざる: TE で s 成分 3 : p 成分 4 → 9/25
+    const double mx = -3 * s + 4 * c, my = 3 * c + 4 * s;
+    const double coTe = buildMetaPhaseLibrary({ run(1, 0, mx, my, 0.5, true) }, f0, true, 20, 30)
+                            .points[0].copol;
+    const double coTm = buildMetaPhaseLibrary({ run(1, 0, mx, my, 0.5, false) }, f0, false, 20, 30)
+                            .points[0].copol;
+    check(nearlyEq(coTe, 9.0 / 25.0) && nearlyEq(coTm, 16.0 / 25.0) && lib.points[0].copol == 1.0,
+          "meta-phase: the share kept in the incident polarization");
     check(MetaPhaseLibrary().coverage_deg() == 0.0 && MetaPhaseLibrary().minT0() == 0.0,
           "meta-phase: an empty library reports zero");
 
@@ -7329,6 +7447,51 @@ static void testMetaDesign()
         ol1.incident = 1.2;                      // 隣どうしの位相差 = 192°
         check(designMetasurface(ol1, full).error == MetaDesignError::Undersampled,
               "meta-design: too steep an incidence for the period is refused");
+
+        // 入射面が斜め (φ = 60°): x と y の傾きを両方差し引く
+        const double tx = ob.incident * 0.5, ty = ob.incident * std::sqrt(0.75);
+        MetaDesignSpec ph = w;
+        ph.incident = tx;
+        ph.incidentY = ty;
+        ph.angle_deg = 10.0;
+        const MetaDesign pd = designMetasurface(ph, full);
+        of = metaDesignField(ph, pd);
+        bool both = !pd.sites.isEmpty();
+        for (const MetaSite &q : pd.sites)
+            both = both && std::fabs(q.target_deg - metaTargetPhase_deg(ph, q.x_nm, q.y_nm)
+                                     + 360.0 / 900.0 * (tx * q.x_nm + ty * q.y_nm)) < 1e-6;
+        check(both && std::fabs(of.peakPos - 10.0) < 0.05 && of.peak > 0.99
+                  && designSteeringCell(ph, full).error == MetaDesignError::BadSpec,
+              "meta-design: both components of the incident tilt are compensated");
+        // 別の波長: 方向余弦は x、y それぞれ回折格子の式に従う
+        const double g = 900.0 / 850.0;
+        ol = { { fr / 850.0, 1.5, full, tx, ty }, { fr / 900.0, 1.5, full, tx, ty } };
+        sp = metaDesignSpectrum(ph, pd, ol);
+        const double px = (1.5 * std::sin(10.0 * pi / 180.0) - tx) / g / 1.5 + tx / 1.5;
+        const double py = ty * (1.0 - 1.0 / g) / 1.5;
+        check(sp[0].ok && std::fabs(sp[0].position - std::asin(px) * 180 / pi) < 0.1
+                  && std::fabs(sp[0].shiftY - std::asin(py) * 180 / pi) < 1e-9
+                  && sp[1].shiftY == 0.0 && sp[0].peak > 0.95,
+              "meta-design: a conical beam follows the grating equation in x and y");
+        MetaDesignSpec pl = lens2;
+        pl.incident = tx;
+        pl.incidentY = ty;
+        sp = metaDesignSpectrum(pl, designMetasurface(pl, full), ol);
+        const double qx = tx * (1.0 - 1.0 / g) / 1.5, qz = std::sqrt(1.0 - qx * qx - py * py);
+        check(sp[0].ok && std::fabs(sp[0].shift - sp[0].position * qx / qz) < 0.1
+                  && std::fabs(sp[0].shiftY - sp[0].position * py / qz) < 0.1
+                  && sp[0].shiftY > 1.0 && sp[0].peak > 0.95 && sp[0].peak < 1.02,
+              "meta-design: the focus moves along the plane of incidence");
+        pl.incident = 0.0;
+        pl.incidentY = 1.2;
+        check(designMetasurface(pl, full).error == MetaDesignError::Undersampled,
+              "meta-design: the tilt along y is also limited by the period");
+        // 別の偏波へ変わった分は効率に入らない
+        MetaPhaseLibrary part = full;
+        for (MetaPhasePoint &q : part.points) q.copol = 0.64;
+        check(std::fabs(designMetasurface(w, part).efficiency
+                        / designMetasurface(w, full).efficiency - 0.64) < 1e-9,
+              "meta-design: cross-polarized light does not count as efficiency");
 
         // レンズの厳密検証: 縁より急な角度から選び、面積で平均する
         MetaDesignSpec lz = s;                   // λ/(np) = 1.5
@@ -9697,24 +9860,59 @@ static void testRunGating()
             // findExecutable が PATHEXT (.exe) を補うので両方の名前を置く
             touchExec(mdir.path() + "/bin/mpiexec");
             touchExec(mdir.path() + "/bin/mpiexec.exe");
+            // カーネルの隣より先に探す「環境」側の結果 (探索順の 2〜4:
+            // PATH → $MSMPI_BIN → 標準のインストール先)。本物の MS-MPI が
+            // ある環境 (CI の Windows ジョブは MSMPI_BIN だけを設定する) でも
+            // 期待値が正しくなるよう、同じ順で求める。
             const QString onPath =
                 QStandardPaths::findExecutable(QStringLiteral("mpiexec"));
+            QString fromEnv = onPath;
+            if (fromEnv.isEmpty()) {
+                QStringList envDirs;
+                envDirs << qEnvironmentVariable("MSMPI_BIN");
+#ifdef Q_OS_WIN
+                envDirs << QStringLiteral("C:/Program Files/Microsoft MPI/Bin");
+#endif
+                envDirs.removeAll(QString());
+                for (const char *name : { "mpiexec", "mpirun" }) {
+                    fromEnv = QStandardPaths::findExecutable(
+                        QLatin1String(name), envDirs);
+                    if (!fromEnv.isEmpty()) break;
+                }
+            }
             const QString prevSetting = Runner::mpiLauncherSetting();
             Runner::setMpiLauncherSetting(QString());
             RunConfig kc;
             kc.binaryDir = mdir.path();
             const QString found = Runner::findMpiLauncher(kc);
-            check(onPath.isEmpty() ? found.startsWith(mdir.path())
-                                   : found == onPath,
+            check(fromEnv.isEmpty() ? found.startsWith(mdir.path())
+                                    : found == fromEnv,
                   "mpi: launcher found next to the kernel (binaryDir/bin) "
-                  "when PATH has none, PATH wins otherwise");
-            // 検索ディレクトリを与えなければ、PATH に無い限り見つからない
+                  "when PATH / MSMPI_BIN / the standard place have none, "
+                  "those win otherwise");
+            // 検索ディレクトリを与えなければ、環境に無い限り見つからない
             // (偽の mpiexec で「使える」と言わない)
             RunConfig none;
-            check(onPath.isEmpty() ? !Runner::findMpiLauncher(none)
-                                          .startsWith(mdir.path())
-                                   : true,
+            check(!Runner::findMpiLauncher(none).startsWith(mdir.path()),
                   "mpi: a temp dir outside the search list is not consulted");
+            // $MSMPI_BIN の経路そのもの (管理者権限なしで MS-MPI を展開し、
+            // PATH には足していない構成 — 公式インストーラもこの変数を設定する)。
+            // PATH に mpiexec があると PATH が勝つので、その環境では見ない。
+            if (onPath.isEmpty()) {
+                QTemporaryDir msdir;
+                if (msdir.isValid()) {
+                    touchExec(msdir.path() + "/mpiexec");
+                    touchExec(msdir.path() + "/mpiexec.exe");
+                    const QByteArray prevMs = qgetenv("MSMPI_BIN");
+                    const bool hadMs = qEnvironmentVariableIsSet("MSMPI_BIN");
+                    qputenv("MSMPI_BIN", QFile::encodeName(msdir.path()));
+                    check(Runner::findMpiLauncher(kc).startsWith(msdir.path()),
+                          "mpi: $MSMPI_BIN is searched (before the kernel dir) "
+                          "when PATH has no mpiexec");
+                    if (hadMs) qputenv("MSMPI_BIN", prevMs);
+                    else       qunsetenv("MSMPI_BIN");
+                }
+            }
             // GUI 設定は PATH より優先
             const QString explicitPath = mdir.path() + "/mpiexec-custom"
 #ifdef Q_OS_WIN
@@ -12505,6 +12703,36 @@ static void testOrcwaIntegration()
                   "orcwa: the supercell conserves energy");
             check(want > 0.5 && want > 5.0 * rest,
                   "orcwa: the light goes to the designed diffraction order");
+        }
+
+        // 入射面が斜め (20°, φ = 60°): 0 次光の向きが、設計で使う傾き
+        // n_i sinθ_i (cosφ, sinφ) と一致する (E・k = 0。x と y の符号の確認)
+        {
+            Project cone;
+            setup(cone, 6.0, 1.0);
+            cone.optical().rcwaTheta_deg = 20.0;
+            cone.optical().rcwaPhi_deg = 60.0;
+            const QVector<MetaPhaseRun> cr = sweep(cone, 200.0, 220.0, 2);
+            const double dg = 3.14159265358979323846 / 180.0;
+            const double kx = std::sin(20 * dg) * std::cos(60 * dg);
+            const double ky = std::sin(20 * dg) * std::sin(60 * dg);
+            const double kz = std::sqrt(2.25 - kx * kx - ky * ky);
+            double off = cr.isEmpty() ? 1.0 : 0.0, ez = 1e9;
+            int seenPol = 0;
+            for (const MetaPhaseRun &q : cr)
+                for (const rcwa::AmplitudePoint &a : q.amps.points) {
+                    if (a.m != 0 || a.n != 0) continue;
+                    ++seenPol;
+                    off = std::max(off, std::abs(a.t[0] * kx + a.t[1] * ky + a.t[2] * kz));
+                    if (!a.te) ez = std::min(ez, std::abs(a.t[2]));
+                }
+            const MetaPhaseLibrary cl = buildMetaPhaseLibrary(cr, f0, true, 20.0, 60.0);
+            std::printf("  conical 20/60 deg: max |E.k| %.1e, co-polarized %.5f %.5f\n", off,
+                        cl.points.value(0).copol, cl.points.value(1).copol);
+            check(seenPol == 4 && off < 1e-4 && ez > 0.05,
+                  "orcwa: the zero order leaves along the tilt used by the design");
+            check(cl.validCount() == 2 && cl.points[0].copol > 0.9 && cl.points[0].copol <= 1.0,
+                  "orcwa: the co-polarized share is computed for conical incidence");
         }
 
         // 斜め入射 (20°): 設計した次数へ行き、その TM の電場の向きから求めた
@@ -30055,6 +30283,144 @@ static void testComponentDomains()
 // ── Touchstone (S パラメータ) の読み書き ─────────────────────────────────────
 // 準拠ファイル (全行列) とカーネル出力 (test.snp = 第 1 列のみ) の両方を
 // 正しく読み分けること、2 ポートの列転置、位相の連続化と群遅延を検証する。
+// MiniPlot の軸範囲 (MiniPlot::autoRange)。空の図で番兵の初期値 (±1e300) から
+// 作った目盛が出ていた不具合の回帰防止。データがあるときの範囲は従来と
+// **完全に同じ値**であること (表示を 1 ピクセルも変えない) を、従来の計算を
+// そのまま写した参照実装との突き合わせで確かめる。
+static void testMiniPlotAxisRange()
+{
+    g_file = "miniplot-range";
+    using ofd::MiniPlot;
+    using ofd::MiniSeries;
+
+    // 修正前の computeView の計算 (ズームを除く) を逐語的に写したもの
+    struct Old { double xLo, xHi, yLo, yHi; };
+    auto oldRange = [](const QVector<MiniSeries> &series, bool fixedY,
+                       double fLo, double fHi, double xMargin) {
+        double xLo = 1e300, xHi = -1e300, yLo = 1e300, yHi = -1e300;
+        for (const MiniSeries &s : series)
+            for (const QPointF &pt : s.pts) {
+                xLo = std::min(xLo, pt.x()); xHi = std::max(xHi, pt.x());
+                yLo = std::min(yLo, pt.y()); yHi = std::max(yHi, pt.y());
+            }
+        if (xLo > xHi) { xLo = 0; xHi = 1; }
+        if (fixedY) { yLo = fLo; yHi = fHi; }
+        if (yLo >= yHi) { yLo -= 0.5; yHi += 0.5; }
+        if (xLo >= xHi) { xLo -= 0.5; xHi += 0.5; }
+        if (xMargin > 0.0) {
+            const double xPad = (xHi - xLo) * xMargin;
+            xLo -= xPad; xHi += xPad;
+        }
+        const double yPad = fixedY ? 0 : (yHi - yLo) * 0.08;
+        yLo -= yPad; yHi += yPad;
+        return Old{ xLo, xHi, yLo, yHi };
+    };
+    auto series = [](std::initializer_list<QPointF> pts) {
+        MiniSeries s;
+        for (const QPointF &p : pts) s.pts.push_back(p);
+        return s;
+    };
+    auto sane = [](const MiniPlot::AxisRange &r) {
+        return std::isfinite(r.xLo) && std::isfinite(r.xHi)
+            && std::isfinite(r.yLo) && std::isfinite(r.yHi)
+            && r.xLo < r.xHi && r.yLo < r.yHi
+            && std::fabs(r.xLo) < 10 && std::fabs(r.xHi) < 10
+            && std::fabs(r.yLo) < 10 && std::fabs(r.yHi) < 10;
+    };
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+
+    // ① 空の 3 形態 → 有限で小さな既定範囲、データ無しの印
+    const QVector<MiniSeries> none;
+    const QVector<MiniSeries> emptySeries{ MiniSeries(), MiniSeries() };
+    const QVector<MiniSeries> allBad{ series({ QPointF(nan, nan),
+                                               QPointF(inf, -inf),
+                                               QPointF(-inf, nan) }) };
+    for (const QVector<MiniSeries> *s : { &none, &emptySeries, &allBad }) {
+        const MiniPlot::AxisRange r = MiniPlot::autoRange(*s, false, 0, 1, 0.0);
+        check(sane(r), "miniplot: an empty plot gets a finite, small range "
+                       "(not the +-1e300 sentinels)");
+        check(!r.hasX && !r.hasY && !r.hasData,
+              "miniplot: an empty plot is reported as having no data");
+    }
+    {   // 修正前は y が番兵のまま反転し、±1e300 級になっていた (再現の確認)
+        const Old o = oldRange(none, false, 0, 1, 0.0);
+        check(std::fabs(o.yLo) > 1e299 && std::fabs(o.yHi) > 1e299,
+              "miniplot: (reference) the old code produced +-1e300-class "
+              "y ticks for an empty plot");
+    }
+
+    // ② 有限なデータでは従来と完全に同じ値 (== で比べる)
+    const QVector<QVector<MiniSeries>> finiteCases = {
+        { series({ QPointF(0, 1), QPointF(10, 3) }) },
+        { series({ QPointF(-2.5, -7), QPointF(0.1, 4.2), QPointF(3, 0) }),
+          series({ QPointF(1, 100) }) },
+        { series({ QPointF(5, 5) }) },                       // 1 点 (幅 0)
+        { series({ QPointF(0, 2), QPointF(1, 2) }) },        // y 一定
+        { series({ QPointF(3, 1), QPointF(3, 9) }) },        // x 一定
+        { series({ QPointF(1e-9, 1e9), QPointF(2e-9, -1e9) }) },
+        // NaN を含む系列 (従来も比較で素通りしていた) も同じ値
+        { series({ QPointF(0, nan), QPointF(1, 2), QPointF(nan, 5),
+                   QPointF(4, 3) }) },
+    };
+    const double margins[] = { 0.0, 0.05 };
+    for (const QVector<MiniSeries> &c : finiteCases)
+        for (double m : margins)
+            for (int fixed = 0; fixed < 2; ++fixed) {
+                const MiniPlot::AxisRange r =
+                    MiniPlot::autoRange(c, fixed != 0, -1.0, 2.0, m);
+                const Old o = oldRange(c, fixed != 0, -1.0, 2.0, m);
+                check(r.xLo == o.xLo && r.xHi == o.xHi
+                          && r.yLo == o.yLo && r.yHi == o.yHi,
+                      "miniplot: with finite data the range is bit-identical "
+                      "to the old computation");
+                check(r.hasX && r.hasY && r.hasData,
+                      "miniplot: finite data is reported as data");
+            }
+
+    // ③ ±inf を含むデータ → 有限な点だけで範囲を決める (従来は範囲が無限大)
+    {
+        const QVector<MiniSeries> mixed{ series({ QPointF(0, 1),
+                                                  QPointF(1, inf),
+                                                  QPointF(2, 3),
+                                                  QPointF(inf, 2) }) };
+        const MiniPlot::AxisRange r =
+            MiniPlot::autoRange(mixed, false, 0, 1, 0.0);
+        const QVector<MiniSeries> finiteOnly{ series({ QPointF(0, 1),
+                                                       QPointF(2, 3) }) };
+        const Old o = oldRange(finiteOnly, false, 0, 1, 0.0);
+        check(r.xLo == o.xLo && r.xHi == o.xHi && r.yLo == o.yLo
+                  && r.yHi == o.yHi,
+              "miniplot: +-inf points are left out of the range "
+              "(same as the finite points alone)");
+        check(!std::isfinite(oldRange(mixed, false, 0, 1, 0.0).yHi),
+              "miniplot: (reference) the old code made an infinite range");
+    }
+
+    // ④ 固定 y 範囲 + データ無し → y は固定値そのまま、x は既定、データ無し
+    {
+        const MiniPlot::AxisRange r =
+            MiniPlot::autoRange(none, true, -60.0, 0.0, 0.0);
+        check(r.yLo == -60.0 && r.yHi == 0.0,
+              "miniplot: a fixed y range is kept even without data");
+        check(r.xLo == 0.0 && r.xHi == 1.0 && !r.hasData,
+              "miniplot: no data -> default x range and no-data flag");
+    }
+
+    // ⑤ x だけ有限 (y がすべて NaN) → x は従来どおり、y は既定、点は無し
+    {
+        const QVector<MiniSeries> s{ series({ QPointF(2, nan),
+                                              QPointF(6, nan) }) };
+        const MiniPlot::AxisRange r = MiniPlot::autoRange(s, false, 0, 1, 0.0);
+        check(r.hasX && !r.hasY && !r.hasData,
+              "miniplot: x-only data has x but no plottable point");
+        check(r.xLo == 2.0 && r.xHi == 6.0
+                  && std::isfinite(r.yLo) && std::isfinite(r.yHi)
+                  && std::fabs(r.yLo) < 10 && std::fabs(r.yHi) < 10,
+              "miniplot: x-only data keeps the x range and a finite y range");
+    }
+}
+
 static void testTouchstone()
 {
     g_file = "touchstone";
@@ -30673,6 +31039,30 @@ int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
 
+    // ── 実行環境から切り離す (hermetic) ──────────────────────────────────────
+    // (1) 設定 (QSettings) をこのプロセス専用の一時 INI へ隔離する。隔離しないと
+    //     Runner などが利用者の本物の設定 (Windows はレジストリ
+    //     HKCU\Software\OpenFDTD\Kernels) を読み書きし、
+    //     - GUI でカーネルの場所を登録済みの環境では「何も無ければ素の名前」の
+    //       検査が、登録された本物の ofd を見つけて必ず落ちる
+    //     - 設定を書き換える検査 (カーネルの場所 / MPI ランチャ) が、同じ PC で
+    //       並行して走る別の selftest の検査を壊す (実際に起きた)
+    //     - 途中で落ちると、利用者の設定が消えた一時ディレクトリを指したまま残る
+    //     QSettings() と、書式に defaultFormat() を渡す作り方の両方がここへ向く。
+    // (2) README が案内するカーネルの場所の環境変数 (*_HOME) を外す。開発者が
+    //     設定していると (1) と同じく結果が変わる。実カーネルを使う統合テストは
+    //     OFDX_*_BIN で明示的に渡すので影響しない。
+    QTemporaryDir isolatedSettings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
+                       isolatedSettings.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope,
+                       isolatedSettings.path());
+    for (const char *var : { "OPENFDTD_HOME", "OPENRCWA_HOME", "OPENBPM_HOME",
+                             "BELLHOPCUDA_HOME", "OPENPEEC_HOME", "OPENFEM_HOME",
+                             "OPENFDTD_ACOUSTICS_HOME" })
+        qunsetenv(var);
+
     // Resolve the sample directory: explicit arg first, then the bundled
     // tests/data (self-contained), then a sibling OpenFDTD checkout's data.
     QString dir;
@@ -30909,6 +31299,7 @@ int main(int argc, char *argv[])
     testAcousticAnalogyDialogKeys();
     testComponentDomains();
     testTouchstone();
+    testMiniPlotAxisRange();
 
     std::printf("%d files loaded, %d checks, %d failures\n",
                 loaded, g_checks, g_failures);
