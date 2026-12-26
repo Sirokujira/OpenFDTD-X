@@ -8990,6 +8990,144 @@ static void testThinFilmStack()
               "tmm: Monte Carlo invalid when no λ usable");
     }
 
+    // ── (14b) 光学モニタ (前の層の誤差を次の層が打ち消す) ─────────────
+    // 停止の計算とは独立な filmResponse (真空側・垂直入射) で確かめる
+    {
+        const double lm = 550.0, nH = 2.35, nL = 1.46, nS = 1.52;
+        const auto T = [&](const std::vector<FilmLayer> &ls) {
+            return filmResponse(1.0, ls, nS, 0.0, lm, 0.0, Pol::S);
+        };
+        // 狭帯域フィルタ: (HL)^3 H LL H (LH)^3、すべて四分の一波長の整数倍
+        StackSample fp;
+        fp.n0 = 1.0; fp.nsub = nS;
+        const auto qw = [&](double n, int m) {
+            fp.layers.push_back({ n, 0.0, m * lm / (4.0 * n) });
+        };
+        for (int i = 0; i < 3; ++i) { qw(nH, 1); qw(nL, 1); }
+        qw(nH, 1); qw(nL, 2); qw(nH, 1);
+        for (int i = 0; i < 3; ++i) { qw(nL, 1); qw(nH, 1); }
+        const std::size_t n = fp.layers.size();
+        const std::vector<char> none(n, 0);
+        const std::vector<double> one(n, 1.0);
+
+        // 読みの誤差 0 なら設計どおり
+        std::vector<double> eps(n, 0.0);
+        std::vector<double> d = opticalMonitorRun(fp, lm, eps, none, one);
+        double worst = 1.0;
+        if (d.size() == n) {
+            worst = 0.0;
+            for (std::size_t j = 0; j < n; ++j)
+                worst = std::max(worst, std::fabs(d[j] - fp.layers[j].d_nm));
+        }
+        check(worst < 1e-9, "tmm-mon: a noiseless monitor gives the design");
+
+        // 最初の層 (基板側) だけ誤差を入れる。その層を止めた時点の信号は
+        // 極値からちょうど ε だけ離れ、行き過ぎ / 手前は ε の符号で決まる
+        for (double e : { 0.002, -0.002 }) {
+            eps.assign(n, 0.0);
+            eps[n - 1] = e;
+            d = opticalMonitorRun(fp, lm, eps, none, one);
+            const FilmLayer &L = fp.layers[n - 1];
+            FilmLayer La = L;
+            La.d_nm = d[n - 1];
+            check(std::fabs(std::fabs(T({ La }).T - T({ L }).T) - 0.002) < 1e-12
+                      && (La.d_nm > L.d_nm) == (e > 0.0),
+                  "tmm-mon: the first layer stops where the signal is off by eps");
+            // 2 層目以降は極値で止まるので、反射係数は必ず実数に戻る
+            double im = 0.0;
+            for (std::size_t j = n - 1; j-- > 0; ) {
+                std::vector<FilmLayer> ls(fp.layers.begin() + long(j),
+                                          fp.layers.end());
+                for (std::size_t q = 0; q < ls.size(); ++q)
+                    ls[q].d_nm = d[j + q];
+                im = std::max(im, std::fabs(std::sin(T(ls).phase_rad)));
+            }
+            check(im < 1e-9 && std::fabs(d[n - 2] - fp.layers[n - 2].d_nm) > 1.0,
+                  "tmm-mon: the next layer cancels the error (turning value)");
+        }
+        // 四分の一波長でない層: 傾きのある所で止めるので、誤差は ε / |dT/dd|
+        {
+            StackSample s;
+            s.nsub = nS;
+            s.layers.push_back({ nH, 0.0, 0.5 * lm / (4.0 * nH) });
+            const double h = 1e-3, e = 1e-5;
+            FilmLayer a = s.layers[0], b = a;
+            a.d_nm -= h; b.d_nm += h;
+            const double slope = std::fabs(T({ b }).T - T({ a }).T) / (2 * h);
+            const std::vector<double> ds =
+                opticalMonitorRun(s, lm, { e }, { 0 }, { 1.0 });
+            check(ds.size() == 1
+                      && std::fabs((ds[0] - s.layers[0].d_nm) * slope / e - 1.0)
+                             < 1e-3,
+                  "tmm-mon: off the turning point the error is eps / slope");
+        }
+
+        // モンテカルロ: 同じ大きさの膜厚誤差でも、独立な誤差 (水晶) では
+        // 中心波長が外れ、光学モニタでは保たれる
+        const StackAtLambda fn = [&](double, StackSample &s) { s = fp; return true; };
+        std::vector<TargetBand> t(1);
+        t[0].lam0_nm = t[0].lam1_nm = lm; t[0].samples = 1;
+        t[0].q = Quantity::T; t[0].goal = T(fp.layers).T;
+        t[0].tol = 0.05; t[0].weight = 1.0;
+        ToleranceOptions o;
+        o.trials = 400;
+        o.monitor = FilmMonitor::Optical;
+        o.monitorLambda_nm = lm;
+        o.sigmaSignal = 0.001;
+        const ToleranceResult ro = monteCarlo(fn, t, 0.0, o);
+        ToleranceOptions oq;
+        oq.trials = 400;
+        oq.sigmaRel = ro.thickRms;
+        const ToleranceResult rq = monteCarlo(fn, t, 0.0, oq);
+        check(ro.valid && ro.opticalLayers == int(n) && ro.quartzLayers == 0
+                  && ro.blindLayers == 0 && ro.thickRms > 0.005,
+              "tmm-mon: every layer of the filter is stopped optically");
+        check(rq.valid && ro.yield > 0.9 && rq.yield < 0.6,
+              qPrintable(QString("tmm-mon: compensation keeps the peak "
+                                 "(optical %1, independent %2, rms %3)")
+                             .arg(ro.yield).arg(rq.yield).arg(ro.thickRms)));
+        const ToleranceResult ro2 = monteCarlo(fn, t, 0.0, o);
+        check(ro2.meritMean == ro.meritMean, "tmm-mon: deterministic");
+        // 読みの誤差 0 は公称設計に一致。σ (レート) は効かない
+        o.sigmaSignal = 0.0; o.sigmaRel = 0.1; o.systematic = true;
+        const ToleranceResult rz = monteCarlo(fn, t, 0.0, o);
+        check(rz.valid && rz.yield == 1.0 && rz.thickRms < 1e-12,
+              "tmm-mon: the rate error does not reach optically stopped layers");
+        // 併用で膜厚誤差が 0 なら全層を水晶で止める = 公称設計
+        o.monitor = FilmMonitor::Both; o.sigmaSignal = 0.001;
+        o.sigmaRel = 0.0; o.systematic = false;
+        const ToleranceResult rb = monteCarlo(fn, t, 0.0, o);
+        check(rb.valid && rb.quartzLayers == int(n) && rb.thickRms == 0.0,
+              "tmm-mon: Both picks the crystal where it is better");
+
+        // 基板と同じ屈折率の層は信号が動かない → 止められないと数える。
+        // 併用なら水晶に回る。吸収層は光学モニタでも水晶に回る
+        const StackAtLambda blind = [&](double, StackSample &s) {
+            s = StackSample();
+            s.nsub = nS;
+            s.layers.push_back({ nS, 0.0, 90.0 });
+            return true;
+        };
+        const StackAtLambda metal = [&](double, StackSample &s) {
+            s = StackSample();
+            s.nsub = nS;
+            s.layers.push_back({ 0.2, 3.0, 20.0 });
+            return true;
+        };
+        o.monitor = FilmMonitor::Optical; o.sigmaRel = 0.005;
+        check(monteCarlo(blind, t, 0.0, o).blindLayers == 1,
+              "tmm-mon: an index-matched layer cannot be stopped optically");
+        check(monteCarlo(metal, t, 0.0, o).quartzLayers == 1,
+              "tmm-mon: an absorbing layer falls back to the crystal");
+        o.monitor = FilmMonitor::Both;
+        const ToleranceResult rbb = monteCarlo(blind, t, 0.0, o);
+        check(rbb.blindLayers == 0 && rbb.quartzLayers == 1,
+              "tmm-mon: Both sends the blind layer to the crystal");
+        o.monitorLambda_nm = 0.0;
+        check(!monteCarlo(fn, t, 0.0, o).valid,
+              "tmm-mon: a monitor wavelength is required");
+    }
+
     // ── (15) 多層・斜入射でもエネルギー保存 (無損失) ─────────────────────
     {
         std::vector<FilmLayer> ls;

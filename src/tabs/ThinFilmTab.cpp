@@ -389,10 +389,53 @@ const bool s_i18n = [] {
               "The random seed is fixed, so identical settings give identical "
               "results.");
     I18n::reg("tfc_mfg_unwired",
-              "▸ 成膜法・モニタリング・層間の誤差相関はモンテカルロに未反映 (未実装)。",
-              "▸ The deposition process, the monitoring method and the "
-              "layer-to-layer error correlation are not used by the Monte Carlo "
-              "yet (not implemented).");
+              "▸ 成膜法の選択はモンテカルロに反映されません (未実装)。膜厚誤差は"
+              "装置の実績値を入れてください。",
+              "▸ The deposition process is not used by the Monte Carlo (not "
+              "implemented). Enter the thickness error your coater achieves.");
+    I18n::reg("tfc_mon_lam", "モニタ波長", "Monitor wavelength");
+    I18n::reg("tfc_mon_lam_unit", "nm (空欄 = λ₀)", "nm (blank = λ₀)");
+    I18n::reg("tfc_mon_sig", "透過率の読みの誤差", "Transmittance reading error");
+    I18n::reg("tfc_mon_sig_unit", "% (1σ, 絶対値)", "% (1σ, absolute)");
+    I18n::reg("tfc_mon_note",
+              "▸ 水晶振動子は上の「膜厚誤差」で各層を止めます。光学モニタは"
+              "基板側の層から順に、成膜中の膜の透過率 (垂直入射・真空側・裏面反射"
+              "なし) が設計の停止位置に来たところで止めます。前の層の誤差を次の層が"
+              "打ち消すので、膜厚の誤差が大きくてもモニタ波長の特性は保たれやすく"
+              "なります。膜厚誤差・系統誤差・相関は光学モニタの層には効きません。"
+              "併用は、設計値で見積もった誤差の小さい方を層ごとに選びます。"
+              "モニタ波長で吸収のある層は常に水晶振動子で止めます。屈折率の"
+              "ばらつき、モニタ波長の誤差と帯域幅は含みません。",
+              "▸ The quartz crystal stops every layer with the thickness error "
+              "above. The optical monitor works up from the substrate and stops "
+              "each layer when the transmittance of the growing film (normal "
+              "incidence from vacuum, no back-surface reflection) reaches its "
+              "design stop position. The next layer cancels the error of the "
+              "previous one, so the response at the monitor wavelength tends to "
+              "survive even large thickness errors. The thickness error, drift "
+              "and correlation do not act on optically stopped layers. “Both” "
+              "picks, layer by layer, the method with the smaller error "
+              "estimated from the design. Layers that absorb at the monitor "
+              "wavelength are always stopped by the crystal. Index scatter and "
+              "the monitor's wavelength error and bandwidth are not included.");
+    I18n::reg("tfc_yield_opt",
+              "[前提: 光学モニタ λm = %1 nm, 読みの誤差 1σ = %2% / 光学 %3 層・"
+              "水晶 %4 層 / 膜厚誤差の実効値 %5%]",
+              "[assumed: optical monitor λm = %1 nm, reading error 1 sigma = "
+              "%2% / %3 optical, %4 quartz layers / rms thickness error %5%]");
+    I18n::reg("tfc_yield_qpart", " [水晶の層: 膜厚誤差 1σ = %1%",
+              " [quartz layers: thickness error 1 sigma = %1%");
+    I18n::reg("tfc_yield_blind",
+              " ※ %1 層は信号がほとんど動かず、この波長では止め時が決まりません "
+              "(モニタ波長を変えるか「併用」にしてください)。",
+              " Note: the signal of %1 layer(s) barely moves, so they cannot be "
+              "stopped at this wavelength (change the monitor wavelength or use "
+              "“Both”).");
+    I18n::reg("tfc_mon_fail",
+              "歩留まり — (計算できない: モニタ波長か読みの誤差が不正、または"
+              "その波長に材料データが無い)",
+              "Yield — (cannot compute: invalid monitor wavelength or reading "
+              "error, or no material data at that wavelength)");
     I18n::reg("tfc_btn_recipe", "📄 成膜レシピ書出 (装置向け)",
               "📄 Export deposition recipe (for the coater)");
     I18n::reg("tfc_btn_sens", "📊 感度解析", "📊 Sensitivity analysis");
@@ -1457,10 +1500,23 @@ QWidget *ThinFilmTab::buildMfgPage()
     m_monitoring = segRow(monRow, { I18n::tr("tfc_mon_quartz"),
                                     I18n::tr("tfc_mon_optical"),
                                     I18n::tr("tfc_mon_both") },
-                          1, s);                 // 既定 "optical"
-    // モニタリング方式による誤差の違いは未実装
-    for (QAbstractButton *b : m_monitoring->buttons()) tabhelp::markNotImplemented(b, I18n::tr(tabhelp::notimpl::kEngine));
+                          0, s);   // 既定 "quartz" (従来の計算そのもの)
     s->form()->addRow(I18n::tr("tfc_monitor"), monRow);
+    auto *mlRow = new QHBoxLayout();
+    m_monLambda = numEdit(QString(), 70, s);
+    m_monSigma  = numEdit(QStringLiteral("0.1"), 60, s);
+    mlRow->addWidget(m_monLambda);
+    mlRow->addWidget(new QLabel(I18n::tr("tfc_mon_lam_unit"), s));
+    mlRow->addSpacing(12);
+    mlRow->addWidget(new QLabel(I18n::tr("tfc_mon_sig"), s));
+    mlRow->addWidget(m_monSigma);
+    mlRow->addWidget(new QLabel(I18n::tr("tfc_mon_sig_unit"), s));
+    mlRow->addStretch(1);
+    s->form()->addRow(I18n::tr("tfc_mon_lam"), mlRow);
+    // 水晶振動子では使わない欄なので、選んでいる間は触れないようにする
+    m_monLambda->setEnabled(false);
+    m_monSigma->setEnabled(false);
+    s->vbox()->addWidget(noteLabel(I18n::tr("tfc_mon_note"), s));
 
     auto *mcRow = new QHBoxLayout();
     m_mcButton = new QPushButton(I18n::tr("tfc_run_mc"), s);
@@ -1471,8 +1527,8 @@ QWidget *ThinFilmTab::buildMfgPage()
 
     auto *yRow = new QHBoxLayout();
     m_yieldBadge = makeBadge(I18n::tr("tfc_yield_pending"), "", s);
-    yRow->addWidget(m_yieldBadge);
-    yRow->addStretch(1);
+    m_yieldBadge->setWordWrap(true);   // 前提と注記が長いので折り返す
+    yRow->addWidget(m_yieldBadge, 1);
     s->vbox()->addLayout(yRow);
     m_sensitiveLabel = hintLabel(I18n::tr("tfc_sens_na"), s);
     s->vbox()->addWidget(m_sensitiveLabel);
@@ -1492,13 +1548,20 @@ QWidget *ThinFilmTab::buildMfgPage()
 
     connect(m_mcButton, &QPushButton::clicked, this, &ThinFilmTab::runMonteCarlo);
     // 誤差設定を変えたら前回の歩留まりは無効 (実行結果でないものを残さない)
-    connect(m_thickErr, &QLineEdit::editingFinished, this, [this] {
+    const auto stale = [this] {
         m_yieldBadge->setText(I18n::tr("tfc_yield_pending"));
         m_yieldBadge->setStyleSheet(badgeCss(""));
-    });
-    connect(m_systematic, &QCheckBox::toggled, this, [this] {
-        m_yieldBadge->setText(I18n::tr("tfc_yield_pending"));
-        m_yieldBadge->setStyleSheet(badgeCss(""));
+    };
+    for (QLineEdit *e : { m_thickErr, m_correlation, m_monLambda, m_monSigma })
+        connect(e, &QLineEdit::textEdited, this, stale);
+    for (QCheckBox *c : { m_systematic, m_correlated })
+        connect(c, &QCheckBox::toggled, this, stale);
+    connect(m_monitoring, &QButtonGroup::idToggled, this,
+            [this, stale](int id, bool on) {
+        if (!on) return;
+        m_monLambda->setEnabled(id != 0);
+        m_monSigma->setEnabled(id != 0);
+        stale();
     });
 
     v->addStretch(1);
@@ -2470,6 +2533,16 @@ void ThinFilmTab::runMonteCarlo()
         o.correlation = (cOk) ? std::min(std::max(rho, 0.0), 1.0) : 0.5;
     }
 
+    o.monitor = optics::FilmMonitor(qBound(0, m_monitoring->checkedId(), 2));
+    const bool optical = (o.monitor != optics::FilmMonitor::Quartz);
+    if (optical) {
+        const QString lt = m_monLambda->text().trimmed();
+        bool lOk = true, nOk = false;
+        o.monitorLambda_nm = lt.isEmpty() ? lambda0() : lt.toDouble(&lOk);
+        o.sigmaSignal = m_monSigma->text().trimmed().toDouble(&nOk) / 100.0;
+        if (!lOk || !nOk) o.sigmaSignal = -1.0;   // 不正な入力 → 計算しない
+    }
+
     // 1000 試行 × 数十波長で数百 ms 程度 (43 層で実測 ~0.2 s)。
     // 進行中であることを砂時計カーソルで示す。
     QApplication::setOverrideCursor(Qt::WaitCursor);
@@ -2477,19 +2550,33 @@ void ThinFilmTab::runMonteCarlo()
     QApplication::restoreOverrideCursor();
 
     if (!r.valid) {
-        m_yieldBadge->setText(I18n::tr("tfc_yield_fail"));
+        m_yieldBadge->setText(I18n::tr(optical ? "tfc_mon_fail"
+                                               : "tfc_yield_fail"));
         m_yieldBadge->setStyleSheet(badgeCss("err"));
         return;
     }
     // 歩留まりは σ・系統誤差・相関の 3 つの前提で変わる。数字だけ出すと
     // 別の前提で出した値と見分けが付かないので、必ず前提を併記する。
-    QString model = I18n::tr("tfc_yield_model")
-                        .arg(QString::number(o.sigmaRel * 100.0, 'g', 3));
-    if (o.systematic) model += I18n::tr("tfc_yield_sys");
-    model += (o.correlation > 0.0)
-                 ? I18n::tr("tfc_yield_corr")
-                       .arg(QString::number(o.correlation, 'g', 3))
-                 : I18n::tr("tfc_yield_indep");
+    QString model;
+    if (optical)
+        model = I18n::tr("tfc_yield_opt")
+                    .arg(QString::number(o.monitorLambda_nm, 'g', 6),
+                         QString::number(o.sigmaSignal * 100.0, 'g', 3),
+                         QString::number(r.opticalLayers),
+                         QString::number(r.quartzLayers),
+                         QString::number(r.thickRms * 100.0, 'g', 3));
+    // 膜厚で止めた層があるときだけ、その誤差の前提を書く
+    if (!optical || r.quartzLayers > 0) {
+        model += I18n::tr(optical ? "tfc_yield_qpart" : "tfc_yield_model")
+                     .arg(QString::number(o.sigmaRel * 100.0, 'g', 3));
+        if (o.systematic) model += I18n::tr("tfc_yield_sys");
+        model += (o.correlation > 0.0)
+                     ? I18n::tr("tfc_yield_corr")
+                           .arg(QString::number(o.correlation, 'g', 3))
+                     : I18n::tr("tfc_yield_indep");
+    }
+    if (r.blindLayers > 0)
+        model += I18n::tr("tfc_yield_blind").arg(r.blindLayers);
     // 公称設計が許容内に入っていないなら、歩留まりが低い原因は製造誤差では
     // なく設計そのもの。σ を下げても上がらないので、そう書く
     // (「歩留まり 0%」だけだと製造の問題に見える)。

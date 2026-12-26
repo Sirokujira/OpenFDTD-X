@@ -672,6 +672,123 @@ OptimizeResult optimizeThickness(const StackAtLambda &stack,
     return out;
 }
 
+// ── 光学モニタ ──────────────────────────────────────────────────────────────
+namespace {
+
+// 下の膜の上に屈折率 n の層を積むときの透過率 T(ψ) = K/(a + b·cosψ),
+// ψ = 2δ − φ。B, C は下にある膜と基板の特性行列の積 (垂直入射・入射側は真空)
+struct MonitorTrace {
+    double K = 0, a = 0, b = 0, phi = 0;
+    double T(double psi) const { return K / (a + b * std::cos(psi)); }
+};
+
+MonitorTrace monitorTrace(const cd &B, const cd &C, double n, double nsub)
+{
+    // 分母 η0·B' + C' = P·cosδ + i·Q·sinδ  (η0 = 1)
+    const cd P = B + C, Q = C / n + n * B;
+    MonitorTrace m;
+    m.K = 4.0 * nsub;
+    m.a = 0.5 * (std::norm(P) + std::norm(Q));
+    const double u = 0.5 * (std::norm(P) - std::norm(Q));
+    const double v = std::imag(P * std::conj(Q));
+    m.b = std::hypot(u, v);
+    m.phi = std::atan2(v, u);
+    return m;
+}
+
+// 停止点 psi0 から eps の符号の向きへ進んで、信号が |eps| だけ離れる最初の
+// 位相差 (0..π)。離れないなら π を返して *found = false
+double monitorOvershoot(const MonitorTrace &m, double psi0, double eps,
+                        bool *found)
+{
+    *found = true;
+    if (eps == 0.0) return 0.0;
+    const double dir = (eps > 0.0) ? 1.0 : -1.0;
+    const double T0 = m.T(psi0);
+    double best = 2.0 * kPi;
+    for (double s : { -1.0, 1.0 }) {
+        const double Tt = T0 + s * std::fabs(eps);
+        if (!(Tt > 0.0) || !(m.b > 0.0)) continue;
+        const double c = (m.K / Tt - m.a) / m.b;
+        if (!(std::fabs(c) <= 1.0)) continue;
+        for (double r : { std::acos(c), -std::acos(c) }) {
+            double x = std::fmod(dir * (r - psi0), 2.0 * kPi);
+            if (x < 0.0) x += 2.0 * kPi;
+            best = std::min(best, x);
+        }
+    }
+    if (best > kPi) { *found = false; return kPi; }
+    return best;
+}
+
+void stackUp(cd &B, cd &C, const FilmLayer &L, double d_nm, double lambda_nm)
+{
+    const cd N(L.n, -L.k);
+    const cd delta = (2.0 * kPi * d_nm / lambda_nm) * N;
+    const cd co = std::cos(delta), si = std::sin(delta), i(0.0, 1.0);
+    const cd nb = co * B + (i * si / N) * C;
+    const cd nc = (i * N * si) * B + co * C;
+    B = nb;
+    C = nc;
+}
+
+bool monitorable(const StackSample &s, double lambda_nm)
+{
+    if (!(lambda_nm > 0.0) || !(s.nsub > 0.0) || s.ksub < 0.0) return false;
+    for (const FilmLayer &L : s.layers)
+        if (!(L.n > 0.0) || L.k < 0.0 || !(L.d_nm >= 0.0)) return false;
+    return true;
+}
+
+// 吸収が無視できず、信号の振れが 1/T の正弦にならない層か
+bool absorbingAt(const FilmLayer &L, double lambda_nm)
+{
+    return 4.0 * kPi * L.k * L.d_nm / lambda_nm > 0.01;
+}
+
+} // namespace
+
+std::vector<double> opticalMonitorRun(const StackSample &design,
+                                      double lambdaM_nm,
+                                      const std::vector<double> &eps,
+                                      const std::vector<char> &byThickness,
+                                      const std::vector<double> &scale,
+                                      int *blind)
+{
+    std::vector<double> d;
+    const size_t n = design.layers.size();
+    if (blind) *blind = 0;
+    if (!monitorable(design, lambdaM_nm) || eps.size() != n
+        || byThickness.size() != n || scale.size() != n)
+        return d;
+    d.assign(n, 0.0);
+    // 設計どおりに積んだ膜 (d) と、実際に積んだ膜 (a) を基板側から並べて追う
+    const cd Ns(design.nsub, -design.ksub);
+    cd Bd(1.0, 0.0), Cd = Ns, Ba = Bd, Ca = Ns;
+    for (size_t jj = n; jj-- > 0; ) {
+        const FilmLayer &L = design.layers[jj];
+        if (byThickness[jj]) {
+            d[jj] = L.d_nm * scale[jj];
+        } else {
+            const double toPhase = 4.0 * kPi * L.n / lambdaM_nm;   // 2δ / d
+            const MonitorTrace td = monitorTrace(Bd, Cd, L.n, design.nsub);
+            const MonitorTrace ta = monitorTrace(Ba, Ca, L.n, design.nsub);
+            const double psi = toPhase * L.d_nm - td.phi;
+            // 同じ位置に来るまでの厚さの差。1 周期の中で近い方を取る
+            const double shift = std::remainder(ta.phi - td.phi, 2.0 * kPi);
+            bool found = true;
+            const double over = monitorOvershoot(ta, psi, eps[jj], &found);
+            if (!found && blind) ++*blind;
+            d[jj] = std::max(0.0, L.d_nm
+                                + (shift + (eps[jj] < 0.0 ? -over : over))
+                                      / toPhase);
+        }
+        stackUp(Bd, Cd, L, L.d_nm, lambdaM_nm);
+        stackUp(Ba, Ca, L, d[jj], lambdaM_nm);
+    }
+    return d;
+}
+
 // ── 製造誤差モンテカルロ ────────────────────────────────────────────────────
 ToleranceResult monteCarlo(const StackAtLambda &stack,
                            const std::vector<TargetBand> &targets,
@@ -690,6 +807,46 @@ ToleranceResult monteCarlo(const StackAtLambda &stack,
     if (!(m0 == m0)) return out;
     out.meritNominal = m0;
     out.nominalPass = nominalOk;
+
+    // ── 光学モニタ / 併用の準備 ──
+    const bool optical = (opt.monitor != FilmMonitor::Quartz);
+    const size_t nL = size_t(g.nLayers);
+    StackSample design;
+    std::vector<char> byThickness(nL, 0);
+    std::vector<double> eps(nL, 0.0);
+    double errSum = 0.0;
+    size_t errCount = 0;
+    if (optical) {
+        if (!(opt.sigmaSignal >= 0.0) || !(opt.monitorLambda_nm > 0.0)
+            || !stack(opt.monitorLambda_nm, design)
+            || design.layers.size() != nL
+            || !monitorable(design, opt.monitorLambda_nm))
+            return out;
+        const double lm = opt.monitorLambda_nm;
+        const double sQ = opt.sigmaRel * (opt.systematic ? std::sqrt(2.0) : 1.0);
+        cd B(1.0, 0.0), C(design.nsub, -design.ksub);
+        for (size_t jj = nL; jj-- > 0; ) {
+            const FilmLayer &L = design.layers[jj];
+            if (absorbingAt(L, lm)) {
+                byThickness[jj] = 1;
+            } else {
+                const MonitorTrace tr = monitorTrace(B, C, L.n, design.nsub);
+                const double toPhase = 4.0 * kPi * L.n / lm;
+                const double psi = toPhase * L.d_nm - tr.phi;
+                bool f1 = true, f2 = true;
+                const double x1 = monitorOvershoot(tr, psi, opt.sigmaSignal, &f1);
+                const double x2 = monitorOvershoot(tr, psi, -opt.sigmaSignal, &f2);
+                // 併用: 設計値で見積もった 1σ の膜厚誤差が小さい方で止める
+                const double eOpt = std::sqrt(0.5 * (x1 * x1 + x2 * x2)) / toPhase;
+                if (opt.monitor == FilmMonitor::Both && sQ * L.d_nm < eOpt)
+                    byThickness[jj] = 1;
+                else if (!f1 || !f2)
+                    ++out.blindLayers;
+            }
+            stackUp(B, C, L, L.d_nm, lm);
+        }
+        for (char q : byThickness) (q ? out.quartzLayers : out.opticalLayers)++;
+    }
 
     Gauss gauss(opt.seed);
     std::vector<double> scale(size_t(g.nLayers), 1.0);
@@ -716,6 +873,20 @@ ToleranceResult monteCarlo(const StackAtLambda &stack,
             const double e = opt.sigmaRel * (wc * shared + wi * zi);
             scale[size_t(j)] = std::max(0.0, 1.0 + common + e);
         }
+        if (optical) {
+            for (double &v : eps) v = opt.sigmaSignal * gauss();
+            const std::vector<double> d = opticalMonitorRun(
+                design, opt.monitorLambda_nm, eps, byThickness, scale);
+            if (d.size() != nL) return out;
+            for (size_t j = 0; j < nL; ++j) {
+                const double d0 = design.layers[j].d_nm;
+                scale[j] = (d0 > 0.0) ? d[j] / d0 : 1.0;
+                if (d0 > 0.0) {
+                    errSum += (scale[j] - 1.0) * (scale[j] - 1.0);
+                    ++errCount;
+                }
+            }
+        }
         bool inTol = false;
         const double m = meritOf(g, targets, aoi_deg, scale, &inTol);
         if (!(m == m)) return out;
@@ -730,6 +901,7 @@ ToleranceResult monteCarlo(const StackAtLambda &stack,
     out.used      = int(g.lambda.size());
     out.yield     = double(passed) / double(opt.trials);
     out.meritMean = sum / double(opt.trials);
+    if (errCount) out.thickRms = std::sqrt(errSum / double(errCount));
     // 90 パーセンタイル (最近傍順位法)
     {
         const size_t idx = size_t(std::min<double>(double(merits.size()) - 1.0,
