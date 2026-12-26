@@ -47,12 +47,15 @@ std::vector<double> convolve(const std::vector<double> &x,
 }
 
 // [f1, f2] の帯域エネルギー (片側スペクトルの |X|² 合計)。
+// 合計はビンの細かさ (= FFT 長) に比例するので、2 本を比べるときは必ず同じ
+// minLength を渡して FFT 長を揃える (揃えないと、長さが 2 の冪をまたぐ組で
+// 比が 3 dB 単位でずれる)。
 double bandEnergy(const std::vector<double> &x, double fs, double f1,
-                  double f2)
+                  double f2, std::size_t minLength)
 {
     if (x.empty() || !(fs > 0.0)) return 0.0;
     const AcousticResult<std::vector<std::complex<double>>> sp =
-        realFft(ArrayView<const double>(x));
+        realFft(ArrayView<const double>(x), minLength);
     if (!sp.success()) return 0.0;
     const std::vector<std::complex<double>> &X = sp.value();
     const std::size_t n = X.size();
@@ -104,13 +107,20 @@ deconvolveSourcePulse(ArrayView<const double> rir, double sampleRateHz,
 
     // 音源パルスを同じ時間格子でサンプリングする。t0 を含むので、これで
     // 割ると t0 の遅延も一緒に落ちる (= 直接音が r/c に来る)。
+    // 使うのは注入波形 s(t) = -u·exp(1/2 - u²/2) ではなく、その時間微分。
+    // ソフト音源は連続の式 ∂p/∂t = -ρc²∇·v + q(t)δ(x) に s を q として
+    // 足すので、波動方程式の解は p = q'(t - r/c)/(4πr) — 受音波形は s' に
+    // 比例する。s で割ると h に余分な iω が残り、低域が 6 dB/oct 下がって
+    // 位相が 90 度ずれる。定数倍 (1/σ・格子の係数) はレベル整合が吸収する
+    // ので、無次元の σ s'(t) = (u² - 1)·exp(1/2 - u²/2) を使う。
     std::vector<std::complex<double>> S(N, std::complex<double>(0.0, 0.0));
     for (std::size_t k = 0; k < N; ++k) {
         const double t = double(k) / sampleRateHz;
         const double u = (t - t0S) / sigmaS;
         if (u > 12.0) break;               // 以降は完全に 0 (exp(-72))
         if (u < -12.0) continue;
-        S[k] = std::complex<double>(-u * std::exp(0.5 - 0.5 * u * u), 0.0);
+        S[k] = std::complex<double>((u * u - 1.0) * std::exp(0.5 - 0.5 * u * u),
+                                    0.0);
     }
     std::vector<std::complex<double>> P(N, std::complex<double>(0.0, 0.0));
     for (std::size_t k = 0; k < n; ++k)
@@ -297,8 +307,9 @@ buildHybridRir(const AudioBuffer &fdtdRir, const AudioBuffer &gaRir,
     double gain = 1.0;
     if (cfg.matchLevels) {
         const double f1 = fx * (1.0 - 0.5 * cfg.transitionWidth);
-        const double eLow = bandEnergy(low, fsOut, f1, fx);
-        const double eHigh = bandEnergy(*highIn, fsOut, f1, fx);
+        const std::size_t len = std::max(low.size(), highIn->size());
+        const double eLow = bandEnergy(low, fsOut, f1, fx, len);
+        const double eHigh = bandEnergy(*highIn, fsOut, f1, fx, len);
         if (eLow > 0.0 && eHigh > 0.0) {
             gain = std::sqrt(eHigh / eLow);
         } else {
