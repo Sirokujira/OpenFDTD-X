@@ -124,9 +124,13 @@ Grid buildGrid(const StackAtLambda &stack,
 // 両方省略なら公称膜厚。
 double gridQuantity(const Grid &g, size_t i, const std::vector<TargetBand> &t,
                     double aoi_deg, const std::vector<double> &scale,
-                    const std::vector<double> *absD = nullptr)
+                    const std::vector<double> *absD = nullptr,
+                    const std::vector<double> *nScale = nullptr)
 {
     StackSample s = g.sample[i];
+    if (nScale && nScale->size() == s.layers.size())
+        for (size_t j = 0; j < s.layers.size(); ++j)
+            s.layers[j].n *= (*nScale)[j];
     if (absD && absD->size() == s.layers.size())
         for (size_t j = 0; j < s.layers.size(); ++j)
             s.layers[j].d_nm = (*absD)[j];
@@ -145,13 +149,14 @@ double gridQuantity(const Grid &g, size_t i, const std::vector<TargetBand> &t,
 // 出典 [3] のメリット関数
 double meritOf(const Grid &g, const std::vector<TargetBand> &t, double aoi_deg,
                const std::vector<double> &scale, bool *allInTol,
-               const std::vector<double> *absD = nullptr)
+               const std::vector<double> *absD = nullptr,
+               const std::vector<double> *nScale = nullptr)
 {
     double num = 0.0, den = 0.0;
     bool inTol = true;
     for (size_t i = 0; i < g.lambda.size(); ++i) {
         const TargetBand &tb = t[g.band[i]];
-        const double q = gridQuantity(g, i, t, aoi_deg, scale, absD);
+        const double q = gridQuantity(g, i, t, aoi_deg, scale, absD, nScale);
         if (!(q == q)) { if (allInTol) *allInTol = false;
                          return std::numeric_limits<double>::quiet_NaN(); }
         const double e = (q - tb.goal) / tb.tol;
@@ -753,13 +758,15 @@ std::vector<double> opticalMonitorRun(const StackSample &design,
                                       const std::vector<double> &eps,
                                       const std::vector<char> &byThickness,
                                       const std::vector<double> &scale,
-                                      int *blind)
+                                      int *blind,
+                                      const std::vector<double> *nScale)
 {
     std::vector<double> d;
     const size_t n = design.layers.size();
     if (blind) *blind = 0;
     if (!monitorable(design, lambdaM_nm) || eps.size() != n
-        || byThickness.size() != n || scale.size() != n)
+        || byThickness.size() != n || scale.size() != n
+        || (nScale && nScale->size() != n))
         return d;
     d.assign(n, 0.0);
     // 設計どおりに積んだ膜 (d) と、実際に積んだ膜 (a) を基板側から並べて追う
@@ -767,24 +774,27 @@ std::vector<double> opticalMonitorRun(const StackSample &design,
     cd Bd(1.0, 0.0), Cd = Ns, Ba = Bd, Ca = Ns;
     for (size_t jj = n; jj-- > 0; ) {
         const FilmLayer &L = design.layers[jj];
+        FilmLayer La = L;                       // 実際に積む層
+        const double ns = nScale ? (*nScale)[jj] : 1.0;
+        La.n *= ns;
         if (byThickness[jj]) {
             d[jj] = L.d_nm * scale[jj];
         } else {
             const double toPhase = 4.0 * kPi * L.n / lambdaM_nm;   // 2δ / d
             const MonitorTrace td = monitorTrace(Bd, Cd, L.n, design.nsub);
-            const MonitorTrace ta = monitorTrace(Ba, Ca, L.n, design.nsub);
+            const MonitorTrace ta = monitorTrace(Ba, Ca, La.n, design.nsub);
             const double psi = toPhase * L.d_nm - td.phi;
             // 同じ位置に来るまでの厚さの差。1 周期の中で近い方を取る
             const double shift = std::remainder(ta.phi - td.phi, 2.0 * kPi);
             bool found = true;
             const double over = monitorOvershoot(ta, psi, eps[jj], &found);
             if (!found && blind) ++*blind;
-            d[jj] = std::max(0.0, L.d_nm
+            d[jj] = std::max(0.0, L.d_nm / ns
                                 + (shift + (eps[jj] < 0.0 ? -over : over))
-                                      / toPhase);
+                                      / (toPhase * ns));
         }
         stackUp(Bd, Cd, L, L.d_nm, lambdaM_nm);
-        stackUp(Ba, Ca, L, d[jj], lambdaM_nm);
+        stackUp(Ba, Ca, La, d[jj], lambdaM_nm);
     }
     return d;
 }
@@ -795,11 +805,15 @@ ToleranceResult monteCarlo(const StackAtLambda &stack,
                            double aoi_deg, const ToleranceOptions &opt)
 {
     ToleranceResult out;
-    if (!finiteAngle(aoi_deg) || opt.trials <= 0 || opt.sigmaRel < 0.0)
+    if (!finiteAngle(aoi_deg) || opt.trials <= 0 || opt.sigmaRel < 0.0
+        || !(opt.sigmaIndex >= 0.0))
         return out;
     const Grid g = buildGrid(stack, targets);
     out.skipped = g.skipped;
     if (!g.ok || g.nLayers < 0) return out;
+
+    if (!opt.indexGroup.empty() && opt.indexGroup.size() != size_t(g.nLayers))
+        return out;
 
     bool nominalOk = false;
     const double m0 = meritOf(g, targets, aoi_deg, std::vector<double>(),
@@ -823,7 +837,9 @@ ToleranceResult monteCarlo(const StackAtLambda &stack,
             || !monitorable(design, opt.monitorLambda_nm))
             return out;
         const double lm = opt.monitorLambda_nm;
-        const double sQ = opt.sigmaRel * (opt.systematic ? std::sqrt(2.0) : 1.0);
+        double sQ = opt.sigmaRel * (opt.systematic ? std::sqrt(2.0) : 1.0);
+        // 幾何膜厚で止める層は、屈折率のずれがそのまま光学膜厚の誤差になる
+        if (opt.sigmaIndex > 0.0) sQ = std::hypot(sQ, opt.sigmaIndex);
         cd B(1.0, 0.0), C(design.nsub, -design.ksub);
         for (size_t jj = nL; jj-- > 0; ) {
             const FilmLayer &L = design.layers[jj];
@@ -860,6 +876,9 @@ ToleranceResult monteCarlo(const StackAtLambda &stack,
     const bool   corr = (rho > 0.0);
     const double wc = corr ? std::sqrt(rho) : 0.0;          // 共通成分の重み
     const double wi = corr ? std::sqrt(1.0 - rho) : 1.0;    // 独立成分の重み
+    std::vector<double> nScale;
+    if (opt.sigmaIndex > 0.0) nScale.assign(nL, 1.0);
+    const std::vector<double> *pn = nScale.empty() ? nullptr : &nScale;
     for (int t = 0; t < opt.trials; ++t) {
         // 系統誤差 = 全層共通のレートドリフト (ランダム誤差と同じ 1σ)
         const double common = opt.systematic ? opt.sigmaRel * gauss() : 0.0;
@@ -873,10 +892,17 @@ ToleranceResult monteCarlo(const StackAtLambda &stack,
             const double e = opt.sigmaRel * (wc * shared + wi * zi);
             scale[size_t(j)] = std::max(0.0, 1.0 + common + e);
         }
+        for (size_t j = 0; j < nScale.size(); ++j) {
+            size_t first = j;                    // 同じ材料番号の最初の層
+            if (!opt.indexGroup.empty())
+                for (first = 0; opt.indexGroup[first] != opt.indexGroup[j]; ) ++first;
+            nScale[j] = (first < j) ? nScale[first]
+                                    : std::max(0.01, 1.0 + opt.sigmaIndex * gauss());
+        }
         if (optical) {
             for (double &v : eps) v = opt.sigmaSignal * gauss();
             const std::vector<double> d = opticalMonitorRun(
-                design, opt.monitorLambda_nm, eps, byThickness, scale);
+                design, opt.monitorLambda_nm, eps, byThickness, scale, nullptr, pn);
             if (d.size() != nL) return out;
             for (size_t j = 0; j < nL; ++j) {
                 const double d0 = design.layers[j].d_nm;
@@ -888,7 +914,7 @@ ToleranceResult monteCarlo(const StackAtLambda &stack,
             }
         }
         bool inTol = false;
-        const double m = meritOf(g, targets, aoi_deg, scale, &inTol);
+        const double m = meritOf(g, targets, aoi_deg, scale, &inTol, nullptr, pn);
         if (!(m == m)) return out;
         merits.push_back(m);
         sum += m;

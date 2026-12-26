@@ -153,6 +153,8 @@ private:
     // 製造・誤差
     QButtonGroup *m_deposition;
     QLineEdit    *m_thickErr;
+    QLineEdit    *m_indexErr = nullptr;      // 屈折率のばらつき 1σ [%]
+    QCheckBox    *m_indexCommon = nullptr;   // 同じ材料の層は同じずれ
     QCheckBox    *m_systematic;
     QCheckBox    *m_correlated;
     QLineEdit    *m_correlation = nullptr;   // 相関係数 ρ (0..1)

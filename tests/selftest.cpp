@@ -9198,6 +9198,116 @@ static void testThinFilmStack()
         o.monitorLambda_nm = 0.0;
         check(!monteCarlo(fn, t, 0.0, o).valid,
               "tmm-mon: a monitor wavelength is required");
+
+        // ── 屈折率のばらつき ──
+        // 読みの誤差が無ければ、どの層も極値 (四分の一波長の整数倍) で止まる。
+        // つまり屈折率がどれだけずれても n·d は設計のまま
+        {
+            std::vector<double> ns(n, 1.0);
+            for (std::size_t j = 0; j < n; ++j) ns[j] = 1.0 + 0.01 * (int(j % 5) - 2);
+            eps.assign(n, 0.0);
+            const std::vector<double> dn =
+                opticalMonitorRun(fp, lm, eps, none, one, nullptr, &ns);
+            double off = dn.size() == n ? 0.0 : 1.0;
+            for (std::size_t j = 0; j < dn.size(); ++j)
+                off = std::max(off, std::fabs(dn[j] * ns[j] - fp.layers[j].d_nm));
+            check(off < 1e-9, "tmm-mon: the monitor keeps n d when the index is off");
+        }
+        // 四分の一波長でない膜: 止まる位置は「最大と最小の間のどこか」が設計と
+        // 同じ。1/T は厚さの正弦なので、位相 0・π/2・π の 3 点の filmResponse
+        // だけから振れの中の位置 (−1..1) を出して、停止の計算と独立に比べる
+        {
+            StackSample s;
+            s.nsub = nS;
+            s.layers = { { 1.46, 0.0, 61.0 }, { 2.35, 0.0, 83.0 }, { 1.8, 0.0, 47.0 },
+                         { 2.35, 0.0, 29.0 } };
+            const std::vector<double> ns = { 1.02, 0.97, 1.03, 0.98 };
+            const std::vector<double> ds = opticalMonitorRun(
+                s, lm, std::vector<double>(4, 0.0), std::vector<char>(4, 0),
+                std::vector<double>(4, 1.0), nullptr, &ns);
+            std::vector<FilmLayer> act = s.layers;
+            for (std::size_t j = 0; j < 4 && ds.size() == 4; ++j) {
+                act[j].n *= ns[j];
+                act[j].d_nm = ds[j];
+            }
+            const auto place = [&](const std::vector<FilmLayer> &all, std::size_t j) {
+                std::vector<FilmLayer> ls(all.begin() + long(j), all.end());
+                const auto inv = [&](double d) { ls[0].d_nm = d; return 1.0 / T(ls).T; };
+                const double q = lm / (8.0 * ls[0].n), here = inv(all[j].d_nm);
+                const double y0 = inv(0.0), y1 = inv(q), y2 = inv(2.0 * q);
+                const double mid = 0.5 * (y0 + y2);
+                return (here - mid) / std::hypot(0.5 * (y0 - y2), y1 - mid);
+            };
+            double worst2 = ds.size() == 4 ? 0.0 : 1.0, moved = 0.0;
+            for (std::size_t j = 0; j < 4 && ds.size() == 4; ++j) {
+                worst2 = std::max(worst2, std::fabs(place(act, j) - place(s.layers, j)));
+                moved = std::max(moved, std::fabs(ds[j] * ns[j] - s.layers[j].d_nm));
+            }
+            check(worst2 < 1e-9 && moved > 0.1,
+                  qPrintable(QString("tmm-index: off quarter-wave, layers stop at the "
+                                     "design place in the swing (%1)").arg(worst2)));
+        }
+        // 単層の歩留まりは閉形式 (許容に入る |δn| の確率) と比べる
+        {
+            const StackAtLambda one1 = [&](double, StackSample &s) {
+                s = StackSample(); s.nsub = nS;
+                s.layers.push_back({ nH, 0.0, lm / (4.0 * nH) });
+                return true;
+            };
+            // 四分の一波長層の R = ((nS − n²)/(nS + n²))²。n が 1σ ずれた点の R を
+            // 許容の端にすると、合格は |z| < 約 1 = 68.3%
+            const double sg = 0.01;
+            const auto Rq = [&](double q) {
+                const double r = (nS - q * q) / (nS + q * q);
+                return r * r;
+            };
+            std::vector<TargetBand> tr(1);
+            tr[0].lam0_nm = tr[0].lam1_nm = lm; tr[0].samples = 1;
+            tr[0].q = Quantity::R; tr[0].goal = Rq(nH); tr[0].weight = 1.0;
+            tr[0].tol = 0.5 * (Rq(nH * (1 + sg)) - Rq(nH * (1 - sg)));
+            ToleranceOptions oi;
+            oi.trials = 20000; oi.sigmaIndex = sg; oi.sigmaSignal = 0.0;
+            oi.monitor = FilmMonitor::Optical; oi.monitorLambda_nm = lm;
+            const ToleranceResult ri = monteCarlo(one1, tr, 0.0, oi);
+            check(ri.valid && std::fabs(ri.yield - 0.6827) < 0.015
+                      && std::fabs(ri.thickRms / sg - 1.0) < 0.05,
+                  qPrintable(QString("tmm-index: single-layer yield %1 is the 1 sigma "
+                                     "probability").arg(ri.yield)));
+        }
+        // フィルタ: 膜厚が完全でも屈折率のずれで水晶の歩留まりは落ち、
+        // 光学モニタは補う
+        ToleranceOptions ox;
+        ox.trials = 400; ox.sigmaRel = 0.0; ox.sigmaIndex = 0.01;
+        ox.monitorLambda_nm = lm; ox.sigmaSignal = 0.0;
+        const ToleranceResult xq = monteCarlo(fn, t, 0.0, ox);
+        ox.monitor = FilmMonitor::Optical;
+        const ToleranceResult xo = monteCarlo(fn, t, 0.0, ox);
+        check(xq.valid && xo.valid && xq.yield < 0.6 && xo.yield > 0.9,
+              qPrintable(QString("tmm-index: the monitor makes up for the index "
+                                 "(quartz %1, optical %2)").arg(xq.yield).arg(xo.yield)));
+        ox.monitor = FilmMonitor::Both;
+        ox.sigmaSignal = 0.001; ox.sigmaIndex = 0.2;   // 膜厚誤差は 0 のまま
+        check(monteCarlo(fn, t, 0.0, ox).opticalLayers == int(n),
+              "tmm-index: Both counts the index against the crystal");
+        // 全層を同じ材料番号にすると、全層の n が同じ比率 = 波長をずらしたのとほぼ
+        // 同じで、独立なずれとは違う結果になる。番号の付け方 (値) には依らない
+        ox.monitor = FilmMonitor::Quartz;
+        ox.sigmaIndex = 0.01;
+        std::vector<int> ga, gb;
+        for (std::size_t j = 0; j < n; ++j) {
+            const bool hi = fp.layers[j].n == nH;
+            ga.push_back(hi ? 0 : 1); gb.push_back(hi ? 7 : -3);
+        }
+        ox.indexGroup = ga;
+        const ToleranceResult g1 = monteCarlo(fn, t, 0.0, ox);
+        ox.indexGroup = gb;
+        const ToleranceResult g2 = monteCarlo(fn, t, 0.0, ox);
+        check(g1.valid && g1.meritMean == g2.meritMean && g1.meritMean > xq.meritMean,
+              "tmm-index: one deviation per material shifts the filter more");
+        ox.indexGroup.pop_back();
+        check(!monteCarlo(fn, t, 0.0, ox).valid, "tmm-index: group size is checked");
+        ox.indexGroup.clear(); ox.sigmaIndex = -0.1;
+        check(!monteCarlo(fn, t, 0.0, ox).valid, "tmm-index: negative scatter rejected");
     }
 
     // ── (15) 多層・斜入射でもエネルギー保存 (無損失) ─────────────────────

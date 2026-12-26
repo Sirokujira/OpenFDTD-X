@@ -346,6 +346,31 @@ const bool s_i18n = [] {
               "leaving the box unchecked) and rho = 1 means every layer takes "
               "the same relative error (a pure rate drift). The systematic "
               "error is a separate common drift added on top.");
+    I18n::reg("tfc_indexerr", "屈折率のばらつき", "Index scatter");
+    I18n::reg("tfc_indexerr_unit", "% (1σ, 相対値)", "% (1σ, relative)");
+    I18n::reg("tfc_index_common", "同じ材料の層は共通", "Shared by layers of one material");
+    I18n::reg("tfc_index_note",
+              "▸ 屈折率のばらつきは、各層の n を全波長で同じ比率だけ変えます "
+              "(分散の形と消衰係数は設計のまま)。「共通」は材料ごとに 1 つのずれ "
+              "(成膜条件のずれ)、外すと層ごとに独立です。水晶振動子は幾何膜厚で"
+              "止めるので光学膜厚がずれ、光学モニタは膜厚で補います。装置の実績値を"
+              "入れてください。0 なら考えません。",
+              "▸ Index scatter changes n of each layer by the same ratio at every "
+              "wavelength (the shape of the dispersion and the extinction stay as "
+              "designed). “Shared” uses one deviation per material (a shift of the "
+              "process); otherwise every layer is independent. The quartz crystal "
+              "stops at the geometric thickness, so the optical thickness is off; "
+              "the optical monitor makes up for it with the thickness. Enter the "
+              "value your coater achieves; 0 leaves it out.");
+    I18n::reg("tfc_index_bad",
+              "歩留まり — (計算できない: 屈折率のばらつきは 0 以上の数で入れて"
+              "ください)",
+              "Yield — (cannot compute: the index scatter must be a number, "
+              "0 or more)");
+    I18n::reg("tfc_yield_index_c", " [屈折率のばらつき 1σ = %1% / 同じ材料は共通]",
+              " [index scatter 1 sigma = %1% / shared per material]");
+    I18n::reg("tfc_yield_index_i", " [屈折率のばらつき 1σ = %1% / 層ごとに独立]",
+              " [index scatter 1 sigma = %1% / layers independent]");
     I18n::reg("tfc_yield_model", "[前提: 膜厚誤差 1σ = %1%",
               "[assumed: thickness error 1 sigma = %1%");
     I18n::reg("tfc_yield_sys", " + 系統ドリフト", " + systematic drift");
@@ -406,8 +431,8 @@ const bool s_i18n = [] {
               "打ち消すので、膜厚の誤差が大きくてもモニタ波長の特性は保たれやすく"
               "なります。膜厚誤差・系統誤差・相関は光学モニタの層には効きません。"
               "併用は、設計値で見積もった誤差の小さい方を層ごとに選びます。"
-              "モニタ波長で吸収のある層は常に水晶振動子で止めます。屈折率の"
-              "ばらつき、モニタ波長の誤差と帯域幅は含みません。",
+              "モニタ波長で吸収のある層は常に水晶振動子で止めます。"
+              "モニタ波長の誤差と帯域幅は含みません。",
               "▸ The quartz crystal stops every layer with the thickness error "
               "above. The optical monitor works up from the substrate and stops "
               "each layer when the transmittance of the growing film (normal "
@@ -418,8 +443,8 @@ const bool s_i18n = [] {
               "and correlation do not act on optically stopped layers. “Both” "
               "picks, layer by layer, the method with the smaller error "
               "estimated from the design. Layers that absorb at the monitor "
-              "wavelength are always stopped by the crystal. Index scatter and "
-              "the monitor's wavelength error and bandwidth are not included.");
+              "wavelength are always stopped by the crystal. The "
+              "monitor's wavelength error and bandwidth are not included.");
     I18n::reg("tfc_yield_opt",
               "[前提: 光学モニタ λm = %1 nm, 読みの誤差 1σ = %2% / 光学 %3 層・"
               "水晶 %4 層 / 膜厚誤差の実効値 %5%]",
@@ -1561,6 +1586,17 @@ QWidget *ThinFilmTab::buildMfgPage()
     s->form()->addRow(cRow);
     s->vbox()->addWidget(noteLabel(I18n::tr("tfc_corr_note"), s));
 
+    auto *nRow = new QHBoxLayout();
+    m_indexErr = numEdit(QStringLiteral("0"), 70, s);
+    m_indexCommon = makeCheck(I18n::tr("tfc_index_common"), true, s);
+    nRow->addWidget(m_indexErr);
+    nRow->addWidget(new QLabel(I18n::tr("tfc_indexerr_unit"), s));
+    nRow->addSpacing(12);
+    nRow->addWidget(m_indexCommon);
+    nRow->addStretch(1);
+    s->form()->addRow(I18n::tr("tfc_indexerr"), nRow);
+    s->vbox()->addWidget(noteLabel(I18n::tr("tfc_index_note"), s));
+
     auto *monRow = new QHBoxLayout();
     monRow->setSpacing(4);
     m_monitoring = segRow(monRow, { I18n::tr("tfc_mon_quartz"),
@@ -1618,9 +1654,9 @@ QWidget *ThinFilmTab::buildMfgPage()
         m_yieldBadge->setText(I18n::tr("tfc_yield_pending"));
         m_yieldBadge->setStyleSheet(badgeCss(""));
     };
-    for (QLineEdit *e : { m_thickErr, m_correlation, m_monLambda, m_monSigma })
+    for (QLineEdit *e : { m_thickErr, m_correlation, m_indexErr, m_monLambda, m_monSigma })
         connect(e, &QLineEdit::textEdited, this, stale);
-    for (QCheckBox *c : { m_systematic, m_correlated })
+    for (QCheckBox *c : { m_systematic, m_correlated, m_indexCommon })
         connect(c, &QCheckBox::toggled, this, stale);
     connect(m_monitoring, &QButtonGroup::idToggled, this,
             [this, stale](int id, bool on) {
@@ -2657,6 +2693,25 @@ void ThinFilmTab::runMonteCarlo()
         o.correlation = (cOk) ? std::min(std::max(rho, 0.0), 1.0) : 0.5;
     }
 
+    bool ixOk = false;
+    const QString ixText = m_indexErr->text().trimmed();
+    const double ixPct = ixText.isEmpty() ? 0.0 : ixText.toDouble(&ixOk);
+    if (!(ixText.isEmpty() || ixOk) || !(ixPct >= 0.0) || !std::isfinite(ixPct)) {
+        m_yieldBadge->setText(I18n::tr("tfc_index_bad"));
+        m_yieldBadge->setStyleSheet(badgeCss("err"));
+        return;
+    }
+    o.sigmaIndex = ixPct / 100.0;
+    if (m_indexCommon->isChecked()) {
+        // 計算に入る層 (有効な層) と同じ並びの材料番号
+        QStringList ids;
+        for (const StackLayer &L : m_stack) {
+            if (!L.enabled) continue;
+            if (!ids.contains(L.mat)) ids << L.mat;
+            o.indexGroup.push_back(int(ids.indexOf(L.mat)));
+        }
+    }
+
     o.monitor = optics::FilmMonitor(qBound(0, m_monitoring->checkedId(), 2));
     const bool optical = (o.monitor != optics::FilmMonitor::Quartz);
     if (optical) {
@@ -2699,6 +2754,10 @@ void ThinFilmTab::runMonteCarlo()
                            .arg(QString::number(o.correlation, 'g', 3))
                      : I18n::tr("tfc_yield_indep");
     }
+    if (o.sigmaIndex > 0.0)
+        model += I18n::tr(o.indexGroup.empty() ? "tfc_yield_index_i"
+                                               : "tfc_yield_index_c")
+                     .arg(QString::number(ixPct, 'g', 3));
     if (r.blindLayers > 0)
         model += I18n::tr("tfc_yield_blind").arg(r.blindLayers);
     // 公称設計が許容内に入っていないなら、歩留まりが低い原因は製造誤差では
