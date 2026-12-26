@@ -25408,8 +25408,8 @@ static void testBessel()
         for (double x = 0.0; x <= 6.0; x += 0.125)
             worst = std::max(worst, std::fabs(bessel::jn(n, x) - series(n, x)));
     check(worst < 1e-14, "bessel: matches the power series for x <= 6, n = 0..3");
-    check(bessel::j0(0.0) == 1.0 && std::fabs(bessel::j1(0.0)) < 1e-17,
-          "bessel: J0(0) = 1, J1(0) = 0");
+    check(bessel::j0(0.0) == 1.0 && bessel::j1(0.0) == 0.0 && bessel::jn(4, 0.0) == 0.0,
+          "bessel: J0(0) = 1, Jn(0) = 0 exactly");
     check(std::fabs(bessel::jn(-3, 7.5) + bessel::jn(3, 7.5)) < 1e-15,
           "bessel: J(-n) = (-1)^n J(n)");
 

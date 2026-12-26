@@ -15,6 +15,9 @@ const double kPi = 3.14159265358979323846;
 double jn(int n, double x)
 {
     if (!std::isfinite(x)) return std::numeric_limits<double>::quiet_NaN();
+    // 原点は厳密に決まる (台形則だと cos の和の丸めが 1e-17 級で残り、
+    // 処理系の libm によって J₁(0) が 0 にならない — macOS CI で発見)
+    if (x == 0.0) return n == 0 ? 1.0 : 0.0;
     // 分割数: 誤差項 J_{N−|n|}(x) が無視できるよう、次数を引数より十分上に取る
     const int an = std::abs(n);
     const int N = 2 * static_cast<int>(std::ceil(std::fabs(x))) + 2 * an + 64;
