@@ -156,6 +156,8 @@ private:
     QCheckBox    *m_correlated;
     QLineEdit    *m_correlation = nullptr;   // 相関係数 ρ (0..1)
     QButtonGroup *m_monitoring;
+    QLineEdit    *m_monLambda = nullptr;     // モニタ波長 [nm] (空欄 = λ₀)
+    QLineEdit    *m_monSigma  = nullptr;     // 透過率の読みの誤差 [%]
     QPushButton  *m_mcButton;
     QLabel       *m_yieldBadge;
     QLabel       *m_sensitiveLabel;

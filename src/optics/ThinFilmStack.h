@@ -230,6 +230,39 @@ OptimizeResult optimizeThickness(const StackAtLambda &stack,
                                  const std::vector<double> &d0_nm,
                                  const OptimizeOptions &opt);
 
+// ── 膜厚の止め方 (モニタリング) ─────────────────────────────────────────────
+// 水晶振動子: 層ごとの膜厚を測って止める。誤差は膜厚の相対値 σ
+//   (ToleranceOptions の sigmaRel / systematic / correlation)。
+// 光学モニタ: 成膜中の膜を通る単色光 λm の透過率 T を見て止める。前の層の
+//   誤差が次の層の信号に現れるので、次の層が自動的に打ち消す
+//   (四分の一波長層で極値に合わせるのが turning value monitoring:
+//    H. A. Macleod, Optica Acta 19, 1-28 (1972))。
+// 併用: 層ごとに、設計値で見積もった誤差の小さい方で止める。
+//
+// 光学モニタのモデル (垂直入射・真空側から・基板は半無限で裏面反射なし):
+//   無吸収の層を厚さ d だけ積むと、δ = 2πnd/λm として
+//       1/T ∝ a + b·cos(2δ − φ)
+//   と厳密に書ける (特性行列から。a, b, φ は下にある膜だけで決まる)。
+//   信号の振れの中での位置 2δ − φ が設計と同じになった所を「正しい停止点」と
+//   する。四分の一波長の積層では極値、それ以外の厚さでは振れに対する相対
+//   レベルになる。実際の停止は、信号がその値から |ε| だけ離れた所
+//   (ε = σT·z、z ~ N(0,1)、前後どちらへ外れるかは ε の符号)。極値では信号の
+//   傾きが 0 なので、同じ σT でも膜厚の誤差は √ε で効く。
+// 含めないもの: 屈折率のばらつき、λm の誤差と帯域幅、信号のドリフト。
+enum class FilmMonitor { Quartz = 0, Optical = 1, Both = 2 };
+
+// 光学モニタで全層を積んだときの膜厚 [nm] (入射側 → 基板側。layers と同順)。
+// eps は層ごとの信号のずれ (T の絶対値)。byThickness[j] が真の層は信号では
+// 止めず、設計膜厚 × scale[j] にする。blind には、信号がどこまで積んでも
+// |ε| だけ動かず止め時が決まらなかった層の数を返す (そこは四分の一波長
+// ぶん外れた扱い)。入力が不正なら空を返す。
+std::vector<double> opticalMonitorRun(const StackSample &design,
+                                      double lambdaM_nm,
+                                      const std::vector<double> &eps,
+                                      const std::vector<char> &byThickness,
+                                      const std::vector<double> &scale,
+                                      int *blind = nullptr);
+
 struct ToleranceOptions {
     int      trials     = 1000;
     double   sigmaRel   = 0.005;   // 膜厚のランダム誤差 1σ (相対値)
@@ -249,6 +282,14 @@ struct ToleranceOptions {
     // 完全に一致する (既定を変えない — selftest でビット一致を検証)。
     // `systematic` は「これとは別に足す共通ドリフト」で、従来のまま。
     double   correlation = 0.0;    // 0..1
+
+    // 膜厚の止め方。Quartz (既定) は従来の計算そのもの。Optical では上の
+    // sigmaRel / systematic / correlation は効かない (成膜レートに依らない)。
+    // ただし λm で吸収のある層 (4πkd/λm > 0.01) は信号の振れで止められない
+    // ので、水晶振動子で止める
+    FilmMonitor monitor = FilmMonitor::Quartz;
+    double   monitorLambda_nm = 0.0;   // モニタ波長 λm (Optical / Both で必須)
+    double   sigmaSignal = 0.001;      // 透過率の読みの誤差 1σ (絶対値)
 };
 
 struct ToleranceResult {
@@ -263,6 +304,12 @@ struct ToleranceResult {
     bool   nominalPass  = false;
     double meritMean    = 0.0;
     double meritP90     = 0.0;   // 90 パーセンタイル
+    // 以下は Optical / Both のときだけ入る
+    int    opticalLayers = 0;    // 信号で止めた層の数
+    int    quartzLayers  = 0;    // 膜厚で止めた層の数
+    int    blindLayers   = 0;    // 設計どおり積んでも 1σ の読みの誤差で
+                                 // 止め時が決まらない層の数
+    double thickRms      = 0.0;  // 膜厚の相対誤差の二乗平均 (全層・全試行)
 };
 
 // 製造誤差モンテカルロ。合格判定は「全ターゲット帯域の全サンプル点で
