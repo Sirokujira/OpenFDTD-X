@@ -56,7 +56,9 @@ bool isConductor(const Project &p, int materialId)
     if (materialId == 1) return true;   // PEC
     const int idx = materialId - 2;     // material テーブルは id 2 から
     if (idx < 0 || idx >= p.materials().size()) return false;
-    return p.materials()[idx].esgm > 0.0;
+    // 損失のある誘電体 (tanδ を σ にした基板など、高々 0.1 S/m 台) は導体では
+    // ない。σ > 0 だけで分けると、基板そのものが導体の棒になってしまう。
+    return p.materials()[idx].esgm >= 1.0;
 }
 
 // 導体の導電率 [S/m]。PEC は有限値を持たないので、.ofe の conductorsigma
@@ -148,7 +150,7 @@ CircuitInput CircuitIO::peecText(const Project &p)
             .arg(skippedShape);
     if (skippedMaterial > 0)
         r.warnings << QStringLiteral(
-            "導体でない形状 %1 個を除外しました (材料が PEC でも σ>0 でもない)")
+            "導体でない形状 %1 個を除外しました (材料が PEC でも 1 S/m 以上でもない)")
             .arg(skippedMaterial);
 
     // ── ポート ──
@@ -174,7 +176,7 @@ CircuitInput CircuitIO::peecText(const Project &p)
     if (bars.isEmpty()) {
         r.reason = QStringLiteral(
             "導体形状がありません。ジオメトリタブで直方体を置き、材料を "
-            "PEC か導電率 σ>0 のものにしてください。");
+            "PEC か導電率 1 S/m 以上のものにしてください。");
         return r;
     }
     if (ports.isEmpty()) {
@@ -195,6 +197,7 @@ CircuitInput CircuitIO::peecText(const Project &p)
     if (c.peecCapacitance) out << "capacitance = 1\n";
     if (c.peecSkinEffect)  out << "skineffect = 1\n";
     if (c.peecRetardation) out << "retardation = 1\n";
+    if (c.peecSpice)       out << "spice = 1\n";
     out << nodes.text();
     for (const Bar &b : bars)
         out << "bar = " << num(b.a[0]) << " " << num(b.a[1]) << " " << num(b.a[2])
@@ -207,7 +210,8 @@ CircuitInput CircuitIO::peecText(const Project &p)
     const double f0 = std::max(1e-30, c.fmin_Hz);
     const double f1 = std::max(f0, c.fmax_Hz);
     out << "frequency = " << num(f0) << " " << num(f1) << " "
-        << std::max(0, c.fdiv) << "\n";
+        << std::max(0, c.fdiv)
+        << (c.fLog && c.fdiv > 0 && f1 > f0 ? " log" : "") << "\n";
     out << "end\n";
 
     r.text = text;
@@ -250,7 +254,7 @@ CircuitInput CircuitIO::femText(const Project &p)
     if (conductors.isEmpty()) {
         r.reason = QStringLiteral(
             "導体形状がありません。ジオメトリタブで直方体を置き、材料を "
-            "PEC か導電率 σ>0 のものにしてください。");
+            "PEC か導電率 1 S/m 以上のものにしてください。");
         return r;
     }
 

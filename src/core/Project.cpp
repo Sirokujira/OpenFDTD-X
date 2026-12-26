@@ -22,10 +22,200 @@ bool ofd::isValidPowerSweepRange(double pmin_W, double pmax_W)
 // ── 光ドメイン: RCWA 層スタックの妥当性 ─────────────────────────────────────
 bool ofd::isValidRcwaLayer(const RcwaLayer &layer)
 {
-    return std::isfinite(layer.eps1) && layer.eps1 > 0.0 &&
-           std::isfinite(layer.eps2) && layer.eps2 > 0.0 &&
+    // 実部が負 (金属) は損失 (虚部 > 0) があるときだけ受け付ける。
+    // カーネルは「実部も虚部もゼロ」と「負の虚部 (利得)」だけを弾く。
+    auto epsOk = [](double re, double im) {
+        return std::isfinite(re) && std::isfinite(im) && im >= 0.0 &&
+               (re > 0.0 || im > 0.0);
+    };
+    return epsOk(layer.eps1, layer.eps1i) && epsOk(layer.eps2, layer.eps2i) &&
            std::isfinite(layer.fill) && layer.fill >= 0.0 && layer.fill <= 1.0 &&
+           std::isfinite(layer.fill_y) && layer.fill_y >= 0.0 && layer.fill_y <= 1.0 &&
            std::isfinite(layer.thickness_nm) && layer.thickness_nm >= 0.0;
+}
+
+bool ofd::isValidRcwaPole(const RcwaPole &pole, int nLayers)
+{
+    return pole.layer >= 1 && pole.layer <= nLayers &&
+           (pole.side == 1 || pole.side == 2) &&
+           std::isfinite(pole.einf) && std::isfinite(pole.ae_rad_s) &&
+           std::isfinite(pole.be_rad_s) && pole.be_rad_s >= 0.0 &&
+           std::isfinite(pole.ce_rad_s) && pole.ce_rad_s >= 0.0;
+}
+
+bool ofd::isValidRcwaConfig(const QVector<RcwaLayer> &layers,
+                            const QVector<RcwaPole> &poles)
+{
+    if (!isValidRcwaStack(layers)) return false;
+    for (const RcwaPole &q : poles)
+        if (!isValidRcwaPole(q, layers.size())) return false;
+    return true;
+}
+
+bool ofd::isValidRcwaIncidence(double theta_deg, double phi_deg)
+{
+    return std::isfinite(theta_deg) && std::isfinite(phi_deg) &&
+           theta_deg > -90.0 && theta_deg < 90.0;
+}
+
+bool ofd::rcwaWritesIncidence(double theta_deg, double phi_deg, bool planewaveEnabled)
+{
+    return planewaveEnabled || theta_deg != 0.0 || phi_deg != 0.0;
+}
+
+bool ofd::rcwaNeeds2D(bool rcwa2d, const QVector<RcwaLayer> &layers)
+{
+    if (rcwa2d) return true;
+    for (const RcwaLayer &l : layers)
+        if (l.fill_y < 1.0) return true;
+    return false;
+}
+
+bool ofd::rcwaNeeds2D(const OpticalOpts &o)
+{
+    return rcwaNeeds2D(o.rcwa2d, o.rcwaLayerList) || !o.rcwaShapes.isEmpty();
+}
+
+bool ofd::isValidRcwaShape(const RcwaShape &shape, int nLayers,
+                           double periodX_nm, double periodY_nm)
+{
+    const double ry = (shape.ellipse || shape.rect) ? shape.ry_nm : shape.rx_nm;
+    return shape.layer >= 2 && shape.layer <= nLayers - 1 &&
+           std::isfinite(shape.cx_nm) && std::isfinite(shape.cy_nm) &&
+           std::isfinite(shape.rx_nm) && std::isfinite(ry) &&
+           shape.rx_nm > 0.0 && ry > 0.0 &&
+           shape.rx_nm <= periodX_nm && ry <= periodY_nm;
+}
+
+bool ofd::isValidRcwaRaster(int raster)
+{
+    return raster >= 4 && raster <= 1024;
+}
+
+bool ofd::rcwaLatticeCell(int lattice, double a_nm, double rOverA, int layer,
+                          RcwaLatticeCell *out)
+{
+    if (!out || !std::isfinite(a_nm) || !(a_nm > 0.0) ||
+        !std::isfinite(rOverA) || !(rOverA > 0.0) || rOverA > 1.0)
+        return false;
+    const double r = rOverA * a_nm;
+    const double s3 = std::sqrt(3.0);
+    auto circle = [layer, r](double cx, double cy) {
+        RcwaShape sh;
+        sh.layer = layer;
+        sh.cx_nm = cx; sh.cy_nm = cy;
+        sh.rx_nm = sh.ry_nm = r;
+        return sh;
+    };
+    RcwaLatticeCell c;
+    switch (lattice) {
+    case 0:   // 三角: 長方形セルの角と中心
+        c.periodX_nm = a_nm;
+        c.periodY_nm = s3 * a_nm;
+        c.shapes = { circle(0.0, 0.0), circle(0.5 * a_nm, 0.5 * s3 * a_nm) };
+        break;
+    case 1:   // 正方: 中心
+        c.periodX_nm = c.periodY_nm = a_nm;
+        c.shapes = { circle(0.5 * a_nm, 0.5 * a_nm) };
+        break;
+    case 2: { // ハニカム: 三角格子の各点に y 方向に d = a/√3 離れた 2 点
+        const double d = a_nm / s3;
+        const double yc = 0.5 * s3 * a_nm;
+        c.periodX_nm = a_nm;
+        c.periodY_nm = s3 * a_nm;
+        // (0, −d/2) は周期で (0, Λy − d/2) に折り返して表のセル内に置く
+        c.shapes = { circle(0.0, 0.5 * d), circle(0.0, c.periodY_nm - 0.5 * d),
+                     circle(0.5 * a_nm, yc - 0.5 * d),
+                     circle(0.5 * a_nm, yc + 0.5 * d) };
+        break;
+    }
+    default:
+        return false;
+    }
+    *out = c;
+    return true;
+}
+
+// セルの周期と形状を o の RCWA 設定へ反映する (対象層の形状だけ置き換える)
+static int applyRcwaCell(OpticalOpts &o, int layer, const RcwaLatticeCell &c)
+{
+    if (layer < 2 || layer > o.rcwaLayerList.size() - 1)
+        return 2;
+    o.rcwaPeriodX = c.periodX_nm;
+    o.rcwaPeriodY = c.periodY_nm;
+    o.rcwa2d = true;
+    QVector<RcwaShape> kept;
+    for (const RcwaShape &sh : o.rcwaShapes)
+        if (sh.layer != layer) kept.push_back(sh);
+    o.rcwaShapes = kept + c.shapes;
+    return 0;
+}
+
+int ofd::applyRcwaLattice(OpticalOpts &o, int layer)
+{
+    RcwaLatticeCell c;
+    if (!rcwaLatticeCell(o.phcLattice, o.phcA_nm, o.phcRoverA, layer, &c))
+        return 1;
+    return applyRcwaCell(o, layer, c);
+}
+
+bool ofd::rcwaMetaCell(int metaShape, double period_nm, double diameter_nm,
+                       double crossL_nm, double crossW_nm, int layer,
+                       RcwaLatticeCell *out)
+{
+    // NaN は比較がすべて偽になるので、正の条件の否定で弾く
+    if (!out || !std::isfinite(period_nm) || !(period_nm > 0.0)) return false;
+    RcwaShape sh;
+    sh.layer = layer;
+    sh.cx_nm = sh.cy_nm = 0.5 * period_nm;
+    RcwaLatticeCell c;
+    c.periodX_nm = c.periodY_nm = period_nm;
+    if (metaShape == 0 || metaShape == 1) {
+        if (!(diameter_nm > 0.0 && diameter_nm <= period_nm)) return false;
+        sh.rx_nm = sh.ry_nm = 0.5 * diameter_nm;
+        c.shapes = { sh };
+    } else if (metaShape == 2) {
+        if (!(crossW_nm > 0.0 && crossW_nm <= crossL_nm && crossL_nm <= period_nm))
+            return false;
+        sh.rect = true;
+        sh.rx_nm = crossL_nm; sh.ry_nm = crossW_nm;
+        RcwaShape v = sh;
+        v.rx_nm = crossW_nm; v.ry_nm = crossL_nm;
+        c.shapes = { sh, v };
+    } else {
+        return false;
+    }
+    *out = c;
+    return true;
+}
+
+int ofd::applyRcwaMetasurface(OpticalOpts &o, int layer)
+{
+    RcwaLatticeCell c;
+    if (!rcwaMetaCell(o.metaShape, o.metaPeriod_nm, o.metaDiameter_nm,
+                      o.metaCrossL_nm, o.metaCrossW_nm, layer, &c))
+        return 1;
+    return applyRcwaCell(o, layer, c);
+}
+
+bool ofd::rcwaMetaContrastOk(const OpticalOpts &o, int layer)
+{
+    if (layer < 1 || layer > o.rcwaLayerList.size()) return false;
+    for (const RcwaPole &q : o.rcwaPoles)
+        if (q.layer == layer) return true;
+    const RcwaLayer &l = o.rcwaLayerList[layer - 1];
+    return o.metaShape == 1 ? l.eps1 < l.eps2 : l.eps1 > l.eps2;
+}
+
+bool ofd::isValidRcwaOptions(const OpticalOpts &o)
+{
+    if (!isValidRcwaConfig(o.rcwaLayerList, o.rcwaPoles)) return false;
+    if (!isValidRcwaRaster(o.rcwaRaster)) return false;
+    for (const RcwaShape &s : o.rcwaShapes)
+        if (!isValidRcwaShape(s, o.rcwaLayerList.size(), o.rcwaPeriodX,
+                              o.rcwaPeriodY))
+            return false;
+    return true;
 }
 
 bool ofd::isValidRcwaStack(const QVector<RcwaLayer> &layers)
@@ -199,6 +389,13 @@ void Project::clear()
     // ポート定義 / フォトニックネットリストは既定行に戻す
     m_circuitPorts = defaultCircuitPorts();
     m_photonicNet = defaultPhotonicNetlist();
+    // 抽出設定・基板・散乱スイープ・モニター一覧も持ち越さない
+    m_circuit = CircuitOpts{};
+    m_circuitBoard = CircuitBoard{};
+    m_circuitSpice = CircuitSpice{};
+    m_scattering = ScatteringOpts{};
+    m_monitors = defaultMonitors(m_domain);
+    m_analysisGroups = defaultAnalysisGroups(m_domain);
     m_extraLines.clear();
     m_ofdxExtra = QJsonObject();
     m_filePath.clear();

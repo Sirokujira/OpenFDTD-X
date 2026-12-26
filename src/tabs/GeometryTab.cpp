@@ -2,6 +2,7 @@
 #include "GeometryTab.h"
 #include "../core/Project.h"
 #include "../io/MeshImporter.h"
+#include "../io/CadConverter.h"
 #include "../core/MeshRefine.h"
 #include "../io/Voxelizer.h"
 #include "../io/MeshProjection.h"
@@ -19,12 +20,18 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QHash>
+#include <QInputDialog>
 #include <QHBoxLayout>
+#include <QIcon>
+#include <QPixmap>
+#include <QSet>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
 #include <QMessageBox>
+#include <QProcess>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QDialog>
@@ -33,10 +40,14 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QTableWidget>
+#include <QTemporaryDir>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <memory>
 
 using namespace ofd;
 
@@ -56,14 +67,59 @@ const Tr kTr[] = {
     { "geoc_fmt_cad", "CAD (B-rep):", "CAD (B-rep):" },
     { "geoc_fmt_mesh", "メッシュ:", "Mesh:" },
     { "geoc_fmt_eda", "2D/EDA:", "2D/EDA:" },
-    { "geoc_cad_hint",
-      "▸ STEP/IGES など B-rep CAD の実取込は未実装 — 現在取込できるのは "
-      "STL / OBJ / PLY です (STEP/IGES 等の B-rep CAD は OCCT 連携が要るため未対応)。",
-      "▸ Importing STEP/IGES and other B-rep CAD is not implemented yet — "
-      "STL, OBJ and PLY can be imported (B-rep CAD such as STEP/IGES needs "
-      "support is planned)." },
-    { "geoc_file_ph", "例: antenna.stl (STL / OBJ / PLY を取込可)",
-      "e.g. antenna.stl (STL / OBJ / PLY)" },
+    { "geoc_cad_hint_ok",
+      "▸ STEP / IGES / BREP は変換ツール ofdx_step2mesh で三角形にしてから"
+      "取り込みます。部品名とアセンブリの経路を残し、長さはファイルの単位から"
+      "m へ換算します。Parasolid / SAT / 3MF は未対応です。",
+      "▸ STEP / IGES / BREP files are turned into triangles by the "
+      "ofdx_step2mesh converter first. Part names and the assembly path are "
+      "kept, and lengths are converted from the file's unit to metres. "
+      "Parasolid, SAT and 3MF are not supported." },
+    { "geoc_cad_hint_none",
+      "▸ STEP / IGES / BREP の取込には変換ツール ofdx_step2mesh が要りますが、"
+      "見つかりません。cmake に -DBUILD_STEP2MESH=ON を付けてビルドするか "
+      "(OpenCASCADE が必要)、環境変数 OFDX_STEP2MESH に実行ファイルのパスを"
+      "設定してください。STL / OBJ / PLY はそのまま取り込めます。",
+      "▸ Importing STEP / IGES / BREP needs the ofdx_step2mesh converter, "
+      "which was not found. Build with -DBUILD_STEP2MESH=ON (OpenCASCADE "
+      "required) or point the OFDX_STEP2MESH environment variable at the "
+      "executable. STL / OBJ / PLY can be imported as they are." },
+    { "geoc_cad_running", "%1 を変換中…", "Converting %1…" },
+    { "geoc_cad_cancel", "中止", "Cancel" },
+    { "geoc_cad_cancelled", "変換を中止しました (取込済みのモデルは変えていません)。",
+      "Conversion cancelled (the imported model was left unchanged)." },
+    { "geoc_cad_failed", "変換できませんでした: %1", "Conversion failed: %1" },
+    { "geoc_cad_crashed", "変換ツールが異常終了しました。%1",
+      "The converter crashed. %1" },
+    { "geoc_cad_badreport", "変換ツールの応答を読めません (版が合っていない可能性があります)。",
+      "The converter's reply could not be read (its version may not match)." },
+    { "geoc_cad_info",
+      "CAD: ソリッド %1、面だけの部品 %2、ファイルの単位 %3 → m に換算済み",
+      "CAD: %1 solids, %2 surface-only parts, file unit %3, converted to m" },
+    { "geoc_cad_unit_none", "なし (mm とみなす)", "none (taken as mm)" },
+    { "geoc_cad_unit_unknown", "不明", "unknown" },
+    { "geoc_cad_vol",
+      "体積: CAD %1 cm³、三角形化後 %2 cm³ (差 %3 %)",
+      "Volume: CAD %1 cm³, after tessellation %2 cm³ (difference %3 %)" },
+    { "geoc_cad_open",
+      "閉じていない部品があります。内外を決められないため、ボクセル化の結果は正しくない可能性があります。",
+      "Some parts are not closed. Inside and outside are undefined there, so "
+      "the voxelized result may be wrong." },
+    { "geoc_cad_failedfaces",
+      "%1 枚の面を三角形にできませんでした。そこは穴になっています。",
+      "%1 faces could not be tessellated and are holes in the mesh." },
+    { "geoc_prev_parts_fmt", "%1 部品 · 表面積 %2 m²", "%1 parts · area %2 m²" },
+    { "geoc_tess_when",
+      "▸ STEP / IGES / BREP を取り込むときに使います。変えたあとは取り込み直して"
+      "ください。「波長適応」は最高周波数の波長の 1/100 を線形偏差にします。"
+      "「曲率適応細分」を外すと角度偏差を使わず、線形偏差だけで分割します。",
+      "▸ Used when a STEP / IGES / BREP file is imported; import again after "
+      "changing them. \"λ-adaptive\" sets the linear deflection to 1/100 of the "
+      "wavelength at the highest frequency. With curvature-adaptive "
+      "refinement off, the angular deflection is ignored and only the linear "
+      "deflection is used." },
+    { "geoc_file_ph", "例: antenna.step (STEP / IGES / STL / OBJ / PLY)",
+      "e.g. antenna.step (STEP / IGES / STL / OBJ / PLY)" },
 
     // ── マウス操作 / Mouse shortcuts ────────────────────────────────────────
     // 実装済みの操作のみ掲載する (Viewport3D::mouse*Event / wheelEvent 準拠)。
@@ -110,8 +166,7 @@ const Tr kTr[] = {
     { "geoc_tess_curv", "曲率適応細分", "Curvature-adaptive refinement" },
 
     // ── アセンブリツリー / Assembly tree ────────────────────────────────────
-    // STEP の部品階層は取込未実装 (外部 CAD カーネルが必要)。取込済みの
-    // STL があればその実測値を単一部品として表示する。
+    // 取込済みモデルの実測値と部品の階層
     { "geoc_asm_section", "アセンブリツリー / Assembly tree", "Assembly tree" },
     { "geoc_asm_hint",
       "取込済みメッシュの構成を表示します (実測値)。",
@@ -123,11 +178,11 @@ const Tr kTr[] = {
       "\"Import 3D CAD model\" or \"Import preview\" above) and the measured "
       "values will appear here." },
     { "geoc_asm_note",
-      "▸ STEP/IGES の部品階層 (アセンブリ) の取込は外部 CAD カーネルを要する"
-      "ため未実装です。STL / OBJ / PLY は単一メッシュなので 1 部品として表示されます。",
-      "▸ Importing the STEP/IGES part hierarchy needs an external CAD kernel "
-      "and is not implemented. STL / OBJ / PLY are single meshes, so they show "
-      "part." },
+      "▸ STEP / IGES は部品名とアセンブリの階層を表示します。OBJ は g / o / usemtl を"
+      "部品とみなし、STL / PLY は単一メッシュなので 1 部品として表示します。",
+      "▸ STEP / IGES files show their part names and assembly hierarchy. OBJ "
+      "groups (g / o / usemtl) count as parts; STL / PLY are single meshes, "
+      "so they show as one part." },
     { "geoc_asm_root_fmt", "1 mesh · %1 三角形 · 単位=m",
       "1 mesh · %1 triangles · unit=m" },
     { "geoc_asm_tri", "三角形数", "Triangles" },
@@ -141,6 +196,53 @@ const Tr kTr[] = {
     { "geoc_asm_assign", "材質一括割当", "Assign materials in bulk" },
     { "geoc_asm_autoignore", "小部品を自動無視 (<λ/20)",
       "Auto-ignore small parts (<λ/20)" },
+    { "geoc_asm_need_parts", "部品が 2 つ以上あるモデルを取り込むと使えます。",
+      "Available once a model with two or more parts is imported." },
+    { "geoc_asm_assign_tip",
+      "ツリーで選んだ部品に材料を割り当てます。フォルダーを選ぶと中の部品すべて、"
+      "何も選ばなければ全部品が対象です。",
+      "Assigns a material to the parts selected in the tree. A folder stands "
+      "for every part in it; with nothing selected all parts are used." },
+    { "geoc_asm_ignore_tip",
+      "外接直方体の対角線が、解析周波数の上限での波長の 1/20 より小さい部品を"
+      "ボクセル化から外します。",
+      "Leaves out of voxelization the parts whose bounding-box diagonal is "
+      "below 1/20 of the wavelength at the highest analysis frequency." },
+    { "geoc_asm_assign_q", "%1 個の部品に割り当てる材料:",
+      "Material for the %1 selected parts:" },
+    { "geoc_asm_excluded", "ボクセル化しない", "Do not voxelize" },
+    { "geoc_asm_mat_undef", "材料 #%1 (未定義)", "material #%1 (undefined)" },
+    { "geoc_asm_mat_fmt", "材料 #%1", "material #%1" },
+    { "geoc_asm_assigned",
+      "▸ %1 個の部品を「%2」にしました。割当方法は「名前で」です。",
+      "▸ %1 parts set to “%2”. The mapping method is “by name”." },
+    { "geoc_asm_nofreq",
+      "▸ 解析周波数が無いので波長を決められません。全般タブで設定してください。",
+      "▸ There is no analysis frequency, so the wavelength is unknown. Set it "
+      "in the General tab." },
+    { "geoc_asm_ign_none",
+      "▸ λ/20 = %1 mm (%2 GHz、λ = %3 mm) より小さい部品はありません。",
+      "▸ No part is smaller than λ/20 = %1 mm (%2 GHz, λ = %3 mm)." },
+    { "geoc_asm_ign_all",
+      "▸ すべての部品が λ/20 = %1 mm (%2 GHz、λ = %3 mm) より小さいので、"
+      "何も外しませんでした。単位と解析周波数を確かめてください。",
+      "▸ Every part is smaller than λ/20 = %1 mm (%2 GHz, λ = %3 mm), so "
+      "nothing was left out. Check the unit and the analysis frequency." },
+    { "geoc_asm_ign_done",
+      "▸ λ/20 = %1 mm (%2 GHz、λ = %3 mm) より小さい %4 個をボクセル化から"
+      "外しました: %5。λ は背景媒質での値です。狭い隙間や共振をつくる部品は"
+      "小さくても効くので、必要なら「材質一括割当」で戻してください。",
+      "▸ %4 parts smaller than λ/20 = %1 mm (%2 GHz, λ = %3 mm) were left out "
+      "of voxelization: %5. λ is taken in the background medium. Small parts "
+      "that form narrow gaps or resonate still matter; use “Assign materials "
+      "in bulk” to bring them back." },
+    { "geoc_vox_skipped", "ボクセル化しなかった部品: %1",
+      "Parts left out: %1" },
+    { "geoc_vox_all_skipped",
+      "すべての部品が「ボクセル化しない」になっています。部品表で材料番号を"
+      "指定してください。",
+      "Every part is set to “do not voxelize”. Give the parts a material "
+      "number in the parts table." },
 
     // ── 配置・変換 / Placement ──────────────────────────────────────────────
     { "geoc_place_section", "配置・変換 / Placement", "Placement" },
@@ -621,32 +723,41 @@ const Tr kTr[] = {
     { "geoc_xf_rot_unsupported",
       "⚠ この形状は %1 軸回転に未対応 (三角柱/角錐台/円錐台は自軸のみ)",
       "⚠ This shape cannot rotate about %1 (prisms/frusta: own axis only)" },
-    { "geoc_uw_tess", "テセレーション設定 (偏差・角度・品質・並列 / 曲率適応)",
-      "the tessellation settings (deviation, angle, quality, parallel / curvature adaptation)" },
-    { "geoc_map_col_part", "部品 (OBJ の g / o / usemtl)",
-      "Part (OBJ g / o / usemtl)" },
+    { "geoc_map_col_part", "部品 (STEP の部品 / OBJ の g・o・usemtl)",
+      "Part (STEP part / OBJ g, o, usemtl)" },
     { "geoc_map_col_tris", "三角形", "Triangles" },
     { "geoc_map_col_mat",  "材料番号", "Material #" },
     { "geoc_map_none",
-      "▸ 部品分けのあるメッシュ (OBJ の g / o / usemtl) を取り込むと、"
+      "▸ 部品が 2 つ以上あるモデル (STEP / IGES、OBJ の g / o / usemtl) を取り込むと、"
       "部品ごとに材料番号を割り当てられます。STL / PLY と、部品が 1 つしかない "
       "OBJ は分けられないので、下のボクセル化行の材質番号が全体に使われます。",
-      "▸ Import a mesh with parts (OBJ g / o / usemtl) and you can give each "
+      "▸ Import a model with parts (STEP / IGES, or OBJ g / o / usemtl) and you can give each "
       "part its own material number. STL / PLY and single-part OBJ files "
       "cannot be split, so the material number in the voxelize row below is "
       "used for the whole mesh." },
     { "geoc_map_have",
       "▸ %1 個の部品に分かれています。方式を「名前で」にすると、この表の"
-      "材料番号で部品ごとにボクセル化します (方式が「単一材料」なら"
+      "材料番号で部品ごとにボクセル化します。0 の部品は入れません (方式が「単一材料」なら"
       "ボクセル化行の材質番号が全体に使われます)。",
       "▸ Split into %1 parts. With the method set to “by name” each part is "
-      "voxelized with the material number in this table; with “single "
+      "voxelized with the material number in this table (0 leaves it out); with “single "
       "material” the number in the voxelize row is used for everything." },
     { "geoc_map_bycolor_why",
-      "色で分ける方式は、取込側が面の色を保持していないため選べません "
-      "(STL/OBJ/PLY のいずれも色を読み飛ばしています)。",
-      "Mapping by colour is unavailable because the importer does not keep "
-      "face colours (STL / OBJ / PLY colours are skipped)." },
+      "色の付いた部品が 2 つ以上ある STEP / IGES を取り込むと選べます "
+      "(STL / OBJ / PLY の色は読みません)。",
+      "Available after importing a STEP / IGES model with two or more coloured "
+      "parts (colours in STL / OBJ / PLY are not read)." },
+    { "geoc_map_bycolor_tip",
+      "材料番号を 1 つ変えると、同じ色の部品がまとめて変わります。"
+      "ボクセル化しない (0) にした部品は変わりません。",
+      "Changing one material number changes every part of the same colour. "
+      "Parts set to 0 (not voxelized) are left alone." },
+    { "geoc_map_have_color",
+      "▸ 「色から」では、材料番号を 1 つ変えると同じ色の部品がまとめて変わります "
+      "(色は %1 種類、色なしは %2 個)。面ごとに色が違う部品は色なしとして扱います。",
+      "▸ With “from colour”, changing one material number changes every part of "
+      "the same colour (%1 colours, %2 parts without one). Parts whose faces "
+      "differ in colour count as having none." },
     { "geoc_map_manual_why",
       "手動割当は上の部品表そのものです — 方式は「名前で」を選んでください。",
       "Manual assignment is what the parts table above already is - choose "
@@ -1027,11 +1138,20 @@ GeometryTab::GeometryTab(Project *project, QWidget *parent)
     auto *si = new SectionBox(I18n::tr("geoc_import_section"), body);
     addCadImportRows(si);
     auto *importBtn = new QPushButton(I18n::tr("ge_import_btn"), si);
+    m_importButtons << importBtn;
     si->vbox()->addWidget(importBtn);
 
     m_importInfo = new QLabel(I18n::tr("ge_import_hint"), si);
+    m_cadCancel = new QPushButton(I18n::tr("geoc_cad_cancel"), si);
+    m_cadCancel->setVisible(false);
+    connect(m_cadCancel, &QPushButton::clicked, this, [this] {
+        if (!m_cadProc) return;
+        m_cadProc->setProperty("cancelled", true);
+        m_cadProc->kill();
+    });
     m_importInfo->setWordWrap(true);
     si->vbox()->addWidget(m_importInfo);
+    si->vbox()->addWidget(m_cadCancel);
     v->addWidget(si);
 
     // ── CAD パイプライン (モック tabs.jsx の import / voxel / refine 節) ────
@@ -1347,6 +1467,25 @@ QWidget *GeometryTab::buildMouseSection()
     return s;
 }
 
+static QIcon colorSwatch(QRgb c)
+{
+    QPixmap px(12, 12);
+    px.fill(QColor(c));
+    QPainter p(&px);
+    p.setPen(QColor(kMuted));            // 白い部品も見えるように縁を付ける
+    p.drawRect(0, 0, 11, 11);
+    return QIcon(px);
+}
+
+// 取り込めるものだけを並べる (CAD は変換ツール経由)
+static QString modelFilter()
+{
+    QStringList globs;
+    for (const QString &e : MeshImporter::supportedExtensions() + CadConverter::extensions())
+        globs << QStringLiteral("*.") + e;
+    return QStringLiteral("CAD/mesh (%1);;All files (*)").arg(globs.join(QLatin1Char(' ')));
+}
+
 // ── 3Dモデル取込: ファイル行 + 対応形式バッジ + 解説 ────────────────────────
 void GeometryTab::addCadImportRows(SectionBox *s)
 {
@@ -1367,11 +1506,13 @@ void GeometryTab::addCadImportRows(SectionBox *s)
     auto *ch = new QHBoxLayout(cadRow);
     ch->setContentsMargins(0, 0, 0, 0);
     ch->setSpacing(6);
-    // 対応済み (アクセント色) は STL だけ — B-rep CAD 系は全て未対応 (muted)
+    // STEP / IGES / BREP は変換ツールが見つかるときだけ対応済み (アクセント色)
+    const bool haveTool = !CadConverter::toolPath().isEmpty();
+    const auto cadCol = haveTool ? kAcc : kMuted;
     ch->addWidget(makeHint(I18n::tr("geoc_fmt_cad"), cadRow));
-    ch->addWidget(makeBadge("STEP (.stp/.step)", kMuted, cadRow));
-    ch->addWidget(makeBadge("IGES (.igs)", kMuted, cadRow));
-    ch->addWidget(makeBadge("BREP", kMuted, cadRow));
+    ch->addWidget(makeBadge("STEP (.stp/.step)", cadCol, cadRow));
+    ch->addWidget(makeBadge("IGES (.igs)", cadCol, cadRow));
+    ch->addWidget(makeBadge("BREP", cadCol, cadRow));
     ch->addWidget(makeBadge("Parasolid (.x_t)", kMuted, cadRow));
     ch->addWidget(makeBadge("SAT (ACIS)", kMuted, cadRow));
     ch->addStretch(1);
@@ -1393,15 +1534,13 @@ void GeometryTab::addCadImportRows(SectionBox *s)
     meshRow->addStretch(1);
     s->vbox()->addLayout(meshRow);
 
-    s->vbox()->addWidget(makeHint(I18n::tr("geoc_cad_hint"), s));
+    s->vbox()->addWidget(makeHint(I18n::tr(haveTool ? "geoc_cad_hint_ok"
+                                                  : "geoc_cad_hint_none"), s));
 
-    // 参照… は取込ファイル名のみ差し替える (STEP/IGES パースは OCCT 連携で拡張)
+    // 参照… は取込ファイル名のみ差し替える
     connect(browse, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getOpenFileName(
-            this, I18n::tr("geoc_import_section"), {},
-            "CAD/mesh (*.step *.stp *.igs *.iges *.brep *.x_t *.sat *.stl "
-            "*.obj *.ply *.3mf);;"
-            + MeshImporter::fileDialogFilter());
+            this, I18n::tr("geoc_import_section"), {}, modelFilter());
         if (!path.isEmpty()) m_cadFile->setText(path);
     });
 }
@@ -1433,13 +1572,24 @@ QWidget *GeometryTab::buildTessellationSection()
     cr->addWidget(m_tessCurvature);
     cr->addStretch(1);
     s->vbox()->addLayout(cr);
-    s->vbox()->addWidget(tabhelp::unwiredNote(s, I18n::tr("geoc_uw_tess")));   // テセレーション自体が未実装
+    // 品質プリセットは 2 つの偏差へ値を入れるだけ (実際に使う値は常に欄に出る)
+    connect(m_tessQuality, &QButtonGroup::idClicked, this, [this](int id) {
+        static const double kDev[3] = { 0.1, 0.01, 0.002 }, kAng[3] = { 30.0, 15.0, 8.0 };
+        if (id < 3) {
+            m_tessDev->setValue(kDev[id]);
+            m_tessAngle->setValue(kAng[id]);
+        } else {
+            const double lambda = shortestWavelength();
+            if (lambda > 0.0) m_tessDev->setValue(lambda / 100.0 * 1e3);
+        }
+    });
+    connect(m_tessCurvature, &QCheckBox::toggled, m_tessAngle, &QWidget::setEnabled);
+    s->vbox()->addWidget(makeHint(I18n::tr("geoc_tess_when"), s));
     return s;
 }
 
 // ── アセンブリツリー / Assembly tree ───────────────────────────────────────
-// STEP の部品階層取込は外部 CAD カーネルを要するため未実装 (依存は増やさない)。
-// 代わりに **取込済み STL の実測値** を単一部品として出す。未取込のときは
+// 取込済みモデルの実測値と部品 (STEP の階層 / OBJ のグループ) を出す。未取込のときは
 // 空表示 + 「どこから取り込むか」の導線だけを出す (偽のツリーは出さない)。
 QWidget *GeometryTab::buildAssemblySection()
 {
@@ -1451,6 +1601,7 @@ QWidget *GeometryTab::buildAssemblySection()
     m_asmTree->setHeaderHidden(true);
     m_asmTree->setRootIsDecorated(true);
     m_asmTree->setIndentation(16);
+    m_asmTree->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_asmTree->setMaximumHeight(200);
     m_asmTree->setMinimumHeight(140);
     s->vbox()->addWidget(m_asmTree);
@@ -1459,17 +1610,21 @@ QWidget *GeometryTab::buildAssemblySection()
     m_asmNone = makeHint(I18n::tr("geoc_asm_none"), s);
     s->vbox()->addWidget(m_asmNone);
     s->vbox()->addWidget(makeHint(I18n::tr("geoc_asm_note"), s));
-    refreshAssemblyTree();
 
     auto *br = new QHBoxLayout();
-    auto *assignBtn = new QPushButton(I18n::tr("geoc_asm_assign"), s);
-    auto *ignoreBtn = new QPushButton(I18n::tr("geoc_asm_autoignore"), s);
-    tabhelp::markNotImplemented(assignBtn, I18n::tr(tabhelp::notimpl::kData));
-    tabhelp::markNotImplemented(ignoreBtn, I18n::tr(tabhelp::notimpl::kEngine));
-    br->addWidget(assignBtn);
-    br->addWidget(ignoreBtn);
+    m_asmAssign = new QPushButton(I18n::tr("geoc_asm_assign"), s);
+    m_asmIgnore = new QPushButton(I18n::tr("geoc_asm_autoignore"), s);
+    connect(m_asmAssign, &QPushButton::clicked, this,
+            &GeometryTab::chooseMaterialForSelection);
+    connect(m_asmIgnore, &QPushButton::clicked, this, [this] { ignoreSmallParts(); });
+    br->addWidget(m_asmAssign);
+    br->addWidget(m_asmIgnore);
     br->addStretch(1);
     s->vbox()->addLayout(br);
+    m_asmResult = makeHint(QString(), s);
+    m_asmResult->setVisible(false);
+    s->vbox()->addWidget(m_asmResult);
+    refreshAssemblyTree();
     return s;
 }
 
@@ -1626,16 +1781,32 @@ QWidget *GeometryTab::buildMaterialMapSection()
     if (m_mapMethod) {
         const QList<QAbstractButton *> btns = m_mapMethod->buttons();
         if (btns.size() >= 4) {
-            btns[2]->setEnabled(false);
+            btns[2]->setEnabled(false);       // 色のある取込後に選べる
             btns[2]->setToolTip(I18n::tr("geoc_map_bycolor_why"));
             btns[3]->setEnabled(false);
             btns[3]->setToolTip(I18n::tr("geoc_map_manual_why"));
         }
     }
+    connect(m_mapMethod, &QButtonGroup::idToggled, this,
+            [this](int, bool on) { if (on) refreshPartLabels(); });
+    connect(m_p, &Project::changed, this, &GeometryTab::refreshPartLabels);
     // 既定材料を変えたら表の初期値も追従させる (未取込なら何も起きない)
     if (m_mapDefault)
         connect(m_mapDefault, QOverload<int>::of(&QComboBox::currentIndexChanged),
-                this, [this](int) { rebuildPartTable(); });
+                this, [this](int) {
+            // 前の既定値のままの行だけを変える (割り当て済み・除外は残す)
+            const int now = defaultPartMaterial();
+            for (int g = 0; g < m_mapTable->rowCount(); ++g)
+                if (partMaterial(g) == m_mapDefPrev)
+                    m_mapTable->item(g, 2)->setText(QString::number(now));
+            m_mapDefPrev = now;
+        });
+    connect(m_mapTable, &QTableWidget::itemChanged, this,
+            [this](QTableWidgetItem *it) {
+                if (it->column() != 2) return;
+                if (m_mapMethod->checkedId() == 2) linkSameColor(it->row());
+                refreshPartLabels();
+            });
     return s;
 }
 
@@ -1675,6 +1846,7 @@ QWidget *GeometryTab::buildPreviewSection()
     s->vbox()->addLayout(hr);
 
     // 取込実行 = 実際の STL 取込 (io/MeshImporter)
+    m_importButtons << runImport;
     connect(runImport, &QPushButton::clicked, this, &GeometryTab::importStl);
     // 寸法測定 = 取込メッシュの実測値ダイアログ
     connect(measureBtn, &QPushButton::clicked, this,
@@ -2154,16 +2326,116 @@ void GeometryTab::updateRefineBadge()
 
 void GeometryTab::importStl()
 {
+    if (m_cadProc) return;
     const QString path = QFileDialog::getOpenFileName(
-        this, I18n::tr("ge_import_btn"), {}, MeshImporter::fileDialogFilter());
-    if (path.isEmpty()) return;
+        this, I18n::tr("ge_import_btn"), m_cadFile ? m_cadFile->text() : QString(),
+        modelFilter());
+    if (!path.isEmpty()) importModel(path);
+}
 
-    ImportedMesh mesh;
-    QString err;
-    if (!MeshImporter::load(path, mesh, &err)) {
-        m_importInfo->setText("error: " + err);
+void GeometryTab::importModel(const QString &path)
+{
+    if (m_cadProc) return;
+    if (CadConverter::isCadFile(path)) startCadImport(path);
+    else loadMeshFile(path, path);
+}
+
+// ── STEP / IGES / BREP: 外部ツールで OBJ にしてから読む ─────────────────────
+void GeometryTab::startCadImport(const QString &path)
+{
+    const QString tool = CadConverter::toolPath();
+    if (tool.isEmpty()) {
+        m_importInfo->setText(I18n::tr("geoc_cad_hint_none"));
+        emit cadImportFinished(false);
         return;
     }
+    auto dir = std::make_shared<QTemporaryDir>();
+    const QString obj = dir->filePath(QStringLiteral("model.obj"));
+    CadConvertOptions opt;
+    opt.deflectionMm = m_tessDev->value();
+    // 180° = 角度による分割なし
+    opt.angleDeg = m_tessCurvature->isChecked() ? m_tessAngle->value() : 180.0;
+    opt.parallel = m_tessParallel->isChecked();
+
+    m_cadProc = new QProcess(this);
+    for (QPushButton *b : m_importButtons) b->setEnabled(false);
+    m_cadCancel->setVisible(true);
+    m_importInfo->setText(I18n::tr("geoc_cad_running").arg(QFileInfo(path).fileName()));
+
+    QProcess *proc = m_cadProc;
+    auto done = [this, proc, dir, obj, path](const QString &error) {
+        const QByteArray out = proc->readAllStandardOutput();
+        const bool cancelled = proc->property("cancelled").toBool();
+        m_cadProc = nullptr;
+        proc->deleteLater();
+        for (QPushButton *b : m_importButtons) b->setEnabled(true);
+        m_cadCancel->setVisible(false);
+        const CadReport rep = CadConverter::parseReport(out);
+        bool ok = false;
+        if (cancelled)              m_importInfo->setText(I18n::tr("geoc_cad_cancelled"));
+        else if (!error.isEmpty())  m_importInfo->setText(error);
+        else if (!rep.valid)        m_importInfo->setText(I18n::tr("geoc_cad_badreport"));
+        else {
+            // ツールの出力は必ず m。前のモデルの単位や倍率を持ち越さない
+            if (m_placeUnit && m_placeUnit->button(1)) m_placeUnit->button(1)->setChecked(true);
+            if (m_placeScale) m_placeScale->setValue(1.0);
+            ok = loadMeshFile(obj, path, rep.colors);
+            if (ok) m_importInfo->setText(m_importInfo->text() + QLatin1Char('\n')
+                                          + cadSummary(rep));
+        }
+        emit cadImportFinished(ok);
+    };
+    connect(proc, &QProcess::errorOccurred, this, [proc, done](QProcess::ProcessError e) {
+        // 起動できなかったときは finished が来ない
+        if (e == QProcess::FailedToStart)
+            done(I18n::tr("geoc_cad_failed").arg(proc->errorString()));
+    });
+    connect(proc, &QProcess::finished, this, [proc, done](int code, QProcess::ExitStatus st) {
+        const QString why = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+        if (st != QProcess::NormalExit) done(I18n::tr("geoc_cad_crashed").arg(why));
+        else if (code != 0) done(I18n::tr("geoc_cad_failed").arg(
+                 why.isEmpty() ? QStringLiteral("exit %1").arg(code) : why));
+        else done(QString());
+    });
+    proc->start(tool, CadConverter::arguments(path, obj, opt));
+}
+
+// 取り込んだ CAD の内訳。体積は三角形にする前後を並べ、偏差の粗さが見えるようにする
+QString GeometryTab::cadSummary(const CadReport &rep) const
+{
+    const QString unit = rep.unit == QLatin1String("none") ? I18n::tr("geoc_cad_unit_none")
+                       : rep.unit.isEmpty() ? I18n::tr("geoc_cad_unit_unknown") : rep.unit;
+    QStringList l{ I18n::tr("geoc_cad_info").arg(QString::number(rep.solids),
+                                                 QString::number(rep.surfaces), unit) };
+    if (rep.surfaces > 0) {
+        l << I18n::tr("geoc_cad_open");
+    } else if (rep.volumeM3 > 0.0) {
+        const double v = meshVolume(m_rawMesh);
+        l << I18n::tr("geoc_cad_vol").arg(
+            QString::number(rep.volumeM3 * 1e6, 'g', 6), QString::number(v * 1e6, 'g', 6),
+            QString::number((v / rep.volumeM3 - 1.0) * 100.0, 'f', 3));
+    }
+    if (rep.failedFaces > 0) l << I18n::tr("geoc_cad_failedfaces").arg(rep.failedFaces);
+    return l.join(QLatin1Char('\n'));
+}
+
+// file を読む。source は画面に出す元のファイル (CAD では file が一時 OBJ になる)
+bool GeometryTab::loadMeshFile(const QString &file, const QString &source,
+                               const QHash<QString, QRgb> &colors)
+{
+    ImportedMesh mesh;
+    QString err;
+    if (!MeshImporter::load(file, mesh, &err)) {
+        m_importInfo->setText("error: " + err);
+        return false;
+    }
+    if (file != source) {
+        mesh.name = QFileInfo(source).completeBaseName();
+        mesh.sourcePath = source;
+    }
+    if (mesh.hasGroups() && !colors.isEmpty())
+        for (const QString &n : mesh.groupNames)
+            mesh.groupColors << colors.value(n, 0);
 
     // 変換前の生メッシュを保持し、配置・変換 (placement) を適用したものを
     // プレビュー・計測・ボクセル化に使う (恒等変換なら取込そのまま)。
@@ -2174,8 +2446,9 @@ void GeometryTab::importStl()
     // 配置・変換のたびに数え直さない)。
     m_diag = analyzeMesh(m_rawMesh);
     rebuildPartTable();
+    m_asmResult->setVisible(false);      // 前のモデルについての結果
     m_voxBtn->setEnabled(true);
-    if (m_cadFile) m_cadFile->setText(path);
+    if (m_cadFile) m_cadFile->setText(source);
 
     const ImportedMesh &shown = m_lastMesh;   // 配置・変換適用後の実測値
     m_importInfo->setText(QStringLiteral(
@@ -2191,6 +2464,7 @@ void GeometryTab::importStl()
     refreshAssemblyTree();
     refreshHealing();
     applyAutoAxis();      // 主軸検出が ON なら新しいメッシュで求め直す
+    return true;
 }
 
 // ── 配置・変換 (placement) の適用 ──────────────────────────────────────────
@@ -2205,16 +2479,24 @@ void GeometryTab::rebuildPartTable()
 {
     if (!m_mapTable || !m_mapNote) return;
     const bool has = m_lastMesh.hasGroups();
+    QSet<QRgb> kinds;
+    int plain = 0;                       // 色の無い部品
+    for (int g = 0; has && g < m_lastMesh.groupNames.size(); ++g)
+        if (const QRgb c = partColor(g)) kinds.insert(c); else ++plain;
+    const bool colored = has && m_lastMesh.groupNames.size() - plain >= 2;
+    if (QAbstractButton *b = m_mapMethod ? m_mapMethod->button(2) : nullptr) {
+        b->setEnabled(colored);
+        b->setToolTip(I18n::tr(colored ? "geoc_map_bycolor_tip" : "geoc_map_bycolor_why"));
+        if (!colored && b->isChecked()) m_mapMethod->button(1)->setChecked(true);
+    }
     m_mapTable->setVisible(has);
     if (!has) {
         m_mapTable->setRowCount(0);
         m_mapNote->setText(I18n::tr("geoc_map_none"));
         return;
     }
-    // 既定材料コンボの選択 → 材料番号 (表示順は 2 / 1 / 3)
-    const int defMat = (m_mapDefault && m_mapDefault->currentIndex() == 1) ? 1
-                     : (m_mapDefault && m_mapDefault->currentIndex() == 2) ? 3
-                     : 2;
+    const QSignalBlocker block(m_mapTable);
+    const int defMat = m_mapDefPrev = defaultPartMaterial();
     QVector<int> tris(m_lastMesh.groupNames.size(), 0);
     for (int t = 0; t < m_lastMesh.numTriangles; ++t) {
         const int g = m_lastMesh.triGroup[t];
@@ -2224,6 +2506,10 @@ void GeometryTab::rebuildPartTable()
     for (int r = 0; r < m_lastMesh.groupNames.size(); ++r) {
         auto *nm = new QTableWidgetItem(m_lastMesh.groupNames[r]);
         nm->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        if (const QRgb c = partColor(r)) {
+            nm->setIcon(colorSwatch(c));
+            nm->setToolTip(QColor(c).name().toUpper());
+        }
         m_mapTable->setItem(r, 0, nm);
         auto *tc = new QTableWidgetItem(QString::number(tris[r]));
         tc->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
@@ -2233,8 +2519,183 @@ void GeometryTab::rebuildPartTable()
         mt->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
         m_mapTable->setItem(r, 2, mt);
     }
-    m_mapNote->setText(I18n::tr("geoc_map_have")
-                           .arg(m_lastMesh.groupNames.size()));
+    QString note = I18n::tr("geoc_map_have").arg(m_lastMesh.groupNames.size());
+    if (colored)
+        note += QLatin1Char('\n') + I18n::tr("geoc_map_have_color")
+                    .arg(QString::number(kinds.size()), QString::number(plain));
+    m_mapNote->setText(note);
+}
+
+bool GeometryTab::perPartMode() const
+{
+    const int id = m_mapMethod ? m_mapMethod->checkedId() : 0;
+    return id == 1 || id == 2;
+}
+
+QRgb GeometryTab::partColor(int part) const
+{
+    return m_lastMesh.groupColors.value(part, 0);
+}
+
+// 「色から」: 行の材料を同じ色の部品へ写す。0 (ボクセル化しない) はその部品
+// だけの指定なので、写しもしないし上書きもしない
+void GeometryTab::linkSameColor(int row)
+{
+    const QRgb c = partColor(row);
+    const int m = partMaterial(row);
+    if (c == 0 || m == 0) return;
+    const QSignalBlocker block(m_mapTable);
+    for (int g = 0; g < m_mapTable->rowCount(); ++g)
+        if (g != row && partColor(g) == c && partMaterial(g) != 0)
+            m_mapTable->item(g, 2)->setText(QString::number(m));
+}
+
+// 既定材料コンボの選択 → 材料番号 (表示順は 2 / 1 / 3)
+int GeometryTab::defaultPartMaterial() const
+{
+    const int i = m_mapDefault ? m_mapDefault->currentIndex() : 0;
+    return i == 1 ? 1 : i == 2 ? 3 : 2;
+}
+
+int GeometryTab::partMaterial(int part) const
+{
+    const QTableWidgetItem *it = m_mapTable ? m_mapTable->item(part, 2) : nullptr;
+    bool ok = false;
+    const int m = it ? it->text().trimmed().toInt(&ok) : 0;
+    return ok && m > 0 ? m : 0;
+}
+
+void GeometryTab::assignParts(const QVector<int> &parts, int material)
+{
+    if (!m_mapTable) return;
+    {
+        const QSignalBlocker block(m_mapTable);
+        for (int g : parts)
+            if (QTableWidgetItem *it = m_mapTable->item(g, 2))
+                it->setText(QString::number(qMax(0, material)));
+    }
+    // 「単一材料」のままだと割当も除外も効かない
+    if (!perPartMode() && m_mapMethod && m_mapMethod->button(1)) m_mapMethod->button(1)->setChecked(true);
+    refreshPartLabels();
+}
+
+// ツリーの選択 → 部品番号。枝は中の部品すべて、選択なしは全部品
+void GeometryTab::chooseMaterialForSelection()
+{
+    if (!m_lastMesh.hasGroups()) return;
+    QVector<bool> on(m_lastMesh.groupNames.size(), false);
+    std::function<void(const QTreeWidgetItem *)> mark = [&](const QTreeWidgetItem *it) {
+        const QVariant g = it->data(0, Qt::UserRole);
+        if (g.isValid() && g.toInt() < on.size()) on[g.toInt()] = true;
+        for (int k = 0; k < it->childCount(); ++k) mark(it->child(k));
+    };
+    for (const QTreeWidgetItem *it : m_asmTree->selectedItems()) mark(it);
+    QVector<int> parts;
+    for (int g = 0; g < on.size(); ++g) if (on[g]) parts << g;
+    if (parts.isEmpty())                       // 寸法の行だけを選んだときも含む
+        for (int g = 0; g < on.size(); ++g) parts << g;
+
+    const Domain d = m_p->activeDomain();
+    const bool em = d == Domain::EM || d == Domain::Optical;
+    QStringList items{ QStringLiteral("0 — ") + I18n::tr("geoc_asm_excluded"),
+                       I18n::tr(em ? "geoc_map_m1" : "geoc_map_ac1") };
+    const auto &mats = m_p->materials();
+    for (int i = 0; i < mats.size(); ++i) {
+        QString name = mats[i].name;
+        if (name.isEmpty())
+            name = em ? QStringLiteral("εr=%1").arg(mats[i].epsr)
+                      : QStringLiteral("ρ=%1, c=%2").arg(mats[i].rho).arg(mats[i].soundSpeed);
+        items << QStringLiteral("%1 — %2").arg(i + 2).arg(name);
+    }
+    bool ok = false;
+    const QString pick = QInputDialog::getItem(
+        this, I18n::tr("geoc_asm_assign"),
+        I18n::tr("geoc_asm_assign_q").arg(parts.size()), items,
+        qMin(2, int(items.size()) - 1), false, &ok);
+    const int mat = items.indexOf(pick);       // 並びがそのまま材料番号
+    if (!ok || mat < 0) return;
+    assignParts(parts, mat);
+    m_asmResult->setText(I18n::tr("geoc_asm_assigned")
+                             .arg(QString::number(parts.size()), pick));
+    m_asmResult->setVisible(true);
+}
+
+double GeometryTab::shortestWavelength(double *freqHz) const
+{
+    const Domain d = m_p->activeDomain();
+    const GeneralOpts &g = m_p->general();
+    double f = std::max(g.hasF1 ? g.f1max : 0.0, g.hasF2 ? g.f2max : 0.0);
+    double c = 299792458.0;
+    if (d == Domain::Acoustic) {
+        c = 343.0;                             // 空気 20 ℃
+    } else if (d == Domain::Underwater) {
+        c = 1500.0;                            // 海水の代表値
+        f = m_p->underwater().sonarFreq_kHz * 1e3;
+    }
+    if (freqHz) *freqHz = f;
+    return f > 0.0 ? c / f : 0.0;
+}
+
+int GeometryTab::ignoreSmallParts()
+{
+    if (!m_lastMesh.hasGroups() || !m_mapTable) return -1;
+    m_asmResult->setVisible(true);
+    double f = 0.0;
+    const double lambda = shortestWavelength(&f);
+    if (!(lambda > 0.0)) {
+        m_asmResult->setText(I18n::tr("geoc_asm_nofreq"));
+        return -1;
+    }
+    const QVector<double> size = groupDiagonals(m_lastMesh);   // 配置・変換後 [m]
+    QVector<int> small;
+    QStringList names;
+    for (int g = 0; g < size.size(); ++g)
+        if (size[g] < lambda / 20.0) {
+            small << g;
+            names << m_lastMesh.groupNames[g];
+        }
+    auto text = [&](const char *key) {
+        return I18n::tr(QLatin1String(key))
+            .arg(QString::number(lambda / 20.0 * 1e3, 'g', 4),
+                 QString::number(f * 1e-9, 'g', 4),
+                 QString::number(lambda * 1e3, 'g', 4));
+    };
+    if (small.isEmpty() || small.size() == size.size()) {
+        m_asmResult->setText(text(small.isEmpty() ? "geoc_asm_ign_none"
+                                                  : "geoc_asm_ign_all"));
+        return 0;
+    }
+    assignParts(small, 0);
+    const int shown = 8;
+    QString list = names.mid(0, shown).join(QStringLiteral(", "));
+    if (names.size() > shown) list += QStringLiteral(" …");
+    m_asmResult->setText(text("geoc_asm_ign_done")
+                             .arg(QString::number(small.size()), list));
+    return small.size();
+}
+
+// ツリーの部品の行に、いまの割当を出す
+void GeometryTab::refreshPartLabels()
+{
+    if (!m_asmTree || !m_lastMesh.hasGroups()) return;
+    // 「単一材料」では表の値を使わないので、割当を出さない
+    const bool byName = perPartMode();
+    const int known = m_p->materials().size() + 1;      // 1 = PEC、2 以降 = 材料表
+    for (QTreeWidgetItemIterator i(m_asmTree); *i; ++i) {
+        const QVariant v = (*i)->data(0, Qt::UserRole);
+        if (!v.isValid()) continue;
+        const QString tris = (*i)->data(1, Qt::UserRole).toString();
+        if (!byName) {
+            (*i)->setText(1, tris);
+            (*i)->setForeground(1, QColor(kAcc));
+            continue;
+        }
+        const int m = partMaterial(v.toInt());
+        const QString what = m == 0 ? I18n::tr("geoc_asm_excluded")
+            : I18n::tr(m > known ? "geoc_asm_mat_undef" : "geoc_asm_mat_fmt").arg(m);
+        (*i)->setText(1, tris + QStringLiteral(" · ") + what);
+        (*i)->setForeground(1, QColor(m == 0 ? kMuted : kAcc));
+    }
 }
 
 ImportedMesh GeometryTab::applyPlacement(const ImportedMesh &src) const
@@ -2634,22 +3095,26 @@ void GeometryTab::voxelizeImported()
         return;
     }
 
-    // 方式が「名前で」で、部品分けのあるメッシュなら **部品ごとに**
+    // 方式が「名前で」「色から」で、部品分けのあるメッシュなら **部品ごとに**
     // ボクセル化する (部品ごとに材料番号が違うので 1 回では表せない)。
-    const bool byName = m_mapMethod && m_mapMethod->checkedId() == 1;
+    const bool byName = perPartMode();
     const bool perPart = byName && m_lastMesh.hasGroups() && m_mapTable
                          && m_mapTable->rowCount()
                                 == m_lastMesh.groupNames.size();
     if (perPart) {
         qint64 cells = 0;
         int bricks = 0;
-        QStringList per;
+        QStringList per, skipped;
         VoxelResult last;
+        QVector<Geometry> add;           // 全部品が成功してから足す
+        qint64 boundary = 0;
+        double stairVol = 0.0, pvfVol = 0.0, meshVol = 0.0;
         for (int gi = 0; gi < m_lastMesh.groupNames.size(); ++gi) {
-            const QTableWidgetItem *mi = m_mapTable->item(gi, 2);
-            bool okM = false;
-            const int mat = mi ? mi->text().trimmed().toInt(&okM) : 0;
-            if (!okM || mat < 1) continue;      // 材料番号が読めない行は飛ばす
+            const int mat = partMaterial(gi);
+            if (mat == 0) {
+                skipped << m_lastMesh.groupNames[gi];
+                continue;
+            }
             const ImportedMesh part = subMeshOfGroup(m_lastMesh, gi);
             if (part.numTriangles == 0) continue;
             const VoxelResult r = Voxelizer::voxelize(
@@ -2662,8 +3127,12 @@ void GeometryTab::voxelizeImported()
             }
             for (Geometry g : r.bricks) {
                 g.name = part.name + " (voxel)";
-                m_p->geometries().push_back(g);
+                add.push_back(g);
             }
+            boundary += r.boundaryCells;
+            stairVol += r.stairVolume;
+            pvfVol   += r.pvfVolume;
+            meshVol  += meshVolume(part);
             cells += r.occupied;
             bricks += r.bricks.size();
             per << QStringLiteral("%1→#%2 (%L3)")
@@ -2671,24 +3140,28 @@ void GeometryTab::voxelizeImported()
             last = r;
         }
         if (per.isEmpty()) {
-            m_importInfo->setText(I18n::tr("geoc_map_none"));
+            m_importInfo->setText(I18n::tr("geoc_vox_all_skipped"));
             return;
         }
+        m_p->geometries() += add;
         refresh();
         m_p->touch();
         m_importInfo->setText(I18n::tr("geoc_vox_bygroup")
                                   .arg(m_lastMesh.name,
                                        per.join(QStringLiteral(", ")))
-                                  .arg(cells).arg(bricks));
+                                  .arg(cells).arg(bricks)
+                              + (skipped.isEmpty() ? QString()
+                                 : QLatin1Char('\n') + I18n::tr("geoc_vox_skipped")
+                                       .arg(skipped.join(QStringLiteral(", ")))));
         m_voxOccupied = cells;
         m_voxTotal    = qint64(last.nx) * last.ny * last.nz;
         m_hasVox      = true;
         m_voxHasPvf   = opt.pvf;
-        m_voxBoundary = last.boundaryCells;
+        m_voxBoundary = boundary;
         m_voxPvfN     = opt.pvfSamples;
-        m_voxStairVol = last.stairVolume;
-        m_voxPvfVol   = last.pvfVolume;
-        m_voxMeshVol  = meshVolume(m_lastMesh);
+        m_voxStairVol = stairVol;
+        m_voxPvfVol   = pvfVol;
+        m_voxMeshVol  = meshVol;
         refreshVoxelStats();
         return;
     }
@@ -2752,8 +3225,11 @@ void GeometryTab::refreshImportBadges()
 
     m_prevTri->setText(I18n::tr("geoc_prev_tri_fmt")
                            .arg(groupNum(m_lastMesh.numTriangles)));
-    m_prevSolid->setText(I18n::tr("geoc_prev_solid_fmt")
-                             .arg(QString::number(m_lastMesh.surfaceArea, 'g', 4)));
+    const QString area = QString::number(m_lastMesh.surfaceArea, 'g', 4);
+    m_prevSolid->setText(m_lastMesh.hasGroups()
+        ? I18n::tr("geoc_prev_parts_fmt")
+              .arg(QString::number(m_lastMesh.groupNames.size()), area)
+        : I18n::tr("geoc_prev_solid_fmt").arg(area));
     m_prevVol->setText(I18n::tr("geoc_prev_vol_fmt")
                            .arg(QString::number(volCm3, 'f', 2)));
     m_prevBbox->setText(I18n::tr("geoc_prev_bbox_fmt")
@@ -2784,12 +3260,17 @@ void GeometryTab::refreshImportBadges()
 }
 
 // ── アセンブリツリーを取込メッシュの実測値で作り直す ───────────────────────
-// STEP の部品階層は未実装なので「1 メッシュ = 1 部品」として、実際に測った
-// 値 (三角形数・溶接後頂点数・bbox・表面積・体積) だけを並べる。
+// 全体の実測値 (三角形数・溶接後頂点数・bbox・表面積・体積) を並べ、部品分けの
+// あるモデルでは部品も出す。STEP の部品名は "親/子" の経路なので枝に戻す。
 // 未取込のときはツリーを空にして導線ラベルだけを出す。
 void GeometryTab::refreshAssemblyTree()
 {
     if (!m_asmTree) return;
+    const bool parts = m_hasMesh && m_lastMesh.hasGroups();
+    m_asmAssign->setEnabled(parts);
+    m_asmIgnore->setEnabled(parts);
+    m_asmAssign->setToolTip(I18n::tr(parts ? "geoc_asm_assign_tip" : "geoc_asm_need_parts"));
+    m_asmIgnore->setToolTip(I18n::tr(parts ? "geoc_asm_ignore_tip" : "geoc_asm_need_parts"));
     m_asmTree->clear();
     if (!m_hasMesh) {
         m_asmTree->setVisible(false);
@@ -2825,9 +3306,32 @@ void GeometryTab::refreshAssemblyTree()
     row(I18n::tr("geoc_asm_vol"),
         QString::number(meshVolume(m) * 1e6, 'f', 2) + QString::fromUtf8(" cm³"));
 
+    if (m.hasGroups()) {
+        QVector<int> tris(m.groupNames.size(), 0);
+        for (int g : m.triGroup) if (g >= 0 && g < tris.size()) ++tris[g];
+        QHash<QString, QTreeWidgetItem *> branch;
+        for (int g = 0; g < m.groupNames.size(); ++g) {
+            const QStringList path = m.groupNames[g].split(QLatin1Char('/'));
+            QTreeWidgetItem *parent = root;
+            QString key;
+            for (int d = 0; d + 1 < path.size(); ++d) {
+                key += path[d] + QLatin1Char('/');
+                QTreeWidgetItem *&b = branch[key];
+                if (!b) b = new QTreeWidgetItem(parent, { "📁 " + path[d] });
+                parent = b;
+            }
+            auto *it = new QTreeWidgetItem(parent, { "🔩 " + path.last() });
+            it->setData(0, Qt::UserRole, g);
+            if (const QRgb c = partColor(g)) it->setIcon(0, colorSwatch(c));
+            it->setData(1, Qt::UserRole,
+                        I18n::tr("geoc_prev_tri_fmt").arg(groupNum(tris[g])));
+        }
+    }
+
     auto *note = new QTreeWidgetItem(root, { "📐 " + I18n::tr("geoc_asm_placed") });
     note->setForeground(0, QColor(kMuted));
 
+    refreshPartLabels();
     m_asmTree->expandAll();
     m_asmTree->resizeColumnToContents(0);
 }

@@ -148,6 +148,9 @@ MainWindow::MainWindow(QWidget *parent)
     buildMenu();
     buildToolbar();
     buildCentral();
+    // ツールバーは保存済みの値 (スレッド数など) で先に作られるので、変更を
+    // 待たずに一度配る
+    syncTabRunConfig();
     buildDocks();
     buildStatusBar();
 
@@ -473,6 +476,7 @@ void MainWindow::syncTabRunConfig()
         ver->setRunConfig(cfg);
     if (auto *tol = qobject_cast<ToleranceTab *>(m_tabTolerance))
         tol->setRunConfig(cfg);
+    if (m_tabOptical) m_tabOptical->setRunConfig(cfg);
 }
 
 // エンジン選択肢: 光ドメインのみ tidy3d Cloud を追加 (モック準拠)。
@@ -738,6 +742,9 @@ void MainWindow::buildLeftNav(QWidget *parent)
     m_tabDisplayOpt   = new DisplayOpticsTab(P);
     // ── ドメイン別 ──
     m_tabOptical      = new OpticalTab(P);
+    // 位相ライブラリの掃引も自前で Runner を回す — 進捗を計算コンソールへ
+    connect(m_tabOptical, &OpticalTab::sweepLog, this,
+            [this](const QString &line) { m_rightDock->appendLog(line); });
     m_tabAcoustic     = new AcousticTab(P);
     m_tabUnderwater   = new UnderwaterTab(P);
     m_tabPost1        = new Post1Tab(P);
@@ -1087,7 +1094,7 @@ void MainWindow::onProjectChanged()
         const QString sig = QStringLiteral("%1:%2:%3")
             .arg(int(m_project->activeDomain()))
             .arg(int(oo.solver))
-            .arg(isValidRcwaStack(oo.rcwaLayerList) ? 1 : 0);
+            .arg(isValidRcwaOptions(oo) ? 1 : 0);
         if (sig != m_engineSig) {
             m_engineSig = sig;
             updateEngineItems(m_project->activeDomain());
@@ -1396,9 +1403,17 @@ void MainWindow::runSimulation()
         const OpticalOpts &oo = m_project->optical();
         if ((oo.solver == OpticalSolver::RCWA ||
              oo.solver == OpticalSolver::FMM) &&
-            !isValidRcwaStack(oo.rcwaLayerList)) {
+            !isValidRcwaOptions(oo)) {
             QMessageBox::warning(this, I18n::tr("tb_calc"),
                                  I18n::tr("run_rcwa_stack_err"));
+            return;
+        }
+        // 入射角が範囲外なら orcwa が必ず入力エラーで止まる — 開始しない
+        if ((oo.solver == OpticalSolver::RCWA ||
+             oo.solver == OpticalSolver::FMM) &&
+            !isValidRcwaIncidence(oo.rcwaTheta_deg, oo.rcwaPhi_deg)) {
+            QMessageBox::warning(this, I18n::tr("tb_calc"),
+                                 I18n::tr("run_rcwa_inc_err"));
             return;
         }
     }

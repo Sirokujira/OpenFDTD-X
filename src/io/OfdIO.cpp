@@ -1,6 +1,7 @@
 // OfdIO.cpp
 #include "OfdIO.h"
 
+#include <QDir>
 #include <QFile>
 #include <QTextStream>
 #include <QRegularExpression>
@@ -72,9 +73,11 @@ QString OfdIO::serialize(const Project &p)
     // FMM (Fourier Modal Method) は RCWA と同一手法の別名で、カーネルも
     // 同じ OpenRCWA (orcwa) を使う — 調和次数だけ FMM 設定 (fmmHarmonics)
     // を反映する。
+    // 分散極 (rcwadispersion) や円・楕円 (rcwashape) が 1 つでも不正なら
+    // 層が不正なときと同じく RCWA 設定を丸ごと書かない (isValidRcwaOptions)。
     const bool rcwaOut = (oo.solver == OpticalSolver::RCWA ||
                           oo.solver == OpticalSolver::FMM) &&
-                         isValidRcwaStack(oo.rcwaLayerList);
+                         isValidRcwaOptions(oo);
 
     // ヘッダ: orcwa のパーサは "OpenRCWA" / "OpenTHFD" しか受け付けない
     // (OpenRCWA/sol/input_data.c)。RCWA 設定を出力するときだけ切り替える。
@@ -250,21 +253,62 @@ QString OfdIO::serialize(const Project &p)
                 << " " << num(po.near2dVzoom[1]) << "\n";
     }
 
-    // ── RCWA コア設定 (OpenRCWA: rcwa / rcwalayer) ──────────────────────
-    // orcwa は「調和次数 1 個 + 周期 1 個」しか受け取らない 1D 格子ソルバー
-    // なので、GUI の Nx / Λx をそのまま写像する。Ny / Λy (y 方向) は
-    // カーネル側に対応するキーが無いため無視される (.ofdx には保存される)。
+    // ── RCWA コア設定 (OpenRCWA: rcwa / rcwalayer / rcwadispersion / rcwaincidence)
+    // キー仕様は OpenRCWA/sol/input_data.c が正:
+    //   rcwa           = <Nx> <Λx[m]> [<Ny> <Λy[m]>]
+    //   rcwalayer      = <eps1r> <eps2r> <fill> <厚さ[m]> [<eps1i> <eps2i> [<fill_y>]]
+    //   rcwadispersion = <layer(1..)> <side(1|2)> <einf> <ae> <be> <ce>   [rad/s]
+    //   rcwaincidence  = <θ[deg]> <φ[deg]>   (planewave より優先)
+    //   rcwashape      = <layer(2..)> circle <cx> <cy> <r> | ellipse <cx> <cy> <rx> <ry>
+    //                    | rect <cx> <cy> <wx> <wy>  [m] (矩形は全幅)
+    //   rcwaraster     = <n>   (形状の層の格子、既定 64 は書かない)
+    // 1D (rcwa2d = false かつ全層 fill_y = 1) なら従来どおり Nx Λx だけを書き、
+    // 虚部・fill_y・分散が既定値のままなら行の書式も従来と 1 バイトも変えない。
+    // 2D は Ny / Λy を書く (FMM は x/y とも fmmHarmonics)。
     // 単位: GUI は nm、orcwa は m (物理長 — γ = k0·neff スケーリング前提)。
     if (rcwaOut) {
-        const int harmonics = (oo.solver == OpticalSolver::FMM)
-                            ? oo.fmmHarmonics : oo.rcwaNx;
-        out << "rcwa = " << harmonics << " "
-            << num(oo.rcwaPeriodX * 1e-9) << "\n";
+        const bool fmm = (oo.solver == OpticalSolver::FMM);
+        const int harmonics = fmm ? oo.fmmHarmonics : oo.rcwaNx;
+        out << "rcwa = " << harmonics << " " << num(oo.rcwaPeriodX * 1e-9);
+        if (rcwaNeeds2D(oo))
+            out << " " << (fmm ? oo.fmmHarmonics : oo.rcwaNy) << " "
+                << num(oo.rcwaPeriodY * 1e-9);
+        out << "\n";
         // 層は入射側 → 透過側の順にそのまま並べる (先頭/末尾は半無限層)。
-        for (const RcwaLayer &l : oo.rcwaLayerList)
+        // fill_y を書くときは虚部の組を先に書く (位置引数のため)。
+        for (const RcwaLayer &l : oo.rcwaLayerList) {
             out << "rcwalayer = " << num(l.eps1) << " " << num(l.eps2)
                 << " " << num(l.fill) << " "
-                << num(l.thickness_nm * 1e-9) << "\n";
+                << num(l.thickness_nm * 1e-9);
+            const bool fy = (l.fill_y != 1.0);
+            if (fy || l.eps1i != 0.0 || l.eps2i != 0.0)
+                out << " " << num(l.eps1i) << " " << num(l.eps2i);
+            if (fy)
+                out << " " << num(l.fill_y);
+            out << "\n";
+        }
+        for (const RcwaPole &q : oo.rcwaPoles)
+            out << "rcwadispersion = " << q.layer << " " << q.side << " "
+                << num(q.einf) << " " << num(q.ae_rad_s) << " "
+                << num(q.be_rad_s) << " " << num(q.ce_rad_s) << "\n";
+        // 入射角 (rcwaincidence = θ φ)。orcwa は planewave より優先する。
+        // 法線入射のままで FDTD の平面波も無効なら書かない (従来とバイト一致)。
+        if (rcwaWritesIncidence(oo.rcwaTheta_deg, oo.rcwaPhi_deg,
+                                p.planewave().enabled))
+            out << "rcwaincidence = " << num(oo.rcwaTheta_deg) << " "
+                << num(oo.rcwaPhi_deg) << "\n";
+        // 円・楕円・矩形 (形状が無ければ書かない = 従来とバイト一致)
+        for (const RcwaShape &sh : oo.rcwaShapes) {
+            out << "rcwashape = " << sh.layer
+                << (sh.rect ? " rect " : sh.ellipse ? " ellipse " : " circle ")
+                << num(sh.cx_nm * 1e-9) << " " << num(sh.cy_nm * 1e-9) << " "
+                << num(sh.rx_nm * 1e-9);
+            if (sh.ellipse || sh.rect)
+                out << " " << num(sh.ry_nm * 1e-9);
+            out << "\n";
+        }
+        if (oo.rcwaRaster != 64)
+            out << "rcwaraster = " << oo.rcwaRaster << "\n";
     }
 
     // ── 非線形 (TPA) / ONN 活性化キー (OpenBPM: tpa+powersweep, OpenFDTD:
@@ -564,6 +608,12 @@ bool OfdIO::parse(const QString &text, Project &project, QString *err)
             o.solver = OpticalSolver::RCWA;
             o.rcwaNx = n(0);
             o.rcwaPeriodX = d(1) * 1e9;    // m → nm
+            // 2D 格子: rcwa = Nx Λx Ny Λy (書き戻しでも 2D を保つ)
+            if (t.size() >= 4) {
+                o.rcwa2d = true;
+                o.rcwaNy = n(2);
+                o.rcwaPeriodY = d(3) * 1e9;
+            }
         }
         else if (key == "rcwalayer" && t.size() >= 4) {
             RcwaLayer l;
@@ -571,7 +621,47 @@ bool OfdIO::parse(const QString &text, Project &project, QString *err)
             l.eps2 = d(1);
             l.fill = d(2);
             l.thickness_nm = d(3) * 1e9;   // m → nm
+            if (t.size() >= 6) {           // 虚部の組 (損失)
+                l.eps1i = d(4);
+                l.eps2i = d(5);
+            }
+            if (t.size() >= 7)             // y 方向のフィルファクタ (2D)
+                l.fill_y = d(6);
             project.optical().rcwaLayerList.push_back(l);
+        }
+        else if (key == "rcwadispersion" && t.size() >= 6) {
+            RcwaPole q;
+            q.layer = n(0);
+            q.side = n(1);
+            q.einf = d(2);
+            q.ae_rad_s = d(3);
+            q.be_rad_s = d(4);
+            q.ce_rad_s = d(5);
+            project.optical().rcwaPoles.push_back(q);
+        }
+        else if (key == "rcwaincidence" && t.size() >= 2) {
+            project.optical().rcwaTheta_deg = d(0);
+            project.optical().rcwaPhi_deg = d(1);
+        }
+        // rcwashape = <layer> circle <cx> <cy> <r> | ellipse <cx> <cy> <rx> <ry>
+        //             | rect <cx> <cy> <wx> <wy>
+        // 形状名が分からない行は extraLines に残す (下の else) — 黙って捨てない
+        else if (key == "rcwashape" &&
+                 ((t.size() == 5 && t[1] == QLatin1String("circle")) ||
+                  (t.size() == 6 && (t[1] == QLatin1String("ellipse") ||
+                                    t[1] == QLatin1String("rect"))))) {
+            RcwaShape sh;
+            sh.layer = n(0);
+            sh.ellipse = (t[1] == QLatin1String("ellipse"));
+            sh.rect = (t[1] == QLatin1String("rect"));
+            sh.cx_nm = d(2) * 1e9;     // m → nm
+            sh.cy_nm = d(3) * 1e9;
+            sh.rx_nm = d(4) * 1e9;
+            sh.ry_nm = (sh.ellipse || sh.rect) ? d(5) * 1e9 : sh.rx_nm;
+            project.optical().rcwaShapes.push_back(sh);
+        }
+        else if (key == "rcwaraster" && t.size() >= 1) {
+            project.optical().rcwaRaster = n(0);
         }
         // ── 非線形 (TPA) / ONN 活性化キー ───────────────────────────────
         else if (key == "tpa" && t.size() >= 2) {
@@ -646,7 +736,7 @@ static QJsonObject ofdxMergeExtra(QJsonObject fresh, const QJsonObject &extra)
 
 // ── .ofdx (JSON sidecar) ────────────────────────────────────────────────────
 // 保存されるバイト列そのものを返す (save もプレビューもここを通る)。
-QByteArray OfdxIO::serialize(const Project &p)
+QByteArray OfdxIO::serialize(const Project &p, const QString &baseDir)
 {
     QJsonObject root;
     // schemaVersion は最後に決める (下の schemaVersionFor)。
@@ -661,16 +751,52 @@ QByteArray OfdxIO::serialize(const Project &p)
             {"min_nm", o.lambdaMin}, {"max_nm", o.lambdaMax}, {"div", o.lambdaDiv} };
         // RCWA 層スタック — "layer_list" は追加キー。既存の "layers"
         // (GUI 上の層分割数) は意味が違うので残す (改名・削除は禁止)。
+        // 層の虚部 / fill_y、2D フラグ、分散極は追加キー。既定値のままなら
+        // キー自体を書かない (旧ファイルと 1 バイトも変えない)。
         QJsonArray rcwaLayerList;
-        for (const RcwaLayer &l : o.rcwaLayerList)
-            rcwaLayerList.append(QJsonObject{
+        for (const RcwaLayer &l : o.rcwaLayerList) {
+            QJsonObject lo{
                 {"eps1", l.eps1}, {"eps2", l.eps2},
-                {"fill", l.fill}, {"thickness_nm", l.thickness_nm} });
-        opt["rcwa"] = QJsonObject{
+                {"fill", l.fill}, {"thickness_nm", l.thickness_nm} };
+            if (l.eps1i != 0.0) lo["eps1i"] = l.eps1i;
+            if (l.eps2i != 0.0) lo["eps2i"] = l.eps2i;
+            if (l.fill_y != 1.0) lo["fill_y"] = l.fill_y;
+            rcwaLayerList.append(lo);
+        }
+        QJsonObject rcwaObj{
             {"nx", o.rcwaNx}, {"ny", o.rcwaNy},
             {"period_x_nm", o.rcwaPeriodX}, {"period_y_nm", o.rcwaPeriodY},
             {"layers", o.rcwaLayers},
             {"layer_list", rcwaLayerList} };
+        if (o.rcwa2d) rcwaObj["two_d"] = true;
+        if (o.rcwaTheta_deg != 0.0 || o.rcwaPhi_deg != 0.0)
+            rcwaObj["incidence"] = QJsonObject{
+                {"theta_deg", o.rcwaTheta_deg}, {"phi_deg", o.rcwaPhi_deg} };
+        if (!o.rcwaPoles.isEmpty()) {
+            QJsonArray poles;
+            for (const RcwaPole &q : o.rcwaPoles)
+                poles.append(QJsonObject{
+                    {"layer", q.layer}, {"side", q.side}, {"einf", q.einf},
+                    {"ae_rad_s", q.ae_rad_s}, {"be_rad_s", q.be_rad_s},
+                    {"ce_rad_s", q.ce_rad_s} });
+            rcwaObj["dispersion"] = poles;
+        }
+        // 円・楕円・矩形 / rcwaraster — 既定 (形状なし / 64) ならキーを書かない
+        if (!o.rcwaShapes.isEmpty()) {
+            QJsonArray shapes;
+            for (const RcwaShape &sh : o.rcwaShapes) {
+                QJsonObject so{
+                    {"layer", sh.layer},
+                    {"type", sh.rect ? "rect" : sh.ellipse ? "ellipse" : "circle"},
+                    {"cx_nm", sh.cx_nm}, {"cy_nm", sh.cy_nm},
+                    {"rx_nm", sh.rx_nm} };
+                if (sh.ellipse || sh.rect) so["ry_nm"] = sh.ry_nm;
+                shapes.append(so);
+            }
+            rcwaObj["shapes"] = shapes;
+        }
+        if (o.rcwaRaster != 64) rcwaObj["raster"] = o.rcwaRaster;
+        opt["rcwa"] = rcwaObj;
         // 順次光学系の面テーブル — 利用者が編集したときだけ書く。
         // 空 (= 既定の設計例のまま) なら **キーごと出さない** ので、
         // 触っていないプロジェクトの .ofdx は 1 バイトも変わらない。
@@ -710,9 +836,32 @@ QByteArray OfdxIO::serialize(const Project &p)
         opt["mzi"] = QJsonObject{
             {"delta_l_um", o.mziDeltaL_um},
             {"thermo", o.mziThermo}, {"electro", o.mziElectro} };
-        opt["metasurface"] = QJsonObject{
+        QJsonObject metaObj{
             {"period_nm", o.metaPeriod_nm},
             {"shape", o.metaShape}, {"phase", o.metaPhase} };
+        // 寸法は既定から変えたときだけ書く (触らなければ .ofdx は従来と同じ)
+        const OpticalOpts metaDef;
+        if (o.metaDiameter_nm != metaDef.metaDiameter_nm)
+            metaObj["diameter_nm"] = o.metaDiameter_nm;
+        if (o.metaCrossL_nm != metaDef.metaCrossL_nm)
+            metaObj["cross_length_nm"] = o.metaCrossL_nm;
+        if (o.metaCrossW_nm != metaDef.metaCrossW_nm)
+            metaObj["cross_width_nm"] = o.metaCrossW_nm;
+        if (o.metaSweepFrom_nm != metaDef.metaSweepFrom_nm)
+            metaObj["sweep_from_nm"] = o.metaSweepFrom_nm;
+        if (o.metaSweepTo_nm != metaDef.metaSweepTo_nm)
+            metaObj["sweep_to_nm"] = o.metaSweepTo_nm;
+        if (o.metaSweepPoints != metaDef.metaSweepPoints)
+            metaObj["sweep_points"] = o.metaSweepPoints;
+        if (o.metaAperture_um != metaDef.metaAperture_um)
+            metaObj["aperture_um"] = o.metaAperture_um;
+        if (o.metaFocal_um != metaDef.metaFocal_um)
+            metaObj["focal_um"] = o.metaFocal_um;
+        if (o.metaAngle_deg != metaDef.metaAngle_deg)
+            metaObj["angle_deg"] = o.metaAngle_deg;
+        if (o.metaCharge != metaDef.metaCharge)
+            metaObj["charge"] = o.metaCharge;
+        opt["metasurface"] = metaObj;
         opt["phc"] = QJsonObject{
             {"lattice", o.phcLattice}, {"a_nm", o.phcA_nm},
             {"r_over_a", o.phcRoverA},
@@ -1105,6 +1254,9 @@ QByteArray OfdxIO::serialize(const Project &p)
                                           {"prbs_order", t.eyePrbsOrder},
                                           {"rise_ps", t.eyeRise_ps} };
             }
+            if (t.xtalkShow != de.xtalkShow || t.xtalkGap_mm != de.xtalkGap_mm)
+                cur["coupled"] = QJsonObject{ {"show", t.xtalkShow},
+                                              {"gap_mm", t.xtalkGap_mm} };
         }
         if (cur != toJson(TransmissionLineOpts{}))
             root["transmission_line"] = cur;
@@ -1172,9 +1324,10 @@ QByteArray OfdxIO::serialize(const Project &p)
                 || c.peecRetardation != d.peecRetardation
                 || c.peecMesh_mm != d.peecMesh_mm
                 || c.peecSigma_Spm != d.peecSigma_Spm
+                || c.peecSpice != d.peecSpice
                 || c.femAnalysis != d.femAnalysis
                 || c.femVoltage_V != d.femVoltage_V) {
-                cj["solver"] = QJsonObject{
+                QJsonObject so{
                     {"kind", c.solver},
                     {"fmin_hz", c.fmin_Hz}, {"fmax_hz", c.fmax_Hz},
                     {"fdiv", c.fdiv}, {"flog", c.fLog},
@@ -1185,7 +1338,41 @@ QByteArray OfdxIO::serialize(const Project &p)
                     {"peec_sigma_spm", c.peecSigma_Spm},
                     {"fem_analysis", c.femAnalysis},
                     {"fem_voltage_v", c.femVoltage_V} };
+                if (c.peecSpice) so["peec_spice"] = true;   // 追加キー
+                cj["solver"] = so;
             }
+        }
+        // プロジェクトのフォルダの中なら相対で書く (フォルダごと移せる)
+        const QString base = !baseDir.isEmpty() ? baseDir
+            : p.filePath().isEmpty() ? QString()
+                                     : QFileInfo(p.filePath()).absolutePath();
+        auto stored = [&base](const QString &f) {
+            const QString rel = base.isEmpty() ? f : QDir(base).relativeFilePath(f);
+            return rel.startsWith(QLatin1String("..")) ? f : rel;
+        };
+        const CircuitSpice &sp = p.circuitSpice();
+        if (!sp.netlist.isEmpty()) {
+            QJsonArray con;
+            for (const auto &q : sp.connections) con.append(QJsonArray{ q.first, q.second });
+            cj["spice"] = QJsonObject{ {"netlist", stored(sp.netlist)}, {"connections", con},
+                {"insert", sp.insert}, {"compare", sp.compare}, {"tran", sp.tran},
+                {"ac", sp.ac}, {"tstep", sp.tstep}, {"tstop", sp.tstop},
+                {"ac_points", sp.acPoints}, {"f0", sp.f0}, {"f1", sp.f1},
+                {"probes", sp.probes} };
+        }
+        const CircuitBoard bd, &b = p.circuitBoard();
+        if (!b.files.isEmpty()) {
+            QJsonArray files, terms;
+            for (const QString &f : b.files) files.append(stored(f));
+            for (const BoardTerminal &t : b.terminals)
+                terms.append(QJsonObject{ {"kind", t.kind}, {"a", t.a}, {"b", t.b},
+                                          {"ohm", t.ohm} });
+            QJsonObject o{ {"files", files}, {"terminals", terms} };
+            if (b.thick_mm != bd.thick_mm || b.copper_um != bd.copper_um
+                || b.epsr != bd.epsr || b.tand != bd.tand)
+                o["stack"] = QJsonObject{ {"thick_mm", b.thick_mm},
+                    {"copper_um", b.copper_um}, {"epsr", b.epsr}, {"tand", b.tand} };
+            cj["board"] = o;
         }
         if (!cj.isEmpty()) root["circuit"] = cj;
     }
@@ -1398,7 +1585,7 @@ bool OfdxIO::save(const QString &path, const Project &p, QString *err)
         if (err) *err = f.errorString();
         return false;
     }
-    f.write(serialize(p));
+    f.write(serialize(p, QFileInfo(path).absolutePath()));
     return true;
 }
 
@@ -1444,9 +1631,53 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
                 l.fill = lo.value("fill").toDouble(l.fill);
                 l.thickness_nm =
                     lo.value("thickness_nm").toDouble(l.thickness_nm);
+                l.eps1i = lo.value("eps1i").toDouble(l.eps1i);
+                l.eps2i = lo.value("eps2i").toDouble(l.eps2i);
+                l.fill_y = lo.value("fill_y").toDouble(l.fill_y);
                 o.rcwaLayerList.push_back(l);
             }
         }
+        // 2D フラグ / 分散極 — 欠落していれば .ofd から読んだ値を残す
+        if (rc.contains("two_d"))
+            o.rcwa2d = rc.value("two_d").toBool(o.rcwa2d);
+        if (rc.contains("incidence")) {
+            const QJsonObject io = rc.value("incidence").toObject();
+            o.rcwaTheta_deg = io.value("theta_deg").toDouble(o.rcwaTheta_deg);
+            o.rcwaPhi_deg = io.value("phi_deg").toDouble(o.rcwaPhi_deg);
+        }
+        if (rc.contains("dispersion")) {
+            o.rcwaPoles.clear();
+            for (const QJsonValue &v : rc["dispersion"].toArray()) {
+                const QJsonObject po = v.toObject();
+                RcwaPole q;
+                q.layer = po.value("layer").toInt(q.layer);
+                q.side = po.value("side").toInt(q.side);
+                q.einf = po.value("einf").toDouble(q.einf);
+                q.ae_rad_s = po.value("ae_rad_s").toDouble(q.ae_rad_s);
+                q.be_rad_s = po.value("be_rad_s").toDouble(q.be_rad_s);
+                q.ce_rad_s = po.value("ce_rad_s").toDouble(q.ce_rad_s);
+                o.rcwaPoles.push_back(q);
+            }
+        }
+        // 円・楕円・矩形 / rcwaraster — 欠落していれば .ofd から読んだ値を残す
+        if (rc.contains("shapes")) {
+            o.rcwaShapes.clear();
+            for (const QJsonValue &v : rc["shapes"].toArray()) {
+                const QJsonObject so = v.toObject();
+                RcwaShape sh;
+                sh.layer = so.value("layer").toInt(sh.layer);
+                sh.ellipse = (so.value("type").toString() == QLatin1String("ellipse"));
+                sh.rect = (so.value("type").toString() == QLatin1String("rect"));
+                sh.cx_nm = so.value("cx_nm").toDouble(sh.cx_nm);
+                sh.cy_nm = so.value("cy_nm").toDouble(sh.cy_nm);
+                sh.rx_nm = so.value("rx_nm").toDouble(sh.rx_nm);
+                sh.ry_nm = (sh.ellipse || sh.rect)
+                    ? so.value("ry_nm").toDouble(sh.rx_nm) : sh.rx_nm;
+                o.rcwaShapes.push_back(sh);
+            }
+        }
+        if (rc.contains("raster"))
+            o.rcwaRaster = rc.value("raster").toInt(o.rcwaRaster);
         // 面テーブル — キーが無ければ空のまま (= 既定の設計例)
         if (opt.contains("lens")) {
             o.lensSurfaces.clear();
@@ -1506,6 +1737,16 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
         o.metaPeriod_nm = meta.value("period_nm").toDouble(o.metaPeriod_nm);
         o.metaShape = qBound(0, meta.value("shape").toInt(o.metaShape), 2);
         o.metaPhase = qBound(0, meta.value("phase").toInt(o.metaPhase), 2);
+        o.metaDiameter_nm = meta.value("diameter_nm").toDouble(o.metaDiameter_nm);
+        o.metaCrossL_nm = meta.value("cross_length_nm").toDouble(o.metaCrossL_nm);
+        o.metaCrossW_nm = meta.value("cross_width_nm").toDouble(o.metaCrossW_nm);
+        o.metaSweepFrom_nm = meta.value("sweep_from_nm").toDouble(o.metaSweepFrom_nm);
+        o.metaSweepTo_nm = meta.value("sweep_to_nm").toDouble(o.metaSweepTo_nm);
+        o.metaAperture_um = meta.value("aperture_um").toDouble(o.metaAperture_um);
+        o.metaFocal_um = meta.value("focal_um").toDouble(o.metaFocal_um);
+        o.metaAngle_deg = meta.value("angle_deg").toDouble(o.metaAngle_deg);
+        o.metaCharge = qBound(-20, meta.value("charge").toInt(o.metaCharge), 20);
+        o.metaSweepPoints = qBound(2, meta.value("sweep_points").toInt(o.metaSweepPoints), 201);
         const QJsonObject phc = opt["phc"].toObject();
         o.phcLattice = qBound(0, phc.value("lattice").toInt(o.phcLattice), 2);
         o.phcA_nm = phc.value("a_nm").toDouble(o.phcA_nm);
@@ -1949,6 +2190,9 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
             t.eyeRise_ps = ej.value("rise_ps").toDouble(t.eyeRise_ps);
         }
         TransmissionLineOpts &t = p.tline();
+        const QJsonObject xj = tj["coupled"].toObject();
+        t.xtalkShow = xj.value("show").toBool(t.xtalkShow);
+        t.xtalkGap_mm = xj.value("gap_mm").toDouble(t.xtalkGap_mm);
         t.kind = qBound(0, tj.value("kind").toInt(t.kind), 4);
         t.w_mm = tj.value("w_mm").toDouble(t.w_mm);
         t.h_mm = tj.value("h_mm").toDouble(t.h_mm);
@@ -2035,8 +2279,50 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
             c.peecRetardation = sj.value("peec_retardation").toBool(c.peecRetardation);
             c.peecMesh_mm = sj.value("peec_mesh_mm").toDouble(c.peecMesh_mm);
             c.peecSigma_Spm = sj.value("peec_sigma_spm").toDouble(c.peecSigma_Spm);
+            c.peecSpice = sj.value("peec_spice").toBool(c.peecSpice);
             c.femAnalysis = sj.value("fem_analysis").toString(c.femAnalysis);
             c.femVoltage_V = sj.value("fem_voltage_v").toDouble(c.femVoltage_V);
+        }
+        if (cj.contains("spice")) {
+            const QJsonObject o = cj["spice"].toObject();
+            CircuitSpice &s = p.circuitSpice();
+            s = CircuitSpice{};
+            const QString net = o["netlist"].toString();
+            if (!net.isEmpty())
+                s.netlist = QDir::cleanPath(
+                    QDir(QFileInfo(path).absolutePath()).absoluteFilePath(net));
+            for (const QJsonValue &v : o["connections"].toArray())
+                s.connections.push_back({ v.toArray().at(0).toString(),
+                                          v.toArray().at(1).toString() });
+            s.insert = o["insert"].toBool(s.insert);
+            s.compare = o["compare"].toBool(s.compare);
+            s.tran = o["tran"].toBool(s.tran);
+            s.ac = o["ac"].toBool(s.ac);
+            s.tstep = o["tstep"].toString(s.tstep);
+            s.tstop = o["tstop"].toString(s.tstop);
+            s.acPoints = o["ac_points"].toString(s.acPoints);
+            s.f0 = o["f0"].toString(s.f0);
+            s.f1 = o["f1"].toString(s.f1);
+            s.probes = o["probes"].toString();
+        }
+        if (cj.contains("board")) {
+            const QJsonObject o = cj["board"].toObject();
+            CircuitBoard &b = p.circuitBoard();
+            b = CircuitBoard{};
+            const QDir base(QFileInfo(path).absolutePath());
+            for (const QJsonValue &v : o["files"].toArray())
+                if (!v.toString().isEmpty())
+                    b.files << QDir::cleanPath(base.absoluteFilePath(v.toString()));
+            for (const QJsonValue &v : o["terminals"].toArray()) {
+                const QJsonObject t = v.toObject();
+                b.terminals.push_back({ qBound(0, t["kind"].toInt(), 1), t["a"].toString(),
+                                        t["b"].toString(), t["ohm"].toDouble(50.0) });
+            }
+            const QJsonObject st = o["stack"].toObject();
+            b.thick_mm = st["thick_mm"].toDouble(b.thick_mm);
+            b.copper_um = st["copper_um"].toDouble(b.copper_um);
+            b.epsr = st["epsr"].toDouble(b.epsr);
+            b.tand = st["tand"].toDouble(b.tand);
         }
         if (cj.contains("ports")) {
             QVector<CircuitPortRow> &ports = p.circuitPorts();
@@ -2241,7 +2527,8 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
     // 管理する必要がなく、キーを追加し忘れて誤って「未知」扱いする事故も無い。
     // 先に空にする (再利用された Project の前回の extra を混ぜない)
     p.ofdxExtra() = QJsonObject();
-    const QJsonDocument fresh = QJsonDocument::fromJson(serialize(p));
+    const QJsonDocument fresh = QJsonDocument::fromJson(
+        serialize(p, QFileInfo(path).absolutePath()));
     p.ofdxExtra() = ofdxExtraDiff(root, fresh.object());
 
     return true;

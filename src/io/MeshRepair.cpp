@@ -102,6 +102,10 @@ bool repairMesh(const ImportedMesh &mesh, const RepairOptions &opt,
     // 三角形 → 溶接後の頂点番号
     std::vector<int> tri;                   // 3 × 残す三角形数
     tri.reserve(std::size_t(n) * 3);
+    // 部品分け (OBJ のグループ / STEP の部品) は残した三角形へ引き継ぐ。
+    // 落とすと、修復したとたんに部品ごとの材料割当が効かなくなる
+    const bool groups = mesh.hasGroups() && mesh.triGroup.size() >= n;
+    QVector<int> group;
     const double areaEps = tol * tol;
     for (int t = 0; t < n; ++t) {
         const int v[3] = { index[std::size_t(t) * 3],
@@ -118,6 +122,7 @@ bool repairMesh(const ImportedMesh &mesh, const RepairOptions &opt,
         tri.push_back(v[0]);
         tri.push_back(v[1]);
         tri.push_back(v[2]);
+        if (groups) group.push_back(mesh.triGroup[t]);
     }
     const int m = int(tri.size() / 3);
     if (m <= 0) return false;               // 全部消えるなら修復しない
@@ -215,6 +220,11 @@ bool repairMesh(const ImportedMesh &mesh, const RepairOptions &opt,
     out = ImportedMesh();
     out.name = mesh.name;
     out.sourcePath = mesh.sourcePath;
+    if (groups) {
+        out.groupNames = mesh.groupNames;
+        out.triGroup = group;
+        out.groupColors = mesh.groupColors;
+    }
     out.numTriangles = m;
     out.vertices.resize(m * 9);
     double bb[6] = { 0, 0, 0, 0, 0, 0 };

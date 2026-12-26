@@ -24,8 +24,11 @@ class QTableWidget;
 namespace ofd {
 
 class Project;
+class MetaDesignPanel;
+class MetaPhasePanel;
 class MiniPlot;
 class SectionBox;
+struct RunConfig;
 
 class OpticalTab : public QScrollArea {
     Q_OBJECT
@@ -41,6 +44,12 @@ public:
     //  解析解が重なる)。
     void showActivationResult(const QString &workdir, double aeff_m2,
                               double beta_cmGW, double length_m);
+
+    // ツールバーの実行設定 (スレッド数など)。位相ライブラリの掃引が使う
+    void setRunConfig(const RunConfig &cfg);
+
+signals:
+    void sweepLog(const QString &line);     // 位相ライブラリの進捗
 
 private slots:
     void refresh();
@@ -60,6 +69,12 @@ private:
     //  丸ごと出力しないので、カーネルには不正な設定が渡らない)。
     QStringList applyRcwaTable();
     void        refreshRcwaTable();
+    // 分散極テーブル ↔ モデル (rcwadispersion 行)。戻り値は警告文。
+    QStringList applyRcwaPoles();
+    void        refreshRcwaPoles();
+    // 円・楕円テーブル ↔ モデル (rcwashape / rcwaraster 行)。戻り値は警告文。
+    QStringList applyRcwaShapes();
+    void        refreshRcwaShapes();
     void        refreshOpticalSystem();  // 面データ表 (レンズエディタと共有)
     void        updateGeoMethodView();   // 解法 → 波動ソルバー設定の有効・無効
     // Raycast 節の設定で非順次レイトレースを実行し、結果を要約する
@@ -86,8 +101,14 @@ private:
     // RCWA
     QSpinBox  *m_rcwaNx, *m_rcwaNy, *m_rcwaLayers;
     QLineEdit *m_rcwaPx, *m_rcwaPy;
-    QTableWidget *m_rcwaStack;      // eps1 / eps2 / fill / 厚み[nm]
+    QCheckBox    *m_rcwa2d;         // 2D 格子 (Ny / Λy を orcwa へ渡す)
+    QTableWidget *m_rcwaStack;      // eps1 / eps2 / fill / 厚み[nm] / eps1'' / eps2'' / fill_y
     QPushButton  *m_rcwaAdd, *m_rcwaDel;
+    QTableWidget *m_rcwaPoles;      // 分散極: 層 / 材質 / ε∞ / ae / be / ce
+    QPushButton  *m_rcwaPoleAdd, *m_rcwaPoleDel;
+    QTableWidget *m_rcwaShapes;     // 形状: 層 / 種類 / cx / cy / rx (wx) / ry (wy) [nm]
+    QPushButton  *m_rcwaShapeAdd, *m_rcwaShapeDel;
+    QSpinBox     *m_rcwaRaster;     // 形状の層の格子 (rcwaraster)
     QLabel       *m_rcwaWarn;
     // BPM
     QComboBox *m_bpmAlgo, *m_bpmInput;
@@ -126,10 +147,22 @@ private:
     // メタサーフェス
     QLineEdit *m_metaPeriod;
     QComboBox *m_metaShape, *m_metaPhase;
+    QLineEdit *m_metaD, *m_metaL, *m_metaW;     // 直径 / 十字の腕の長さ・幅 [nm]
+    // メタサーフェスの単位セル → RCWA の形状表 (ボタン操作でのみ反映)
+    QSpinBox    *m_metaRcwaLayer = nullptr;
+    QPushButton *m_metaToRcwa    = nullptr;
+    QLabel      *m_metaRcwaStatus = nullptr;
+    MetaDesignPanel *m_metaDesignPanel = nullptr; // 位相設計 (寸法の割り当て)
+    MetaPhasePanel *m_metaPhasePanel = nullptr; // 寸法 → 透過位相の掃引
+    void updateMetaWidgetState();               // 選んだ形で使う寸法だけ有効にする
     // フォトニック結晶
     QComboBox *m_phcLattice;
     QLineEdit *m_phcA, *m_phcRa;
     QCheckBox *m_phcBand, *m_phcDefect;
+    // PhC の格子 → RCWA の円・楕円表 (ボタン操作でのみ反映、自動同期はしない)
+    QSpinBox    *m_phcRcwaLayer = nullptr;
+    QPushButton *m_phcToRcwa    = nullptr;
+    QLabel      *m_phcRcwaStatus = nullptr;
     // 近傍界→遠方界変換 (ofd_post 連携は未実装 — 設定の保存のみ)
     QComboBox *m_nfffSurface;
     QLineEdit *m_nfffDistance;

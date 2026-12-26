@@ -16,7 +16,9 @@ constexpr double kPi = 3.14159265358979323846;
 
 // 球ベッセル j_0..j_N。**下向き漸化 (Miller)** で求める。
 // 上向きだと n > x の領域で j_n が急激に小さくなるため丸め誤差に埋もれる。
-// 適当な高次から下ろして、最後に j_0 = sin(x)/x で規格化する。
+// 適当な高次から下ろして、最後に閉形式の j_0 か j_1 で規格化する。
+// **大きい方で割ること** — ka = nπ では j_0 = 0 なので、j_0 だけで規格化すると
+// 丸め同士の比になって係数が壊れる (0 が同時に重なることは無い)。
 std::vector<double> sphericalJ(double x, int nMax)
 {
     const int nStart = nMax + 25;
@@ -25,7 +27,9 @@ std::vector<double> sphericalJ(double x, int nMax)
     for (int n = nStart; n >= 1; --n)
         j[std::size_t(n - 1)] =
             (2.0 * n + 1.0) / x * j[std::size_t(n)] - j[std::size_t(n + 1)];
-    const double scale = (std::sin(x) / x) / j[0];
+    const double j0 = std::sin(x) / x;
+    const double j1 = std::sin(x) / (x * x) - std::cos(x) / x;
+    const double scale = (std::fabs(j0) >= std::fabs(j1)) ? j0 / j[0] : j1 / j[1];
     std::vector<double> out(std::size_t(nMax) + 1);
     for (int n = 0; n <= nMax; ++n) out[std::size_t(n)] = j[std::size_t(n)] * scale;
     return out;

@@ -8,8 +8,9 @@
 // 入れると .s2p 書出ボタンが有効になる。
 //
 // フォームは Project::tline() (.ofdx "transmission_line") の View。
-// 未実装のまま残っているのは不連続部 (ベンド・ステップ・クロストーク・
-// アイダイアグラム) と、Z₀ 抽出手法の選択 (準 TEM では 3 定義が一致する)。
+// 結合線路 2 本のクロストークは core/CoupledLines (マイクロストリップ / ストリップライン)。
+// 未実装のまま残っているのは不連続部 (ベンド・ステップ)
+// と、Z₀ 抽出手法の選択 (準 TEM では 3 定義が一致する)。
 #pragma once
 #include <QScrollArea>
 #include <QVector>
@@ -41,11 +42,14 @@ public:
 private:
     void updateEye();   // アイダイアグラムの図と数値 (S21(f) を掛けて折り返す)
 public:
+    // 結合線路 2 本の 4 ポート S を書く。書けた点数 (失敗なら 0 と理由)
+    int writeCoupledTouchstone(const QString &path, QString *err);
 
 private slots:
     void onEdited();  // apply() + 結果表の再計算
 
 private:
+    void updateCrosstalk();    // 結合線路の NEXT / FEXT
     void recompute();          // 断面 → Z₀ / γ / S の結果表
     void exportTouchstone();   // 周波数掃引して .s2p を書く
 
@@ -70,6 +74,13 @@ private:
     QSpinBox  *m_ports;
     QVector<QCheckBox *> m_spara;       // S 振幅位相 / IL / RL / 群遅延 / .s2p
     QVector<QCheckBox *> m_disc;        // 不連続部 (未実装)
+    // クロストーク (core/CoupledLines)
+    QCheckBox      *m_xtShow = nullptr;
+    QDoubleSpinBox *m_xtGap = nullptr;
+    QTableWidget   *m_xtTable = nullptr;
+    MiniPlot       *m_xtPlot = nullptr;
+    QLabel         *m_xtNote = nullptr;
+    QPushButton    *m_s4pBtn = nullptr;
     // アイダイアグラム (core/EyeDiagram)
     QCheckBox      *m_eyeShow = nullptr;
     QDoubleSpinBox *m_eyeRate = nullptr;

@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <QObject>
+#include <QPair>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -51,15 +52,54 @@ struct GeneralOpts {
 enum class OpticalSolver { FDTD, RCWA, BPM, FMM };
 enum class OpticalMode { BPF, Waveguide, Ring, MZI, Metasurface, PhC, NF2FF, SParam };
 
-// RCWA 層スタックの 1 層。OpenRCWA の `rcwalayer = <eps1> <eps2> <fill>
-// <thickness[m]>` に 1:1 対応する (sol/input_data.c)。GUI は nm で保持し、
-// .ofd 書き出し時に ×1e-9 で m へ換算する。
-// 先頭と末尾の層は半無限層として扱われ、厚みはカーネルで無視される。
+// RCWA 層スタックの 1 層。OpenRCWA の `rcwalayer = <eps1r> <eps2r> <fill>
+// <thickness[m]> [<eps1i> <eps2i> [<fill_y>]]` に 1:1 対応する
+// (OpenRCWA/sol/input_data.c)。GUI は nm で保持し、.ofd 書き出し時に ×1e-9 で
+// m へ換算する。先頭と末尾の層は半無限層として扱われ、厚みはカーネルで無視される。
+// 1 周期内で eps1 が矩形 [0, fill·Λx] × [0, fill_y·Λy] を占め、残りが eps2。
+// 虚部 (eps1i / eps2i) は損失 (exp(−iωt) なので正)。fill_y < 1 は 2D 格子。
+// 追加メンバは既定値のままなら .ofd / .ofdx の出力を変えない。
 struct RcwaLayer {
-    double eps1 = 1.0;         // 格子の材質1の比誘電率 (> 0)
-    double eps2 = 1.0;         // 格子の材質2の比誘電率 (> 0)
-    double fill = 0.5;         // フィルファクタ [0,1]
+    double eps1 = 1.0;         // 格子の材質1の比誘電率の実部
+    double eps2 = 1.0;         // 格子の材質2の比誘電率の実部
+    double fill = 0.5;         // x 方向のフィルファクタ [0,1]
     double thickness_nm = 0;   // 厚み [nm] (≥ 0、半無限層は 0)
+    double eps1i = 0.0;        // eps1 の虚部 (≥ 0 = 損失)
+    double eps2i = 0.0;        // eps2 の虚部 (≥ 0 = 損失)
+    double fill_y = 1.0;       // y 方向のフィルファクタ [0,1] (1 = y 一様 = 1D)
+};
+
+// RCWA 層の材料の分散 (Lorentz 極 1 つ)。OpenRCWA の
+// `rcwadispersion = <layer> <side> <einf> <ae> <be> <ce>` に 1:1 対応する。
+//   eps(ω) = einf + Σ ae² / (ce² − ω² − i·be·ω)   [ω, ae, be, ce: rad/s]
+// 同じ (layer, side) の複数極は加算され、einf は最後の極の値が使われる。
+// 分散を与えた材料では RcwaLayer の静的な誘電率はカーネルで使われない。
+struct RcwaPole {
+    int    layer = 1;          // 層番号 (rcwaLayerList の 1 始まりの添字)
+    int    side = 1;           // 1 = eps1, 2 = eps2
+    double einf = 1.0;
+    double ae_rad_s = 0.0;     // 振動子強度 (Drude ならプラズマ周波数 ωp)
+    double be_rad_s = 0.0;     // 減衰 (≥ 0。Drude なら衝突周波数 γ)
+    double ce_rad_s = 0.0;     // 共鳴周波数 (≥ 0。Drude なら 0)
+};
+
+// RCWA 層の断面の円・楕円・矩形 (1 形状)。OpenRCWA の
+//   rcwashape = <layer> circle  <cx[m]> <cy[m]> <r[m]>
+//   rcwashape = <layer> ellipse <cx[m]> <cy[m]> <rx[m]> <ry[m]>
+//   rcwashape = <layer> rect    <cx[m]> <cy[m]> <wx[m]> <wy[m]>   (全幅)
+// に 1:1 対応する (GUI は nm で保持し、書き出し時に ×1e-9 で m へ換算)。
+// 形状を 1 つ以上持つ層は、形状の和集合の内側が ε1・外側が ε2 になり、
+// RcwaLayer の fill / fill_y は使われない。形状は周期で折り返す (中心が端の
+// 円は隣の周期にも出る)。2D 格子専用で、先頭/末尾の半無限層には置けない。
+struct RcwaShape {
+    int    layer = 2;          // 層番号 (rcwaLayerList の 1 始まりの添字、2..N−1)
+    bool   ellipse = false;    // false = 円 (半径 rx_nm、ry_nm は使わない)
+    bool   rect = false;       // true = 軸に平行な矩形 (ellipse は見ない)。
+                               // rx_nm / ry_nm は半径ではなく全幅 wx / wy
+    double cx_nm = 0.0;        // 中心 [nm] (周期内の座標。範囲外は周期で折り返す)
+    double cy_nm = 0.0;
+    double rx_nm = 100.0;      // 半径 [nm] (円の半径 / 楕円の x 半径 / 矩形の全幅 wx)
+    double ry_nm = 100.0;      // 楕円の y 半径 / 矩形の全幅 wy [nm]
 };
 
 // レンズ面テーブルの 1 行 (レンズエディタタブ / 光解析タブが共有する)。
@@ -108,6 +148,25 @@ struct OpticalOpts {
     // 出力しない (rcwaLayers は GUI 上の「層分割数」で意味が異なるため、
     // 後方互換のため残す — 改名も削除もしない)。
     QVector<RcwaLayer> rcwaLayerList;
+    // 2D 格子 (rcwaNy / rcwaPeriodY を orcwa へ渡す)。既定 false = 従来どおり
+    // `rcwa = <Nx> <Λx>` だけを書く。いずれかの層が fill_y < 1 なら 2D が
+    // 必要なので、このフラグに関わらず 2D で書き出す。
+    bool rcwa2d = false;
+    // 層の材料の分散 (rcwadispersion 行)。既定は空 = 出力しない。
+    QVector<RcwaPole> rcwaPoles;
+    // RCWA / FMM の入射角 [deg] (rcwaincidence 行)。θ は法線からの角度
+    // (−90 < θ < 90)、φ は入射面の方位で、入射側の横波数は
+    // k0·n·sinθ·(cosφ, sinφ)。**FDTD の平面波 (Project::planewave()) とは別の
+    // 設定**: planewave の θ φ は波が「来る」方向 (横波数の向きが逆、既定
+    // θ = 90°) で意味が違う。既定 0 / 0 = 法線入射 (行を書かない)。
+    double rcwaTheta_deg = 0.0;
+    double rcwaPhi_deg = 0.0;
+    // 層の断面の円・楕円・矩形 (rcwashape 行)。既定は空 = 出力しない。形状が
+    // あれば 2D 格子で書き出す (rcwaNeeds2D)。
+    QVector<RcwaShape> rcwaShapes;
+    // 形状の層の格子の 1 軸あたりのセル数 (rcwaraster 行、4..1024)。
+    // 既定 64 はカーネルの既定と同じで、行を書かない。
+    int rcwaRaster = 64;
 
     // 順次光学系の面テーブル (レンズエディタタブ)。**空 = 既定の設計例**
     // (defaultLensSurfaces())。利用者が編集したときだけ中身が入り、
@@ -151,6 +210,19 @@ struct OpticalOpts {
     double  metaPeriod_nm = 400.0;   // 格子周期 [nm]
     int     metaShape = 0;           // 0=Pillar 1=Hole 2=Cross
     int     metaPhase = 0;           // 0=等位相 (flat lens) 1=偏向 2=渦光 (OAM)
+    // ナノ構造の寸法 [nm] (.ofdx には既定から変えたときだけ書く)
+    double  metaDiameter_nm = 200.0; // 柱 / 穴の直径
+    double  metaCrossL_nm = 300.0;   // 十字の腕の長さ (端から端まで)
+    double  metaCrossW_nm = 100.0;   // 十字の腕の幅
+    // 位相ライブラリの掃引範囲 (円の直径 / 十字の腕の長さ)
+    double  metaSweepFrom_nm = 100.0;
+    double  metaSweepTo_nm   = 300.0;
+    int     metaSweepPoints  = 9;
+    // 位相設計 (core/MetaDesign)。種類は metaPhase
+    double  metaAperture_um = 20.0;  // 円形開口の直径
+    double  metaFocal_um    = 50.0;  // レンズの焦点距離
+    double  metaAngle_deg   = 15.0;  // 偏向角
+    int     metaCharge      = 1;     // 渦光のトポロジカルチャージ
     // フォトニック結晶
     int     phcLattice = 0;          // 0=三角格子 1=正方格子 2=ハニカム
     double  phcA_nm = 430.0;         // 格子定数 a [nm]
@@ -191,8 +263,67 @@ bool isValidTpaBeta(double beta_cmGW);                       // β > 0
 bool isValidPowerSweepRange(double pmin_W, double pmax_W);   // 0 < Pmin ≤ Pmax
 
 // RCWA 層の妥当性 (GUI の入力検証と .ofd 書き出しゲートで共用)。
-// eps1 > 0, eps2 > 0, 0 ≤ fill ≤ 1, thickness_nm ≥ 0。
+// 実部 > 0 (虚部 > 0 の損失材なら実部が負の金属も可)、虚部 ≥ 0、
+// 0 ≤ fill ≤ 1、0 ≤ fill_y ≤ 1、thickness_nm ≥ 0。
 bool isValidRcwaLayer(const RcwaLayer &layer);
+// 分散極の妥当性。層番号 1..nLayers、side 1/2、be ≥ 0、ce ≥ 0、有限値。
+bool isValidRcwaPole(const RcwaPole &pole, int nLayers);
+// RCWA 設定全体 (層スタック + 分散極) が orcwa へ渡せる状態か。
+bool isValidRcwaConfig(const QVector<RcwaLayer> &layers,
+                       const QVector<RcwaPole> &poles);
+// 2D 格子として書き出すか (rcwa2d が立っているか、fill_y < 1 の層がある)。
+bool rcwaNeeds2D(bool rcwa2d, const QVector<RcwaLayer> &layers);
+// 上に加えて、円・楕円の形状 (rcwashape) があれば 2D。書き出しはこちらで判定する。
+bool rcwaNeeds2D(const OpticalOpts &o);
+// 円・楕円の妥当性。層番号 2..nLayers−1 (半無限層は不可)、有限値、
+// 0 < rx ≤ Λx、0 < ry ≤ Λy (円は rx を両方に使う)。カーネル
+// (OpenRCWA/sol/input_data.c) と同じ条件。
+bool isValidRcwaShape(const RcwaShape &shape, int nLayers,
+                      double periodX_nm, double periodY_nm);
+// rcwaraster の範囲 (4..1024)。
+bool isValidRcwaRaster(int raster);
+// フォトニック結晶の格子 (光タブ PhC 節の格子タイプ・a・r/a) を RCWA の
+// 長方形セルと円に直したもの。RCWA は長方形の周期しか持たないので、三角・
+// ハニカムは Λy = √3·a の長方形セル (原始セル 2 つ分) で表す。
+struct RcwaLatticeCell {
+    double periodX_nm = 0.0;
+    double periodY_nm = 0.0;
+    QVector<RcwaShape> shapes;      // 指定した層の円 (半径 r = (r/a)·a)
+};
+// lattice: 0 = 三角 (Λx = a, Λy = √3·a、角と中心に円 = 最近接 a で 6 配位)
+//          1 = 正方 (Λx = Λy = a、中心に円)
+//          2 = ハニカム (三角格子 a に 2 点の基底、最近接 a/√3 で 3 配位。
+//              Λx = a, Λy = √3·a に円 4 つ)
+// a > 0、0 < r/a ≤ 1 (カーネルの r ≤ 周期) を満たさなければ false。
+bool rcwaLatticeCell(int lattice, double a_nm, double rOverA, int layer,
+                     RcwaLatticeCell *out);
+// o の PhC 設定 (phcLattice / phcA_nm / phcRoverA) から作ったセルを RCWA に
+// 反映する: 周期 Λx / Λy と 2D フラグを設定し、layer (1 始まり) の形状を
+// 置き換える (他の層の形状と、層の誘電率は変えない)。
+// 戻り値 0 = 反映した、1 = 格子の値が不正、2 = 層が 2..N−1 でない (何も変えない)。
+int applyRcwaLattice(OpticalOpts &o, int layer);
+// メタサーフェス節の単位セル (周期 p の正方格子、中心にナノ構造 1 つ)。
+// metaShape: 0 = 柱 / 1 = 穴 (どちらも直径 diameter の円。違いは層の ε1 / ε2 の
+// 大小だけ)、2 = 十字 (長さ L × 幅 W の矩形 2 つの和集合)。
+// 0 < diameter ≤ p、0 < W ≤ L ≤ p (使う寸法だけを見る) でなければ false。
+bool rcwaMetaCell(int metaShape, double period_nm, double diameter_nm,
+                  double crossL_nm, double crossW_nm, int layer,
+                  RcwaLatticeCell *out);
+// o のメタサーフェス設定を RCWA に反映する。変える範囲と戻り値は
+// applyRcwaLattice と同じ (1 = 寸法が不正、2 = 層が不正)。
+int applyRcwaMetasurface(OpticalOpts &o, int layer);
+// 層の ε1 / ε2 がナノ構造の選択と合っているか (柱・十字は ε1 > ε2、穴は
+// ε1 < ε2)。分散を与えた層は静的な値を使わないので判定せず true。
+bool rcwaMetaContrastOk(const OpticalOpts &o, int layer);
+// RCWA 設定全体 (層スタック + 分散極 + 形状 + rcwaraster) が orcwa へ
+// 渡せる状態か。.ofd 書き出し・実行ゲート・エンジン選択はこれで判定する。
+bool isValidRcwaOptions(const OpticalOpts &o);
+// RCWA の入射角が orcwa へ渡せるか (有限値、−90 < θ < 90)。
+bool isValidRcwaIncidence(double theta_deg, double phi_deg);
+// rcwaincidence 行を書くか。角度が既定 (0, 0) 以外のとき、または FDTD の
+// 平面波が有効なとき (書かないと orcwa は planewave の θ φ — FDTD の意味で、
+// 既定 θ = 90° — を RCWA の入射角として読み、範囲外で止まる)。
+bool rcwaWritesIncidence(double theta_deg, double phi_deg, bool planewaveEnabled);
 // 層スタック全体が orcwa へ渡せる状態か (空でなく、全層が有効)。
 // false のとき .ofd へ RCWA 設定を一切書き出さない — 不正な設定のまま
 // カーネルを走らせない (.claude/rules/gui.md)。
@@ -879,6 +1010,10 @@ struct TransmissionLineOpts {
     double  eyeBitRate_Gbps = 1.0;
     int     eyePrbsOrder = 7;         // 周期 2^n − 1 ビット
     double  eyeRise_ps = 0.0;         // 送信波形の遷移時間 (0 = 矩形)
+    // ── クロストーク (.ofdx "transmission_line.coupled" — 追加キー) ────────
+    // 同じ線路をもう 1 本、間隔 gap で並べたときの NEXT / FEXT (core/CoupledLines)
+    bool    xtalkShow = false;
+    double  xtalkGap_mm = 3.0;
     // 表示の取捨 (既定はモックのチェック状態そのまま)
     bool    showBeta = true, showVp = false, showVg = false;
     bool    showAlpha = true, showEpsEff = true;
@@ -931,6 +1066,39 @@ struct CircuitPortRow {
     }
 };
 
+// 取り込んだ基板で、パッドの間に置くポート / 抵抗 (.ofdx "circuit.board")
+struct BoardTerminal {
+    int     kind = 0;      // 0 = ポート, 1 = 抵抗・短絡
+    QString a, b;          // パッド名 "U1.3"
+    double  ohm = 50.0;    // 基準抵抗 / 抵抗値
+
+    bool operator==(const BoardTerminal &o) const
+    { return kind == o.kind && a == o.a && b == o.b && ohm == o.ohm; }
+};
+
+// 回路系電磁解析で読み込んだ基板 (.ofdx "circuit.board" — 追加キー)。
+// ファイルの中身は持たず場所だけを覚える。files が空なら .ofdx へ書かない。
+struct CircuitBoard {
+    QStringList files;             // 絶対パス (.ofdx には、隣や下なら相対で書く)
+    QVector<BoardTerminal> terminals;
+    // Gerber は層構成を持たないので利用者が与える (KiCad では使わない)
+    double  thick_mm = 1.6, copper_um = 35.0, epsr = 4.5, tand = 0.02;
+};
+
+// SPICE で解く回路 (.ofdx "circuit.spice" — 追加キー)。netlist が空なら書かない。
+// 数値は SPICE の表記 ("1n" / "1meg") のまま持つ。
+struct CircuitSpice {
+    QString netlist;                  // 絶対パス (.ofdx には、隣や下なら相対で書く)
+    QVector<QPair<QString, QString>> connections;   // PEEC のポート → 回路の節点
+    bool    insert = true;            // 抽出した等価回路を挿す
+    bool    compare = true;           // 寄生の無い場合も解いて比べる
+    bool    tran = true, ac = true;
+    QString tstep = QStringLiteral("1n"), tstop = QStringLiteral("1u");
+    QString acPoints = QStringLiteral("20");
+    QString f0 = QStringLiteral("1k"), f1 = QStringLiteral("1g");
+    QString probes;                   // 電圧を見る節点 (空白区切り)
+};
+
 // ── 回路系抽出ソルバの設定 (.ofdx "circuit.solver" — 追加キー) ──────────────
 // CircuitSolversTab の抽出フォームの実体。既定値のままなら .ofdx へ書かない。
 struct CircuitOpts {
@@ -947,6 +1115,7 @@ struct CircuitOpts {
     bool    peecRetardation = false;  // 遅延 (フルウェーブ)
     double  peecMesh_mm = 5.0;        // 導体分割幅 [mm]
     double  peecSigma_Spm = 5.8e7;    // 導体の導電率 [S/m] (既定: 銅)
+    bool    peecSpice = false;        // 等価回路を peec.cir にも書く
     // FEM 側の解析種別 (OpenFEM の analysis キー: "C L" / "R" / "F" 等)
     QString femAnalysis = "C L";
     double  femVoltage_V = 1.0;
@@ -1184,6 +1353,8 @@ public:
     QVector<RefineRegion> &refineRegions() { return m_refineRegions; }
     QVector<CircuitPortRow> &circuitPorts() { return m_circuitPorts; }
     CircuitOpts &circuit() { return m_circuit; }
+    CircuitBoard &circuitBoard() { return m_circuitBoard; }
+    CircuitSpice &circuitSpice() { return m_circuitSpice; }
     ScatteringOpts &scattering() { return m_scattering; }
     QVector<PhotonicNetRow> &photonicNetlist() { return m_photonicNet; }
     QVector<MonitorRow>     &monitors()       { return m_monitors; }
@@ -1209,6 +1380,8 @@ public:
     const QVector<RefineRegion> &refineRegions() const { return m_refineRegions; }
     const QVector<CircuitPortRow> &circuitPorts() const { return m_circuitPorts; }
     const CircuitOpts &circuit() const { return m_circuit; }
+    const CircuitBoard &circuitBoard() const { return m_circuitBoard; }
+    const CircuitSpice &circuitSpice() const { return m_circuitSpice; }
     const ScatteringOpts &scattering() const { return m_scattering; }
     const QVector<PhotonicNetRow> &photonicNetlist() const { return m_photonicNet; }
     const QVector<MonitorRow>     &monitors()       const { return m_monitors; }
@@ -1288,6 +1461,8 @@ private:
     // 既定行のままなら .ofdx へキーを書かない (旧ファイルとバイト一致)
     QVector<CircuitPortRow> m_circuitPorts = defaultCircuitPorts();
     CircuitOpts m_circuit;
+    CircuitBoard m_circuitBoard;
+    CircuitSpice m_circuitSpice;
     ScatteringOpts m_scattering;
     QVector<PhotonicNetRow> m_photonicNet = defaultPhotonicNetlist();
     // モニター定義 / 解析グループも既定のままなら .ofdx へキーを書かない。

@@ -115,6 +115,11 @@ const bool s_i18n = [] {
         "SPICE サブサーキット書出があります)",
         "it cannot be run from this screen (the circuit solvers tab has the "
         "SPICE subcircuit export on its results page)");
+    ofd::I18n::reg("iop_why_elsewhere_board",
+        "この画面からは実行できません (回路系電磁解析タブの「モデル/ポート」で"
+        "読み込めます)",
+        "it cannot be run from this screen (load it on the model / ports page of "
+        "the circuit solvers tab)");
     ofd::I18n::reg("iop_why_elsewhere_tidy3d",
         "この画面からは実行できません (tidy3d タブで .json を書き出せます)",
         "it cannot be run from this screen (the tidy3d tab writes the .json)");
@@ -243,8 +248,11 @@ const BridgeRow kEmIn[] = {
     { ".hfss / .aedt",   "Ansys HFSS/AEDT", "形状・材料・ポート",       true  },
     { ".cst",            "CST Studio",      "形状・境界条件",           true  },
     { ".pre / .cfx",     "FEKO",            "形状・MoM設定",            false },
-    { ".kicad_pcb",      "KiCad",           "PCB導体層 → PEEC/FDTD",    true  },
-    { "ODB++ / Gerber",  "Altium/Eagle",    "PCBスタックアップ",        true  },
+    { ".kicad_pcb",      "KiCad",           "PCB導体層 → FDTD",    true,
+      "iop_why_elsewhere_board" },
+    { "Gerber / ドリル",  "Altium/Eagle",    "PCB導体層 → FDTD",    true,
+      "iop_why_elsewhere_board" },
+    { "ODB++",           "Altium/Eagle",    "PCBスタックアップ",        true  },
     { ".s*p Touchstone", "VNA実測/他ソルバ", "測定Sパラ (検証比較)",     true,
       nullptr, BridgeAction::TouchstoneImport },
 };

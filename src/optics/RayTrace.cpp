@@ -91,6 +91,8 @@ Pupil entrancePupil(const System &sys, double epd)
     if (stopIndex < 0) stopIndex = 0;      // 指定が無ければ第 1 面が絞り
     p.stopIndex = stopIndex;
 
+    // EPD は**入射瞳そのもの**の直径なので結像の倍率を掛けない。倍率が要るのは
+    // 絞りの有効半径から瞳を作るときだけ
     double semi = (epd > 0.0) ? 0.5 * epd : sys.surfaces[stopIndex].semiD;
     if (!(semi > 0.0)) semi = 1.0;
     double z = 0.0;      // 絞り面の頂点から測った位置 (絞りそのものは 0)
@@ -106,8 +108,9 @@ Pupil entrancePupil(const System &sys, double epd)
         const double inv = nAfter / sPrime - power;
         if (std::fabs(inv) < 1e-12) return p;        // 物体側で無限遠 (瞳が作れない)
         const double sObj = nBefore / inv;
+        // 横倍率 m = (絞り側の像) / (物体空間の像)。物体空間へ戻すので割る
         const double m = (nBefore * sPrime) / (nAfter * sObj);
-        semi *= std::fabs(m);
+        if (!(epd > 0.0)) semi /= std::fabs(m);
         z = sObj;
     }
     p.z = z;
@@ -151,6 +154,10 @@ RayResult traceRay(const System &sys, double epd, double field_deg,
         p.y = target.y - d.y * back;
         p.z = zStart;
     }
+    // 入射波面からの光路長の補正 (無限遠物体のみ — 平面波の波面は方向 d に
+    // 垂直な原点を通る面。始点 p からその面までは −(p·d) 進む)
+    const double oplStart = (sys.objectDistance > 0.0)
+        ? 0.0 : sys.nObject * dot(p, d);
 
     double nBefore = sys.nObject;
     double opl = 0.0;
@@ -227,6 +234,11 @@ RayResult traceRay(const System &sys, double epd, double field_deg,
     r.y = p.y;
     r.opl = opl;
     r.maxIncidenceDeg = maxInc;
+    r.L = d.x;
+    r.M = d.y;
+    r.N = d.z;
+    r.nImage = nBefore;
+    r.oplWave = opl + oplStart;
     return r;
 }
 
