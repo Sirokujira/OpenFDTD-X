@@ -23316,6 +23316,40 @@ static void testFlankingTransmission()
               "flanking: a non-finite R is skipped rather than poisoning the "
               "sum");
     }
+    // 経路別 R の予測 (EN 12354-1 簡易法)。M = 0 (同じ面密度) で K_ij は定数項だけ、
+    // M = 1 (直交要素が 10 倍) で 8.7 + 17.1 + 5.7 = 31.5 dB (十字・直進)
+    {
+        using fl::Junction;
+        check(approx(fl::kij(Junction::Cross, true, 300, 300), 8.7, 1e-12)
+                  && approx(fl::kij(Junction::Cross, false, 300, 300), 8.7, 1e-12)
+                  && approx(fl::kij(Junction::Tee, true, 300, 300), 5.7, 1e-12)
+                  && approx(fl::kij(Junction::Tee, false, 300, 300), 5.7, 1e-12),
+              "flanking: K_ij of equal masses is the constant term");
+        check(approx(fl::kij(Junction::Cross, true, 1000, 100), 31.5, 1e-12)
+                  && approx(fl::kij(Junction::Cross, false, 1000, 100), 14.4, 1e-12)
+                  && approx(fl::kij(Junction::Tee, true, 1000, 100), 25.5, 1e-12)
+                  && approx(fl::kij(Junction::Tee, false, 1000, 100), 11.4, 1e-12),
+              "flanking: K_ij at M = 1 (the perpendicular element 10x heavier)");
+        check(std::isnan(fl::kij(Junction::Cross, true, 0, 300))
+                  && std::isnan(fl::kij(Junction::Tee, false, 300, -1)),
+              "flanking: K_ij rejects non-positive masses");
+        check(approx(fl::massLawRw(1000), 70.5, 1e-12) && approx(fl::massLawRw(150), 37.5 * std::log10(150.0) - 42.0, 1e-12)
+                  && std::isnan(fl::massLawRw(149.9)),
+              "flanking: mass law 37.5 lg m' - 42 from 150 kg/m2 up");
+        check(approx(fl::pathRw(50, 60, 10, 4, 4), 65.0, 1e-12)
+                  && approx(fl::pathRw(50, 60, 10, 40, 4), 75.0, 1e-12)
+                  && std::isnan(fl::pathRw(50, 60, 10, 0, 4))
+                  && std::isnan(fl::pathRw(50, 60, 10, 4, 0))
+                  && approx(fl::pathRw(50, 60, 10, 4, 4, 3.0), 68.0, 1e-12),
+              "flanking: R_ij = (Ri + Rj)/2 + dR + K + 10 lg(S/lf)");
+        // 手計算 (PowerShell): 仕切壁 400・床 350 kg/m²、十字、S 10 m²、l_f 4 m
+        const double rs = fl::massLawRw(400), rf = fl::massLawRw(350);
+        const double ff = fl::pathRw(rf, rf, fl::kij(Junction::Cross, true, 400, 350), 10, 4);
+        const double df = fl::pathRw(rs, rf, fl::kij(Junction::Cross, false, 400, 350), 10, 4);
+        check(approx(rs, 55.5772496747986, 1e-12) && approx(rf, 53.4025516631353, 1e-12)
+                  && approx(ff, 67.0927835188855, 1e-12) && approx(df, 67.1884702313986, 1e-12),
+              "flanking: partition 400 / floor 350 kg/m2 cross junction by hand");
+    }
 }
 
 // ── 微分なし最適化 PSO / GA (core/Optimizer) ───────────────────────────────

@@ -445,11 +445,57 @@ const bool s_i18n = [] {
     I18n::reg("sp_flank_note_fmt", "(直接 %1 dB から %2 dB 悪化)",
               "(%2 dB worse than direct %1 dB)");
     I18n::reg("sp_flank_pred_note",
-              "経路別 R [dB] は入力値 (チェック・編集可) — EN 12354-1 (Kij) に"
-              "よる経路別 R の予測は未実装。合成 R'w のみ入力から計算します。",
-              "Per-path R [dB] values are editable inputs — per-path "
-              "prediction to EN 12354-1 (Kij) is not implemented; only the "
-              "combined R'w is computed from the inputs.");
+              "経路別 R [dB] は入力値です (チェック・編集可)。Dd・Ff (床)・Df (床) は"
+              "下の「経路別 R の予測」から EN 12354-1 の簡易法で入れることもできます。",
+              "Per-path R [dB] values are editable inputs. Dd, Ff (floor) and Df "
+              "(floor) can also be filled from the EN 12354-1 simplified method "
+              "below.");
+    // 経路別 R の予測 (EN 12354-1 簡易法)
+    I18n::reg("sp_kij_section", "経路別 R の予測 (EN 12354-1 簡易法)",
+              "Per-path R prediction (EN 12354-1 simplified method)");
+    I18n::reg("sp_kij_mwall", "仕切壁の面密度 m'", "Partition surface mass m'");
+    I18n::reg("sp_kij_rwall", "仕切壁の R_w", "Partition R_w");
+    I18n::reg("sp_kij_mfloor", "床の面密度 m'", "Floor surface mass m'");
+    I18n::reg("sp_kij_rfloor", "床の R_w", "Floor R_w");
+    I18n::reg("sp_kij_mass_law", "空欄 = 質量則", "empty = mass law");
+    I18n::reg("sp_kij_junc", "接合部", "Junction");
+    I18n::reg("sp_kij_cross", "十字 (下階にも壁が続く・剛)",
+              "Cross (the wall continues below; rigid)");
+    I18n::reg("sp_kij_tee", "T (床の上側だけに壁・剛)",
+              "T (wall above the floor only; rigid)");
+    I18n::reg("sp_kij_area", "仕切壁の面積 S_s", "Partition area S_s");
+    I18n::reg("sp_kij_len", "接合部の長さ l_f", "Junction length l_f");
+    I18n::reg("sp_kij_apply", "表の Dd・Ff (床)・Df (床) へ反映",
+              "Fill Dd, Ff (floor) and Df (floor) in the table");
+    I18n::reg("sp_kij_result_fmt",
+              "R_w 仕切壁 %1 / 床 %2 dB、K_Ff %3 dB・K_Df %4 dB → "
+              "R_Dd %5 dB、R_Ff %6 dB、R_Df %7 dB",
+              "R_w partition %1 / floor %2 dB, K_Ff %3 dB, K_Df %4 dB → "
+              "R_Dd %5 dB, R_Ff %6 dB, R_Df %7 dB");
+    I18n::reg("sp_kij_bad_mass", "面密度を正の数で入れてください",
+              "Enter positive surface masses");
+    I18n::reg("sp_kij_bad_geom", "面積と接合部の長さを正の数で入れてください",
+              "Enter a positive area and junction length");
+    I18n::reg("sp_kij_light",
+              "面密度 150 kg/m² 未満は質量則 (EN 12354-1 附属書 B) の範囲外です — "
+              "その要素の R_w を入れてください",
+              "A surface mass below 150 kg/m² is outside the mass law "
+              "(EN 12354-1 Annex B) — enter that element's R_w");
+    I18n::reg("sp_kij_note",
+              "▸ 床が仕切壁の下を通る剛な接合部で、R_ij = (R_i + R_j)/2 + K_ij + "
+              "10 log10(S_s / l_f) を出します。K_ij は附属書 E の経験式 "
+              "(M = log10(m'仕切壁 / m'床)、Ff は直進、Df は曲がる経路)、要素の R_w "
+              "が空なら質量則 37.5 log10 m' − 42 です。K_ij の下限 K_ij,min、"
+              "弾性層のある接合部・軽量要素、内装の改善量 ΔR は扱いません。"
+              "Fd (天井)・Ff (柱) の行は入力のままです。",
+              "▸ For a rigid junction where the floor runs under the partition: "
+              "R_ij = (R_i + R_j)/2 + K_ij + 10 log10(S_s / l_f). K_ij uses the "
+              "Annex E empirical formulas (M = log10(m' partition / m' floor); Ff "
+              "goes straight through, Df turns the corner), and an empty element "
+              "R_w uses the mass law 37.5 log10 m' − 42. The lower bound "
+              "K_ij,min, resilient junctions, lightweight elements and lining "
+              "improvements ΔR are not handled. The Fd (ceiling) and Ff (column) "
+              "rows stay as inputs.");
     I18n::reg("sp_improve_section", "改善案", "Improvements");
     I18n::reg("sp_impr_float", "床:浮き床 (vibration break) で Ff 改善 (+8 dB)",
               "Floor: floating floor (vibration break), Ff +8 dB");
@@ -729,14 +775,18 @@ const bool s_i18n = [] {
               "are left alone). Elastic separation of the beams is counted "
               "against Df (wall-floor-wall) as the junction path.");
     I18n::reg("sp_uw_flank_kij",
-              "経路別 R の予測 (EN 12354-1 の振動低減指数 Kij)",
-              "per-path prediction of R (the EN 12354-1 vibration reduction "
-              "index Kij)");
+              "天井・柱の経路の予測と、弾性層のある接合部・軽量要素の K_ij "
+              "(EN 12354-1 の詳細法)",
+              "prediction of the ceiling and column paths, and K_ij for "
+              "resilient junctions and lightweight elements (the EN 12354-1 "
+              "detailed method)");
     I18n::reg("sp_uw_flank_ok",
               "経路の R と改善案 — 合成 R'w = −10log10(Σ10^(−R/10)) の入力に"
-              "なります",
+              "なります。Dd・Ff (床)・Df (床) は剛な接合部の簡易法で予測できます",
               "the path R values and the improvements, which feed the "
-              "combination R'w = -10log10(sum 10^(-R/10))");
+              "combination R'w = -10log10(sum 10^(-R/10)); Dd, Ff (floor) and "
+              "Df (floor) can be predicted with the simplified method for rigid "
+              "junctions");
     return true;
 }();
 
@@ -1830,7 +1880,7 @@ QWidget *SoundproofTab::buildFlankingPage()
 
     // 合成 R'w = −10·log10(Σ 10^(−R_i/10)) を、チェック ON の経路の入力 R
     // からエネルギー合成で計算する (core/FlankingTransmission)。
-    // 経路別 R そのものの予測 (Kij) は未実装 — 下の注記で明示する。
+    // 経路別 R は入力値。Dd・Ff・Df は下の簡易法の予測から入れられる。
     auto recompute = [t, totalBadge, noteLbl, afterLbl, weakLbl, imprBoxes]() {
         std::vector<flanking::Path> paths;
         paths.reserve(t->rowCount());
@@ -1897,10 +1947,104 @@ QWidget *SoundproofTab::buildFlankingPage()
     sp->vbox()->addWidget(makeHint(I18n::tr("sp_flank_pred_note"), sp));
     v->addWidget(sp);
 
+    // ── 経路別 R の予測 (EN 12354-1 簡易法) — 仕切壁と床の接合部 ─────────────
+    // 床が仕切壁の下を通る接合部で、Dd (仕切壁)、Ff (床→床: 接合部を直進)、
+    // Df (仕切壁→床: 曲がる) を出して表へ反映する。ほかの行は入力のまま。
+    auto *sk = new SectionBox(I18n::tr("sp_kij_section"), page);
+    auto *mWall = numEdit("400", sk);
+    auto *rWall = numEdit("", sk);
+    auto *mFloor = numEdit("350", sk);
+    auto *rFloor = numEdit("", sk);
+    rWall->setPlaceholderText(I18n::tr("sp_kij_mass_law"));
+    rFloor->setPlaceholderText(I18n::tr("sp_kij_mass_law"));
+    auto *junc = new QComboBox(sk);
+    junc->addItems({ I18n::tr("sp_kij_cross"), I18n::tr("sp_kij_tee") });
+    auto *areaS = numEdit("10", sk);
+    auto *lenLf = numEdit("4", sk);
+    sk->form()->addRow(I18n::tr("sp_kij_mwall"), unitRow(mWall, "kg/m²", sk));
+    sk->form()->addRow(I18n::tr("sp_kij_rwall"), unitRow(rWall, "dB", sk));
+    sk->form()->addRow(I18n::tr("sp_kij_mfloor"), unitRow(mFloor, "kg/m²", sk));
+    sk->form()->addRow(I18n::tr("sp_kij_rfloor"), unitRow(rFloor, "dB", sk));
+    sk->form()->addRow(I18n::tr("sp_kij_junc"), junc);
+    sk->form()->addRow(I18n::tr("sp_kij_area"), unitRow(areaS, "m²", sk));
+    sk->form()->addRow(I18n::tr("sp_kij_len"), unitRow(lenLf, "m", sk));
+    auto *kijLbl = new QLabel(sk);
+    kijLbl->setWordWrap(true);
+    sk->vbox()->addWidget(kijLbl);
+    auto *kijBtn = new QPushButton(I18n::tr("sp_kij_apply"), sk);
+    auto *kb = new QHBoxLayout();
+    kb->addWidget(kijBtn);
+    kb->addStretch(1);
+    sk->vbox()->addLayout(kb);
+    sk->vbox()->addWidget(makeHint(I18n::tr("sp_kij_note"), sk));
+    v->addWidget(sk);
+
+    // 入力から 3 経路の R を出す。出せなければ理由を返す (表は書き換えない)
+    struct KijResult { bool ok = false; double dd = 0, ff = 0, df = 0;
+                       double rs = 0, rf = 0, kff = 0, kdf = 0; QString why; };
+    auto predict = [mWall, rWall, mFloor, rFloor, junc, areaS, lenLf]() {
+        KijResult r;
+        bool ok1 = false, ok2 = false, ok3 = false, ok4 = false;
+        const double ms = mWall->text().toDouble(&ok1);
+        const double mf = mFloor->text().toDouble(&ok2);
+        const double S = areaS->text().toDouble(&ok3);
+        const double lf = lenLf->text().toDouble(&ok4);
+        if (!ok1 || !ok2 || !(ms > 0) || !(mf > 0)) { r.why = I18n::tr("sp_kij_bad_mass"); return r; }
+        if (!ok3 || !ok4 || !(S > 0) || !(lf > 0)) { r.why = I18n::tr("sp_kij_bad_geom"); return r; }
+        // R_w は入力があればそれ、空なら質量則 (m' < 150 kg/m² は範囲外)
+        auto rwOf = [](QLineEdit *e, double m, bool *ok) {
+            bool given = false;
+            const double v = e->text().trimmed().toDouble(&given);
+            if (given) { *ok = true; return v; }
+            const double ml = flanking::massLawRw(m);
+            *ok = std::isfinite(ml);
+            return ml;
+        };
+        bool okRs = false, okRf = false;
+        r.rs = rwOf(rWall, ms, &okRs);
+        r.rf = rwOf(rFloor, mf, &okRf);
+        if (!okRs || !okRf) { r.why = I18n::tr("sp_kij_light"); return r; }
+        const flanking::Junction j = junc->currentIndex() == 1 ? flanking::Junction::Tee
+                                                               : flanking::Junction::Cross;
+        // 床は接合部を貫く要素、仕切壁がそれに直交する
+        r.kff = flanking::kij(j, true, ms, mf);
+        r.kdf = flanking::kij(j, false, ms, mf);
+        r.dd = r.rs;
+        r.ff = flanking::pathRw(r.rf, r.rf, r.kff, S, lf);
+        r.df = flanking::pathRw(r.rs, r.rf, r.kdf, S, lf);
+        r.ok = std::isfinite(r.ff) && std::isfinite(r.df);
+        if (!r.ok) r.why = I18n::tr("sp_kij_bad_geom");
+        return r;
+    };
+    auto showPrediction = [predict, kijLbl, kijBtn]() {
+        const KijResult r = predict();
+        kijBtn->setEnabled(r.ok);
+        if (!r.ok) { kijLbl->setText(r.why); return; }
+        auto f1 = [](double x) { return QString::number(x, 'f', 1); };
+        kijLbl->setText(I18n::tr("sp_kij_result_fmt")
+                            .arg(f1(r.rs), f1(r.rf), f1(r.kff), f1(r.kdf),
+                                 f1(r.dd), f1(r.ff), f1(r.df)));
+    };
+    for (QLineEdit *e : { mWall, rWall, mFloor, rFloor, areaS, lenLf })
+        connect(e, &QLineEdit::textChanged, this,
+                [showPrediction](const QString &) { showPrediction(); });
+    connect(junc, &QComboBox::currentIndexChanged, this,
+            [showPrediction](int) { showPrediction(); });
+    connect(kijBtn, &QPushButton::clicked, this, [predict, t] {
+        const KijResult r = predict();
+        if (!r.ok) return;
+        // Dd・Ff (床)・Df (床) の R 列を書き換える (itemChanged で合成が再計算される)
+        const double vals[3] = { r.dd, r.ff, r.df };
+        for (int row = 0; row < 3; ++row)
+            if (QTableWidgetItem *it = t->item(row, 3))
+                it->setText(QString::number(vals[row], 'f', 1));
+    });
+    showPrediction();
+
     si->vbox()->addWidget(afterLbl);
     si->vbox()->addWidget(weakLbl);
     si->vbox()->addWidget(makeHint(I18n::tr("sp_impr_note"), si));
-    // 改善案と経路の R は合成へ入る。残る未実装は経路別 R の予測 (Kij)。
+    // 改善案と経路の R は合成へ入る。残る未実装は天井・柱の経路と詳細法の K_ij。
     si->vbox()->addWidget(tabhelp::unwiredNote(si, I18n::tr("sp_uw_flank_kij"),
                                                I18n::tr("sp_uw_flank_ok")));
     auto *hr = new QHBoxLayout();

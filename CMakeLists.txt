@@ -1076,6 +1076,20 @@ if(BUILD_TESTS)
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 
+    # 遮音タブ「側路伝搬」の経路別 R の予測 (core/FlankingTransmission — EN 12354-1 簡易法)
+    qt_add_executable(ofdx_test_soundproof_flanking tests/test_soundproof_flanking.cpp)
+    target_include_directories(ofdx_test_soundproof_flanking PRIVATE src)
+    target_link_libraries(ofdx_test_soundproof_flanking PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_soundproof_flanking PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME acoustics.soundproof_flanking COMMAND ofdx_test_soundproof_flanking)
+    if(UNIX)
+        set_tests_properties(acoustics.soundproof_flanking PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
     # 結合線路のクロストーク (core/CoupledLines)
     qt_add_executable(ofdx_test_coupled_lines tests/test_coupled_lines.cpp)
     target_include_directories(ofdx_test_coupled_lines PRIVATE src)
