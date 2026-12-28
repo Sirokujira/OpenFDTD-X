@@ -137,23 +137,30 @@ struct MetaSteeringCell {
     double angle_deg = 0.0;        // 丸めた後の角度
     int    order = 1;
     double efficiency = 0.0;       // 局所周期近似の見積り
-    // 構造が曲げる向き (0 / 90 / 180 / 270°)。1 周期は必ず x 方向に並べ、代わりに
-    // 入射面を φ − azimuth へ回して解く (4 回対称の構造が前提)。偏向では 0
+    // 構造が曲げる向き (45° の倍数)。1 周期は必ず x 方向に並べ、代わりに入射面を
+    // φ − azimuth へ回して解く (4 回対称の構造が前提)。偏向では 0
     double azimuth_deg = 0.0;
+    // 格子の対角に並べた 1 周期 (45°, 135°, …)。対角の列は p/√2 おきなので、
+    // 周期は構造の数 × p/√2 になる
+    bool diagonal() const;
+    double span() const;           // 1 周期の長さ / p
 };
 MetaSteeringCell designSteeringCell(const MetaDesignSpec &s, const MetaPhaseLibrary &lib);
 
 // スーパーセルを o の RCWA 設定へ反映する (0 = 成功、1 = 寸法、2 = 層、
 // 3 = 他の層を繰り返せない)。
 // 横に N 倍長い周期で同じ細かさを保つよう、Nx と格子も N 倍にする。
+// diagonal = 格子の対角に並べる (長さ N·p/√2、幅 √2·p の長方形に、1 個おきに半周期
+// ずれた N 個が入る)。N は偶数。円の層だけでできる: 十字と、形状の無い層の縞・矩形は
+// 45° 回した矩形になり、カーネルに書けない (1 または 3 を返す)。
 // 2D 格子の固有値問題の大きさ 2(2Nx+1)(2Ny+1)。計算時間はほぼ 3 乗で増え、実測で
 // 518 が約 30 秒、2000 は 30 分程度になる。
 constexpr int kMetaMaxCellMatrix = 2000;
 int rcwaMatrixSize(const OpticalOpts &o);
 // 単位セルの設定 o を横に n 個並べたときの大きさ (applyRcwaMetaSupercell の後の値)
-int rcwaMetaCellMatrix(const OpticalOpts &o, int n);
+int rcwaMetaCellMatrix(const OpticalOpts &o, int n, bool diagonal = false);
 // 大きさが limit 以下に収まる最大の n (0 = 1 個でも超える)
-int rcwaMetaMaxCells(const OpticalOpts &o, int limit);
+int rcwaMetaMaxCells(const OpticalOpts &o, int limit, bool diagonal = false);
 // 計算時間の見積り。時間 = rate × 大きさ³ とする。kMetaCheckRate は 4 コア機での
 // 実測で、大きさが kMetaRateMinMatrix 以上の計算が終わったらその機械の値に置き換える。
 // 小さい計算は 3 乗に乗らない準備の時間が大半で、そこから見積もると 4 倍外れた。
@@ -170,9 +177,12 @@ constexpr double kMetaParallelLoss = 1.5;
 // 同時に解く計算の残り時間 [s]。ages = 計算中の各点の経過、queued = 未着手の点数、
 // each = 1 点の時間
 double metaSweepRemaining(QVector<double> ages, int queued, double each);
-// 残り時間 [s]。sizes = 解く順の大きさ、at = 計算中の番号、elapsed = その経過 [s]
-double metaCheckRemaining(const QVector<int> &sizes, int at, double rate, double elapsed);
-int applyRcwaMetaSupercell(OpticalOpts &o, int layer, const QVector<double> &sizes_nm);
+// 重さの違う計算の残り時間 [s]。running / ages = 計算中の大きさと経過 [s]、queued =
+// 未着手の大きさ (始める順)。空いた所から順に始めるとみなす
+double metaCheckRemaining(const QVector<int> &running, const QVector<double> &ages,
+                          const QVector<int> &queued, double rate);
+int applyRcwaMetaSupercell(OpticalOpts &o, int layer, const QVector<double> &sizes_nm,
+                           bool diagonal = false);
 
 // レンズの厳密な検証 (grating averaging)。半径 r の付近は角度 atan(r/f) の偏向と
 // みなせるので、いくつかの角度の偏向の 1 周期を orcwa で解き、設計した方向への
@@ -207,14 +217,20 @@ double metaVortexEfficiency(const MetaDesignSpec &s, double axis, QVector<QPoint
 // 4 方向 (±x, ±y) は 1 周期が 1 列で済むので厳密に解き、間の方位は Gx²/G², Gy²/G²
 // の重みでつなぐ (垂直入射では TE と TM の平均になり、上の方法と一致する)。|G| → 0
 // は局所周期近似の見積りにつなぐ。入射面が x か y 方向なら、鏡像の向きは 1 つで済む。
+// maxDiagonal > 0 なら格子の対角 (45° の 4 方向) も解き、45° ごとに cos² でつなぐ。
+// 対角の透過は縦横より低いことが多く、縦横だけでつなぐと高めに出る (間の向きを
+// 直接解いた 40 例と比べて平均 +4.9 ポイント。対角を足すと +2.1)。
 //   返り値: 向きごとに急な順。空 = 解ける大きさの 1 周期が無い、または斜めでない
 QVector<MetaSteeringCell> metaObliqueCells(const MetaDesignSpec &s, const MetaPhaseLibrary &lib,
-                                           int maxCells, int maxExtra);
+                                           int maxCells, int maxExtra, int maxDiagonal = 0,
+                                           int maxDiagonalExtra = 0);
 struct MetaObliqueCheck {
     double efficiency = 0.0;       // 開口の平均
     // 開口に占める割合: 緩くて解けず見積りとの間をつないだ所、急で端の値を使った所、
     // 1 周期が構造 3 個に満たない (または伝搬しない) ので透過 0 と数えた所 (渦光の中心)
     double gentle = 0.0, steep = 0.0, center = 0.0;
+    // 対角の値を使うべきなのに、解いていないので縦横の値で代用した重み
+    double axesOnly = 0.0;
 };
 // t = cells と 1:1 の、設計した次数への透過
 MetaObliqueCheck metaObliqueEfficiency(const MetaDesignSpec &s, double axis,

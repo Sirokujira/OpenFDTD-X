@@ -119,6 +119,10 @@ public:
         double  sourceFmaxHz;   // "source.fmax_hz" — 有効帯域の上限
         double  sourceSigmaS;   // "source.sigma_s" — ガウシアン微分パルス
         double  sourceT0S;      // "source.t0_s"    — 音源の遅延
+        // "source.first_sample_time_s" — rir.wav の最初の標本の時刻。FDTD は
+        // 1.5/fs (記録の添字と注入の位置のぶん)。この時間軸で直接音が
+        // s'(t - r/c) になる。欠落 (古いソルバー) は 0
+        double  firstSampleTimeS;
         double  gridDxM;        // "grid.dx_m"
         double  tSabineS;       // "t_sabine_s" (-1 = 無限大)
         // "valid_band_hz": [lo, hi] — 幾何音響ソルバー (ofdx_acoustic_ga) が
@@ -136,7 +140,8 @@ public:
         bool    rigidWalls;
         SolverMetadata()
             : valid(false), sampleRateHz(0.0), sourceFmaxHz(0.0),
-              sourceSigmaS(0.0), sourceT0S(0.0), gridDxM(0.0),
+              sourceSigmaS(0.0), sourceT0S(0.0),
+              firstSampleTimeS(0.0), gridDxM(0.0),
               tSabineS(0.0), validBandLoHz(0.0), validBandHiHz(0.0),
               method(), solver(), angleDependent(-1), rigidWalls(false) {}
     };

@@ -51,5 +51,19 @@ bool shapeAllowed(int shape);
 // 点が形状の内側にあるか (境界は含まない)。直方体・三角柱だけ
 bool contains(const Geometry &g, double x, double y, double z);
 
+// 計算モデルの室 (メッシュ範囲から「室の一部」を除いた残り) の容積と表面積。
+// 普通の障害物は引かない (ソルバーの残響時間の推定と同じ数え方)。
+// 重なった部分・壁に接する部分は二重に数えない。
+struct Measure {
+    enum class Status { Ok, NoMesh, BadPart, NoRoom };
+    Status status = Status::NoMesh;
+    int    geometry = 0;                // BadPart のとき : 使えない行 (1 起点)
+    double size[3] = { 0, 0, 0 };       // メッシュ範囲の寸法 [m]
+    double volume = 0.0;                // [m³]
+    double surface = 0.0;               // [m²]
+    bool ok() const { return status == Status::Ok; }
+};
+Measure measure(const Project &p);
+
 } // namespace roomfill
 } // namespace ofd

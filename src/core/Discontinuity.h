@@ -109,6 +109,8 @@ struct GapEquiv {
     double cp_pF = 0.0;       // 各端の並列容量 (対称なので両側同じ)
     double cend_pF = 0.0;     // 同じ線路の開放端容量 (ギャップが無限大の極限)
     double dl_mm = 0.0;       // 開放端の延長長
+    // ポート 2 側 (幅の違うギャップのとき。対称なら上と同じ値)
+    double cp2_pF = 0.0, cend2_pF = 0.0, dl2_mm = 0.0;
 };
 
 // 幅 w_mm の線路に間隔 s_mm のギャップ。z0 / eps_eff はその線路の値、
@@ -118,6 +120,17 @@ GapEquiv gapEquiv(double epsr, double w_mm, double h_mm, double s_mm,
 
 // π 形回路を周波数 f で、両ポートとも基準 zRef で見た S
 DiscSParam gapSParameters(const GapEquiv &g, double freq_Hz, double zRef_ohm);
+
+// 幅の違う 2 本 (w1 / w2) の間のギャップ。同じ KJK の式の非対称版 (Qucs 技術文書の
+// 式 11.193–11.201 と `msgap.cpp` で照合)。Q5 = 1.23/(1 + 0.12(r − 1)^0.9) が幅の比
+// r = 太い側/細い側 に依り、各側の C_P はその側の開放端容量から決まる。r = 1 で対称の式に
+// 戻る。適用範囲は対称の範囲に加えて両側の W/h が 0.1〜3、幅の比 ≤ 3。
+GapEquiv gapEquivAsym(double epsr, double w1_mm, double w2_mm, double h_mm, double s_mm,
+                      double z01_ohm, double eps1, double z02_ohm, double eps2,
+                      double freq_Hz);
+// 両側の C_P が違う π 形回路を、ポート 1 は zRef1、ポート 2 は zRef2 で見た S
+DiscSParam gapSParametersAsym(const GapEquiv &g, double freq_Hz,
+                              double zRef1_ohm, double zRef2_ohm);
 
 // ── T 分岐 (3 ポート) ───────────────────────────────────────────────────
 // Hammerstad, "Computer-Aided Design of Microstrip Couplers with Accurate

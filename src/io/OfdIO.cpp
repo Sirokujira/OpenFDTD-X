@@ -1004,6 +1004,8 @@ QByteArray OfdxIO::serialize(const Project &p, const QString &baseDir)
             if (g.hasDiffractionOrder) go["diffraction_order"] = g.diffractionOrder;
             if (g.hasDiffractionGap)
                 go["diffraction_between_obstacles"] = g.diffractionGap;
+            if (g.hasDiffractionRefl)
+                go["diffraction_reflections"] = g.diffractionRefl;
             if (!go.isEmpty()) ac["ga"] = go;
         }
         // 障害物の材質 (ADR-0012) — 行が無ければキー自体を書かない
@@ -1300,7 +1302,9 @@ QByteArray OfdxIO::serialize(const Project &p, const QString &baseDir)
             if (t.discBend != de.discBend || t.discBendMiter != de.discBendMiter
                 || t.discStep != de.discStep || t.discStepW2_mm != de.discStepW2_mm
                 || t.discGap != de.discGap || t.discGapS_mm != de.discGapS_mm
+                || t.discGapW2_mm != de.discGapW2_mm
                 || t.discTee != de.discTee || t.discTeeW3_mm != de.discTeeW3_mm
+                || t.discTeeWb_mm != de.discTeeWb_mm
                 || t.discCross != de.discCross || t.discCrossW2_mm != de.discCrossW2_mm) {
                 cur["discontinuity"] = QJsonObject{ {"bend", t.discBend},
                                                     {"bend_mitered", t.discBendMiter},
@@ -1314,11 +1318,23 @@ QByteArray OfdxIO::serialize(const Project &p, const QString &baseDir)
                     dj["gap_s_mm"] = t.discGapS_mm;
                     cur["discontinuity"] = dj;
                 }
+                // 幅の違うギャップの先の幅も追加キー (0 = 対称なら書かない)
+                if (t.discGapW2_mm != de.discGapW2_mm) {
+                    QJsonObject dj = cur["discontinuity"].toObject();
+                    dj["gap_w2_mm"] = t.discGapW2_mm;
+                    cur["discontinuity"] = dj;
+                }
                 // T 分岐も同じく追加キー (既定なら書かない)
                 if (t.discTee != de.discTee || t.discTeeW3_mm != de.discTeeW3_mm) {
                     QJsonObject dj = cur["discontinuity"].toObject();
                     dj["tee"] = t.discTee;
                     dj["tee_w3_mm"] = t.discTeeW3_mm;
+                    cur["discontinuity"] = dj;
+                }
+                // T 分岐の主線路の反対側の幅も追加キー (0 = 同じ幅なら書かない)
+                if (t.discTeeWb_mm != de.discTeeWb_mm) {
+                    QJsonObject dj = cur["discontinuity"].toObject();
+                    dj["tee_wb_mm"] = t.discTeeWb_mm;
                     cur["discontinuity"] = dj;
                 }
                 // クロスも同じく追加キー (既定なら書かない)
@@ -1951,6 +1967,11 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
                 g.diffractionOrder =
                     go["diffraction_order"].toInt(g.diffractionOrder);
             }
+            if (go.contains("diffraction_reflections")) {
+                g.hasDiffractionRefl = true;
+                g.diffractionRefl =
+                    go["diffraction_reflections"].toInt(g.diffractionRefl);
+            }
         }
         // 障害物の材質 (ADR-0012) — 追加キー。欠落時は空 (全障害物が剛体)。
         // alpha の足りないバンドは最後の値で外挿 (ソルバーと同じ規則)、
@@ -2297,8 +2318,10 @@ bool OfdxIO::load(const QString &path, Project &p, QString *err)
         t.discStepW2_mm = dj.value("step_w2_mm").toDouble(t.discStepW2_mm);
         t.discGap = dj.value("gap").toBool(t.discGap);
         t.discGapS_mm = dj.value("gap_s_mm").toDouble(t.discGapS_mm);
+        t.discGapW2_mm = dj.value("gap_w2_mm").toDouble(t.discGapW2_mm);
         t.discTee = dj.value("tee").toBool(t.discTee);
         t.discTeeW3_mm = dj.value("tee_w3_mm").toDouble(t.discTeeW3_mm);
+        t.discTeeWb_mm = dj.value("tee_wb_mm").toDouble(t.discTeeWb_mm);
         t.discCross = dj.value("cross").toBool(t.discCross);
         t.discCrossW2_mm = dj.value("cross_w2_mm").toDouble(t.discCrossW2_mm);
         t.kind = qBound(0, tj.value("kind").toInt(t.kind), 4);

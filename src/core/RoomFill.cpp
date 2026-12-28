@@ -4,7 +4,9 @@
 #include "Project.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <vector>
 
 namespace ofd {
 namespace roomfill {
@@ -29,6 +31,127 @@ Geometry prism(int own, double a0, double a1, int au, const double p[3][2])
 }
 
 const char *prefix() { return "room-"; }
+
+// ── 容積・表面積 ────────────────────────────────────────────────────────────
+// 室の壁と埋め草の面を凸多角形として始め、別の埋め草 (凸多面体) に覆われた
+// 部分を平面で順に切り落とす。残りは凸な断片の集まりになる。接する面どうしを
+// 「覆われた」とみなすため、室の側へ kEps だけずらして調べる。容積は発散定理
+// V = (1/3) Σ A (x·n)。OpenAcoustics の ga_room.c と同じ考え方。
+const double kEps = 1e-7;               // [m]
+
+typedef std::array<double, 3> V3;
+typedef std::vector<V3> Poly;
+
+double dot(const V3 &a, const V3 &b)
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+V3 cross(const V3 &a, const V3 &b)
+{
+    return { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+             a[0] * b[1] - a[1] * b[0] };
+}
+V3 minus(const V3 &a, const V3 &b)
+{
+    return { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
+}
+
+struct Face { Poly poly; V3 n; double d; };        // n·x <= d が内側 (n は外向き)
+typedef std::vector<Face> Solid;                   // 凸多面体
+
+V3 areaVector(const Poly &q)
+{
+    V3 s = { 0, 0, 0 };
+    for (std::size_t i = 1; i + 1 < q.size(); ++i) {
+        const V3 c = cross(minus(q[i], q[0]), minus(q[i + 1], q[0]));
+        for (int k = 0; k < 3; ++k) s[k] += 0.5 * c[k];
+    }
+    return s;
+}
+
+// sgn > 0 なら平面の外側 (n·x >= d)、< 0 なら内側を残す
+Poly clip(const Poly &q, const V3 &n, double d, double sgn)
+{
+    Poly out;
+    for (std::size_t i = 0; i < q.size(); ++i) {
+        const V3 &a = q[i], &b = q[(i + 1) % q.size()];
+        const double fa = sgn * (dot(a, n) - d), fb = sgn * (dot(b, n) - d);
+        if (fa >= 0.0) out.push_back(a);
+        if ((fa > 0.0 && fb < 0.0) || (fa < 0.0 && fb > 0.0)) {
+            const double t = fa / (fa - fb);
+            out.push_back({ a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]),
+                            a[2] + t * (b[2] - a[2]) });
+        }
+    }
+    if (out.size() < 3) out.clear();
+    return out;
+}
+
+// 柱 (底面 = base、軸 ax の a0..a1) の面。直方体も四角柱として扱う
+Solid extrude(int ax, double a0, double a1, Poly base)
+{
+    V3 c = { 0, 0, 0 };
+    Solid s;
+    Poly top;
+    for (V3 &v : base) {
+        v[ax] = a0;
+        V3 t = v;
+        t[ax] = a1;
+        top.push_back(t);
+        for (int k = 0; k < 3; ++k) c[k] += 0.5 * (v[k] + t[k]) / double(base.size());
+    }
+    std::vector<Poly> polys = { base, top };
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        const std::size_t j = (i + 1) % base.size();
+        polys.push_back({ base[i], base[j], top[j], top[i] });
+    }
+    for (const Poly &q : polys) {
+        V3 n = areaVector(q);
+        const double len = std::sqrt(dot(n, n));
+        if (!(len > 0.0)) return Solid();
+        const double sg = dot(n, minus(q[0], c)) < 0.0 ? -1.0 : 1.0;
+        for (double &x : n) x *= sg / len;
+        s.push_back({ q, n, dot(n, q[0]) });
+    }
+    return s;
+}
+
+Solid solidOf(const Geometry &g)       // 体積 0・使えない形なら空
+{
+    if (g.shape == 1) {
+        if (!(g.g[0] != g.g[1] && g.g[2] != g.g[3] && g.g[4] != g.g[5]))
+            return Solid();
+        return extrude(2, std::min(g.g[4], g.g[5]), std::max(g.g[4], g.g[5]),
+                       { V3{ g.g[0], g.g[2], 0 }, V3{ g.g[1], g.g[2], 0 },
+                         V3{ g.g[1], g.g[3], 0 }, V3{ g.g[0], g.g[3], 0 } });
+    }
+    if (!shapeAllowed(g.shape) || g.g[0] == g.g[1]) return Solid();
+    const int own = g.shape - 31;
+    Poly base;
+    for (int i = 0; i < 3; ++i) {
+        V3 v = { 0, 0, 0 };
+        v[(own + 1) % 3] = g.g[2 + i];
+        v[(own + 2) % 3] = g.g[5 + i];
+        base.push_back(v);
+    }
+    return extrude(own, std::min(g.g[0], g.g[1]), std::max(g.g[0], g.g[1]), base);
+}
+
+// pieces から s に覆われた部分を除く。nf (室の側) へ shift だけずらして調べる
+std::vector<Poly> subtract(const std::vector<Poly> &pieces, const Solid &s,
+                           const V3 &nf, double shift)
+{
+    std::vector<Poly> out;
+    for (Poly in : pieces)
+        for (const Face &f : s) {
+            const double d = f.d - shift * dot(f.n, nf);
+            const Poly a = clip(in, f.n, d, 1.0);
+            if (!a.empty()) out.push_back(a);
+            in = clip(in, f.n, d, -1.0);
+            if (in.empty()) break;
+        }
+    return out;
+}
 
 } // namespace
 
@@ -159,6 +282,72 @@ bool contains(const Geometry &g, double x, double y, double z)
         if (c < 0.0) ++neg;
     }
     return pos == 3 || neg == 3;
+}
+
+Measure measure(const Project &p)
+{
+    Measure m;
+    V3 lo, hi, mid;
+    for (int a = 0; a < 3; ++a) {
+        const auto &nodes = p.mesh(a).nodes;
+        if (nodes.size() < 2) return m;
+        lo[a] = *std::min_element(nodes.begin(), nodes.end());
+        hi[a] = *std::max_element(nodes.begin(), nodes.end());
+        if (!(hi[a] > lo[a])) return m;
+        m.size[a] = hi[a] - lo[a];
+        mid[a] = 0.5 * (lo[a] + hi[a]);
+    }
+    std::vector<Solid> fills;
+    for (int i = 0; i < p.geometries().size(); ++i) {
+        if (!p.acoustic().roomFillRow(i + 1)) continue;
+        const Solid s = solidOf(p.geometries()[i]);
+        if (s.empty()) {
+            m.status = Measure::Status::BadPart;
+            m.geometry = i + 1;
+            return m;
+        }
+        fills.push_back(s);
+    }
+
+    double vol3 = 0.0;
+    const auto add = [&](const Poly &q, const V3 &nf, int own) {
+        std::vector<Poly> l = { q };
+        for (int i = 0; i < int(fills.size()); ++i) {
+            if (i == own) continue;
+            l = subtract(l, fills[i], nf, kEps);
+            // 同じ平面・同じ向きの面が重なる所は、番号の若い方だけが数える
+            if (own >= 0 && i < own) l = subtract(l, fills[i], nf, -kEps);
+        }
+        for (const Poly &r : l) {
+            const V3 av = areaVector(r);
+            const double area = std::sqrt(dot(av, av));
+            m.surface += area;
+            vol3 -= area * dot(minus(r[0], mid), nf);   // 外向き = -nf
+        }
+    };
+    Geometry room;
+    for (int a = 0; a < 3; ++a) {
+        room.g[2 * a] = lo[a];
+        room.g[2 * a + 1] = hi[a];
+    }
+    for (const Face &f : solidOf(room))
+        add(f.poly, { -f.n[0], -f.n[1], -f.n[2] }, -1);
+    for (int i = 0; i < int(fills.size()); ++i)
+        for (const Face &f : fills[i]) {
+            Poly q = f.poly;           // 室の外・壁に接する部分を除く
+            for (int a = 0; a < 3 && !q.empty(); ++a) {
+                V3 e = { 0, 0, 0 };
+                e[a] = 1.0;
+                q = clip(q, e, lo[a] + kEps * (0.5 + std::max(0.0, -f.n[a])), 1.0);
+                if (!q.empty())
+                    q = clip(q, e, hi[a] - kEps * (0.5 + std::max(0.0, f.n[a])), -1.0);
+            }
+            if (!q.empty()) add(q, f.n, i);
+        }
+    m.volume = vol3 / 3.0;
+    m.status = m.volume > 1e-6 * m.size[0] * m.size[1] * m.size[2]
+        ? Measure::Status::Ok : Measure::Status::NoRoom;
+    return m;
 }
 
 } // namespace roomfill

@@ -12,6 +12,7 @@
 #include "../I18n.h"
 #include "TabHelpers.h"
 
+#include <algorithm>
 #include <QJsonArray>
 #include <QJsonDocument>
 
@@ -389,8 +390,8 @@ const bool s_i18n = [] {
         ".ofdx にバンド別の配列が書かれている — ここでは編集しない (保存しても残る)",
         "The .ofdx holds a per-band array — not editable here (kept on save)");
     I18n::reg("acs_ga_air", "空気吸収 (ISO 9613-1)", "Air absorption (ISO 9613-1)");
-    I18n::reg("acs_ga_diffr", "障害物の稜線の回折 (1 次)",
-              "Edge diffraction at obstacles (first order)");
+    I18n::reg("acs_ga_diffr", "障害物の稜線の回折",
+              "Edge diffraction at obstacles");
     I18n::reg("acs_ga_diffr_note",
         "オンで .ofdx に acoustic.ga.diffraction を書き、幾何音響ソルバーが"
         "障害物の稜線 (直方体・三角柱・角錐台) からの 1 次回折を Biot–Tolstoy–"
@@ -411,36 +412,50 @@ const bool s_i18n = [] {
         "and the rims of curved obstacles are not included. Off "
         "(default): no diffraction, as before (no key written). The FDTD "
         "solver already includes diffraction, as it solves the wave equation.");
-    I18n::reg("acs_ga_diffr2", "2 次回折も計算する (衝立・箱の真裏)",
-              "Also second-order diffraction (directly behind screens and boxes)");
-    I18n::reg("acs_ga_diffr2_note",
-        "オンで .ofdx に acoustic.ga.diffraction_order = 2 を書き、同じ障害物の"
-        "面でつながる 2 本の稜線を続けて回る経路 (衝立・箱を越える / 回り込む) も"
-        "足す。1 次回折は衝立や箱の真裏には届かないので、そこに受音点があるときに"
-        "使う。計算時間は大きく増える (ホール規模で受音点 1 つあたり約 10 秒)。"
-        "別々の障害物の間は下の項目で足す。3 次以上は扱わない。稜線の回折がオンのときだけ"
-        "効く。",
-        "On: writes acoustic.ga.diffraction_order = 2 to the .ofdx and adds paths "
-        "that go round two edges joined by a face of the same obstacle (over or "
-        "around a screen or box). First-order diffraction does not reach directly "
-        "behind a screen or box, so use this when a receiver is there. It takes "
-        "much longer (about 10 s per receiver at hall scale). Diffraction between "
-        "different obstacles is the item below; third or higher order is not included. Only "
+    I18n::reg("acs_ga_difforder", "回折の次数", "Diffraction order");
+    I18n::reg("acs_ga_difforder_note",
+        "続けて回る稜線の数の上限 (.ofdx の acoustic.ga.diffraction_order)。"
+        "1 = 稜線 1 本。衝立や箱の真裏には届かない。"
+        "2 = 同じ障害物の面でつながる稜線 2 本も (衝立 1 枚・箱の真裏)。"
+        "3・4 = 平行な稜線を続けて回る経路も (衝立が 2 枚続く裏。下の「別々の障害物の"
+        "間」もオンにする)。次数を上げるほど計算時間は大きく増える。平行でない稜線の "
+        "3 次以上と 5 次以上は扱わない。稜線の回折がオンのときだけ効く。",
+        "Largest number of edges a path goes round in a row "
+        "(acoustic.ga.diffraction_order in the .ofdx). 1: one edge; this does not "
+        "reach directly behind a screen or box. 2: also two edges joined by a face "
+        "of the same obstacle (behind one screen or box). 3 and 4: also chains of "
+        "parallel edges (behind two screens in a row; turn on \"between different "
+        "obstacles\" below as well). Each higher order takes much longer. Orders "
+        "above 2 on non-parallel edges and orders above 4 are not included. Only "
         "effective while edge diffraction is on.");
-    I18n::reg("acs_ga_diffrgap", "別々の障害物の間の 2 次回折も計算する",
-              "Also second-order diffraction between different obstacles");
+    I18n::reg("acs_ga_diffrefl", "3 次・4 次の反射の上限",
+              "Reflections in order 3 and 4");
+    I18n::reg("acs_ga_diffrefl_note",
+        "3 次・4 次の回折の 1 本の経路に含む鏡面反射の回数の上限 (稜線の前・間・後の"
+        "合計。.ofdx の acoustic.ga.diffraction_reflections)。既定の 2 で、床で前後 "
+        "1 回ずつ反射する経路まで入る。増やすと経路の数が急に増え、20000 本を超えると"
+        "ソルバーはエラーで止まる。幅の限られた衝立が 2 枚あるときに 4 次まで計算する"
+        "なら、1 が目安。",
+        "Largest number of specular reflections along one path of order 3 or 4, "
+        "counted before, between and after the edges "
+        "(acoustic.ga.diffraction_reflections in the .ofdx). The default of 2 "
+        "includes one floor reflection on each side. More reflections multiply the "
+        "number of paths; the solver stops with an error above 20000 paths. For "
+        "order 4 with two screens of limited width, 1 is a good starting value.");
+    I18n::reg("acs_ga_diffrgap", "別々の障害物の間の回折も計算する",
+              "Also diffraction between different obstacles");
     I18n::reg("acs_ga_diffrgap_note",
         "オンで .ofdx に acoustic.ga.diffraction_between_obstacles を書き、衝立から"
         "別の衝立へ続けて回る経路と、床などで反射してから次の稜線へ向かう経路も"
         "足す。反射板の端で反射が途切れるときの音の段差も埋まる。稜線の対が障害物の"
-        "数の 2 乗で増えるので、計算時間はさらに大きく増える。2 次回折がオンのとき"
-        "だけ効く。",
+        "数の 2 乗で増えるので、計算時間はさらに大きく増える。回折の次数が 2 以上の"
+        "ときだけ効く。",
         "On: writes acoustic.ga.diffraction_between_obstacles to the .ofdx and adds "
         "paths that go from one screen to another, and paths that reflect (e.g. on "
         "the floor) between two edges. It also removes the step where a reflection "
         "runs off the end of a reflector. The number of edge pairs grows with the "
         "square of the number of obstacles, so it takes even longer. Only effective "
-        "while second-order diffraction is on.");
+        "while the diffraction order is 2 or higher.");
     I18n::reg("acs_ga_temp", "温度 [°C]", "Temperature [°C]");
     I18n::reg("acs_ga_humid", "相対湿度 [%]", "Relative humidity [%]");
     I18n::reg("acs_ga_press", "気圧 [kPa]", "Pressure [kPa]");
@@ -817,12 +832,17 @@ AcousticSolverTab::AcousticSolverTab(Project *project, QWidget *parent)
         m_gaDiffr = new QCheckBox(I18n::tr("acs_ga_diffr"), m_extGroup);
         m_gaDiffr->setToolTip(I18n::tr("acs_ga_diffr_note"));
         gf->addRow(QString(), m_gaDiffr);
-        m_gaDiffr2 = new QCheckBox(I18n::tr("acs_ga_diffr2"), m_extGroup);
-        m_gaDiffr2->setToolTip(I18n::tr("acs_ga_diffr2_note"));
-        gf->addRow(QString(), m_gaDiffr2);
+        m_gaDiffrOrder = new QSpinBox(m_extGroup);
+        m_gaDiffrOrder->setRange(1, 4);
+        m_gaDiffrOrder->setToolTip(I18n::tr("acs_ga_difforder_note"));
+        gf->addRow(I18n::tr("acs_ga_difforder"), m_gaDiffrOrder);
         m_gaDiffrGap = new QCheckBox(I18n::tr("acs_ga_diffrgap"), m_extGroup);
         m_gaDiffrGap->setToolTip(I18n::tr("acs_ga_diffrgap_note"));
         gf->addRow(QString(), m_gaDiffrGap);
+        m_gaDiffrRefl = new QSpinBox(m_extGroup);
+        m_gaDiffrRefl->setRange(0, 5);
+        m_gaDiffrRefl->setToolTip(I18n::tr("acs_ga_diffrefl_note"));
+        gf->addRow(I18n::tr("acs_ga_diffrefl"), m_gaDiffrRefl);
         auto dspin = [this](double lo, double hi, int dec, double step) {
             auto *sp = new QDoubleSpinBox(m_extGroup);
             sp->setRange(lo, hi);
@@ -849,13 +869,13 @@ AcousticSolverTab::AcousticSolverTab(Project *project, QWidget *parent)
         autoRow("acs_ga_radius", m_gaRadiusAuto, m_gaRadius);
         autoRow("acs_ga_duration", m_gaDurAuto, m_gaDur);
         ev->addLayout(gf);
-        for (QSpinBox *sp : { m_gaOrder, m_gaRays })
+        for (QSpinBox *sp : { m_gaOrder, m_gaRays, m_gaDiffrOrder, m_gaDiffrRefl })
             connect(sp, &QSpinBox::valueChanged, this, [this](int) { apply(); });
         for (QDoubleSpinBox *sp : { m_gaScatter, m_gaTemp, m_gaHumid, m_gaPress,
                                     m_gaRadius, m_gaDur })
             connect(sp, &QDoubleSpinBox::valueChanged, this,
                     [this](double) { apply(); });
-        for (QCheckBox *cb : { m_gaAir, m_gaDiffr, m_gaDiffr2, m_gaDiffrGap,
+        for (QCheckBox *cb : { m_gaAir, m_gaDiffr, m_gaDiffrGap,
                                m_gaRadiusAuto, m_gaDurAuto })
             connect(cb, &QCheckBox::toggled, this, [this](bool) { apply(); });
     }
@@ -1247,16 +1267,22 @@ void AcousticSolverTab::apply()
             g.diffraction = m_gaDiffr->isChecked();
             g.hasDiffraction = g.diffraction != d.diffraction;
         }
-        if (m_gaDiffr2->isChecked() != (g.diffractionOrder >= 2)) {
-            g.diffractionOrder = m_gaDiffr2->isChecked() ? 2 : 1;
+        // 手書きの範囲外の値は、動かすまでそのまま残す (ソルバーが理由を出して止まる)
+        if (m_gaDiffrOrder->value() != std::clamp(g.diffractionOrder, 1, 4)) {
+            g.diffractionOrder = m_gaDiffrOrder->value();
             g.hasDiffractionOrder = g.diffractionOrder != d.diffractionOrder;
         }
-        m_gaDiffr2->setEnabled(g.diffraction);   // 稜線の回折オフでは効かない
+        if (m_gaDiffrRefl->value() != std::clamp(g.diffractionRefl, 0, 5)) {
+            g.diffractionRefl = m_gaDiffrRefl->value();
+            g.hasDiffractionRefl = g.diffractionRefl != d.diffractionRefl;
+        }
+        m_gaDiffrOrder->setEnabled(g.diffraction);   // 稜線の回折オフでは効かない
         if (m_gaDiffrGap->isChecked() != g.diffractionGap) {
             g.diffractionGap = m_gaDiffrGap->isChecked();
             g.hasDiffractionGap = g.diffractionGap != d.diffractionGap;
         }
         m_gaDiffrGap->setEnabled(g.diffraction && g.diffractionOrder >= 2);
+        m_gaDiffrRefl->setEnabled(g.diffraction && g.diffractionOrder >= 3);
         if (moved(m_gaTemp->value(), g.temperatureC, m_gaTemp->decimals())) {
             g.temperatureC = m_gaTemp->value();
             g.hasTemp = g.temperatureC != d.temperatureC;
@@ -1520,8 +1546,10 @@ void AcousticSolverTab::refresh()
                                                     : QString());
         m_gaAir->setChecked(g.airAbsorption);
         m_gaDiffr->setChecked(g.diffraction);
-        m_gaDiffr2->setChecked(g.diffractionOrder >= 2);
-        m_gaDiffr2->setEnabled(g.diffraction);
+        m_gaDiffrOrder->setValue(g.diffractionOrder);
+        m_gaDiffrOrder->setEnabled(g.diffraction);
+        m_gaDiffrRefl->setValue(g.diffractionRefl);
+        m_gaDiffrRefl->setEnabled(g.diffraction && g.diffractionOrder >= 3);
         m_gaDiffrGap->setChecked(g.diffractionGap);
         m_gaDiffrGap->setEnabled(g.diffraction && g.diffractionOrder >= 2);
         m_gaTemp->setValue(g.temperatureC);
@@ -1903,6 +1931,7 @@ void AcousticSolverTab::buildHybrid()
     cfg.gaValidLoHz = gaMeta.validBandLoHz;
     cfg.sourceSigmaS = meta.sourceSigmaS;
     cfg.sourceT0S = meta.sourceT0S;
+    cfg.firstSampleTimeS = meta.firstSampleTimeS;
     bool okCross = false;
     const double cross = m_hyCross->text().trimmed().toDouble(&okCross);
     if (okCross && cross > 0.0) cfg.crossoverHz = cross;

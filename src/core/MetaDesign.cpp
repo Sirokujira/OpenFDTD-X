@@ -741,23 +741,44 @@ int bendAxis(const MetaDesignSpec &s, bool y, double g)
     return (y ? s.incidentY : s.incident) == 0.0 ? d % 2 : d;
 }
 
+// 対角の向き 4〜7 = 45°, 135°, 225°, 315°。鏡像のまとめ方は bendAxis と同じ
+int bendDiagonal(const MetaDesignSpec &s, double gx, double gy)
+{
+    const bool left = gx < 0.0 && s.incident != 0.0, down = gy < 0.0 && s.incidentY != 0.0;
+    return 4 + (down ? (left ? 2 : 3) : (left ? 1 : 0));
+}
+
+// 向き 0〜7 の方位 [°]
+double bendAzimuth(int d) { return d < 4 ? 90.0 * d : 90.0 * (d - 4) + 45.0; }
+
 double cellBend(const MetaDesignSpec &s, const MetaSteeringCell &c)
 {
-    return s.lambda_nm / (s.period_nm * c.sizes_nm.size());
+    return s.lambda_nm / (s.period_nm * c.span());
 }
 
 } // namespace
 
+bool MetaSteeringCell::diagonal() const
+{
+    return std::lround(azimuth_deg / 45.0) % 2 != 0;
+}
+
+double MetaSteeringCell::span() const
+{
+    return sizes_nm.size() * (diagonal() ? std::sqrt(0.5) : 1.0);
+}
+
 QVector<MetaSteeringCell> metaObliqueCells(const MetaDesignSpec &s, const MetaPhaseLibrary &lib,
-                                           int maxCells, int maxExtra)
+                                           int maxCells, int maxExtra, int maxDiagonal,
+                                           int maxDiagonalExtra)
 {
     QVector<MetaSteeringCell> out;
     if (s.kind == MetaPhaseKind::Steering || !specOk(s) || !(s.aperture_um > 0.0)
         || !s.oblique()) return out;
     const double ratio = s.lambda_nm / s.period_nm;            // = N |G|
-    // 向きごとの |G| の分布 (重み Gx²/G² または Gy²/G²)
-    std::vector<std::pair<double, double>> seen[4];
-    double sum[4] = {}, all = 0.0;
+    // 向きごとの |G| の分布 (重み Gx²/G² または Gy²/G²、対角は sin²2ψ)
+    std::vector<std::pair<double, double>> seen[8];
+    double sum[8] = {}, all = 0.0;
     eachBend(s, [&](double gx, double gy, bool ok) {
         const double g = std::hypot(gx, gy);
         all += 1.0;
@@ -769,39 +790,56 @@ QVector<MetaSteeringCell> metaObliqueCells(const MetaDesignSpec &s, const MetaPh
             seen[d].push_back({ g, w });
             sum[d] += w;
         }
+        if (maxDiagonal > 0) {
+            const double w = std::pow(2.0 * gx * gy / (g * g), 2.0);
+            const int d = bendDiagonal(s, gx, gy);
+            seen[d].push_back({ g, w });
+            sum[d] += w;
+        }
     });
     MetaDesignSpec q = s;                                      // 寸法の並びは入射角によらない
     q.kind = MetaPhaseKind::Steering;
     q.incident = q.incidentY = 0.0;
     q.exitIndex = ratio;                                       // N ≥ 3 なら必ず向きが決まる
-    for (int d = 0; d < 4; ++d) {
-        if (sum[d] < 0.02 * all) continue;                     // 効かない向きは解かない
+    for (int d = 0; d < 8; ++d) {
+        if (!(sum[d] >= 0.02 * all) || sum[d] == 0.0) continue;    // 効かない向きは解かない
         std::sort(seen[d].begin(), seen[d].end());
         auto quantile = [&](double f) {
             double acc = 0.0;
             for (const auto &e : seen[d]) if ((acc += e.second) >= f * sum[d]) return e.first;
             return seen[d].back().first;
         };
+        const bool diag = d >= 4;
+        // 構造 n 個の 1 周期の長さ = n·unit (対角は 1 個おきに列がずれるので n は偶数)
+        const double unit = diag ? std::sqrt(0.5) : 1.0;
+        const int step = diag ? 2 : 1, most = diag ? maxDiagonal : maxCells;
         // 進む向き: 入射光の傾きを曲げる向きの座標で見て g を足す
-        const double along = (d % 2 ? s.incidentY : s.incident) * (d < 2 ? 1.0 : -1.0);
-        const double side = d % 2 ? s.incident : s.incidentY;
+        const double az = bendAzimuth(d) * kDeg;
+        const double cx = diag ? std::cos(az) : d == 0 ? 1.0 : d == 2 ? -1.0 : 0.0;
+        const double cy = diag ? std::sin(az) : d == 1 ? 1.0 : d == 3 ? -1.0 : 0.0;
+        const double along = s.incident * cx + s.incidentY * cy;
+        const double side = s.incidentY * cx - s.incident * cy;
+        auto bend = [&](int n) { return ratio / (n * unit); };
         auto leaves = [&](int n) {
-            return std::hypot(along + ratio / n, side) < s.exitIndex * (1.0 - 1e-6);
+            return std::hypot(along + bend(n), side) < s.exitIndex * (1.0 - 1e-6);
         };
-        int first = std::max(3, int(std::floor(std::min(ratio / quantile(0.99), 1e6) + 1e-9)));
-        while (first <= maxCells && !leaves(first)) ++first;
-        if (first > maxCells) continue;
-        const int last = std::max(first, std::min({ maxExtra, 100,
-                             int(std::ceil(std::min(ratio / quantile(0.01), 1e6) - 1e-9)) }));
+        auto count = [&](double f) { return std::min(ratio / (quantile(f) * unit), 1e6); };
+        int first = std::max(diag ? 4 : 3, int(std::floor(count(0.99) + 1e-9)) / step * step);
+        while (first <= most && !leaves(first)) first += step;
+        if (first > most) continue;
+        const int longest = diag ? maxDiagonalExtra : maxExtra;
+        const int last = std::max(first, std::min({ longest / step * step, 100,
+                             (int(std::ceil(count(0.01) - 1e-9)) + step - 1) / step * step }));
         int prev = 0;
-        for (const int n : { first, int(std::lround(std::sqrt(double(first) * last))), last }) {
+        for (const int n : { first, int(std::lround(std::sqrt(double(first) * last) / step)) * step,
+                             last }) {
             if (n == prev || !leaves(n)) continue;
             prev = n;
             q.angle_deg = std::asin(1.0 / n) / kDeg;
             MetaSteeringCell c = designSteeringCell(q, lib);
             if (c.error != MetaDesignError::None) return {};
-            c.azimuth_deg = 90.0 * d;
-            c.angle_deg = std::asin((along + ratio / n) / s.exitIndex) / kDeg;
+            c.azimuth_deg = bendAzimuth(d);
+            c.angle_deg = std::asin((along + bend(n)) / s.exitIndex) / kDeg;
             out.push_back(c);
         }
     }
@@ -815,13 +853,14 @@ MetaObliqueCheck metaObliqueEfficiency(const MetaDesignSpec &s, double axis,
     MetaObliqueCheck out;
     if (cells.isEmpty() || cells.size() != t.size()) return out;
     const double ratio = s.lambda_nm / s.period_nm;
-    QVector<QPointF> v[4];
-    for (int i = 0; i < cells.size(); ++i)
-        v[int(std::lround(cells[i].azimuth_deg / 90.0)) % 4]
-            .push_back({ cellBend(s, cells[i]), t[i] });
+    QVector<QPointF> v[8];
+    for (int i = 0; i < cells.size(); ++i) {
+        const int d = int(std::lround(cells[i].azimuth_deg / 45.0)) % 8;
+        v[d % 2 ? 4 + d / 2 : d / 2].push_back({ cellBend(s, cells[i]), t[i] });
+    }
     std::vector<AngleCurve> curve;
-    double gentlest[4] = {};
-    for (int d = 0; d < 4; ++d) {
+    double gentlest[8] = {};
+    for (int d = 0; d < 8; ++d) {
         curve.emplace_back(axis, v[d]);
         gentlest[d] = curve[d].v.value(1).x();                 // [0] は |G| = 0
     }
@@ -835,18 +874,33 @@ MetaObliqueCheck metaObliqueEfficiency(const MetaDesignSpec &s, double axis,
         }
         if (!(g > 0.0)) { out.efficiency += axis; return; }
         const int dx = bendAxis(s, false, gx), dy = bendAxis(s, true, gy);
-        double wx = gx * gx / (g * g), wy = 1.0 - wx;
+        const int dd = bendDiagonal(s, gx, gy);
+        double wx = gx * gx / (g * g), wy = 1.0 - wx, wd = 0.0;
+        if (!v[dd].isEmpty()) {
+            // 近い方の軸と対角を cos²(2δ) でつなぐ (δ = 軸からの角度、0〜45°)
+            const bool x = wx >= wy;
+            const double onAxis = std::pow(wx - wy, 2.0);
+            wx = x ? onAxis : 0.0;
+            wy = x ? 0.0 : onAxis;
+            wd = 1.0 - onAxis;
+        } else {
+            out.axesOnly += 1.0 - std::pow(wx - wy, 2.0);      // 対角が持つはずだった重み
+        }
         // 解いていない向きは、解いてある方で代用する
-        if (v[dx].isEmpty()) { wx = 0.0; wy = v[dy].isEmpty() ? 0.0 : 1.0; }
+        if (wd > 0.0) {
+            if (v[dx].isEmpty()) { wd += wx; wx = 0.0; }
+            if (v[dy].isEmpty()) { wd += wy; wy = 0.0; }
+        } else if (v[dx].isEmpty()) { wx = 0.0; wy = v[dy].isEmpty() ? 0.0 : 1.0; }
         else if (v[dy].isEmpty()) { wx = 1.0; wy = 0.0; }
-        if (wx + wy == 0.0) {
+        if (wx + wy + wd == 0.0) {
             int n = 0;
             double m = 0.0;
-            for (int d = 0; d < 4; ++d) if (!v[d].isEmpty()) { m += curve[d].at(g); ++n; }
+            for (int d = 0; d < 8; ++d) if (!v[d].isEmpty()) { m += curve[d].at(g); ++n; }
             out.efficiency += m / n;
             return;
         }
-        for (const auto &e : { std::make_pair(dx, wx), std::make_pair(dy, wy) }) {
+        for (const auto &e : { std::make_pair(dx, wx), std::make_pair(dy, wy),
+                               std::make_pair(dd, wd) }) {
             if (e.second == 0.0) continue;
             out.efficiency += e.second * curve[e.first].at(g);
             if (g < gentlest[e.first] * (1.0 - 1e-9)) out.gentle += e.second;
@@ -857,6 +911,7 @@ MetaObliqueCheck metaObliqueEfficiency(const MetaDesignSpec &s, double axis,
     out.gentle /= all;
     out.steep /= all;
     out.center /= all;
+    out.axesOnly /= all;
     return out;
 }
 
@@ -865,17 +920,24 @@ int rcwaMatrixSize(const OpticalOpts &o)
     return 2 * (2 * o.rcwaNx + 1) * (2 * o.rcwaNy + 1);
 }
 
-int rcwaMetaCellMatrix(const OpticalOpts &o, int n)
-{
-    const bool fmm = o.solver == OpticalSolver::FMM;     // FMM は両方向とも fmmHarmonics
-    return 2 * (2 * (fmm ? o.fmmHarmonics : o.rcwaNx) * n + 1)
-             * (2 * (fmm ? o.fmmHarmonics : o.rcwaNy) + 1);
+namespace {
+// 対角の 1 周期 (長さ n·p/√2、幅 √2·p) で、単位セルの次数 h と同じ細かさになる次数
+int diagonalOrder(int h, int n) { return int(std::ceil(h * n * std::sqrt(0.5) - 1e-9)); }
 }
 
-int rcwaMetaMaxCells(const OpticalOpts &o, int limit)
+int rcwaMetaCellMatrix(const OpticalOpts &o, int n, bool diagonal)
 {
+    const bool fmm = o.solver == OpticalSolver::FMM;     // FMM は両方向とも fmmHarmonics
+    const int nx = fmm ? o.fmmHarmonics : o.rcwaNx, ny = fmm ? o.fmmHarmonics : o.rcwaNy;
+    return diagonal ? 2 * (2 * diagonalOrder(nx, n) + 1) * (2 * diagonalOrder(ny, 2) + 1)
+                    : 2 * (2 * nx * n + 1) * (2 * ny + 1);
+}
+
+int rcwaMetaMaxCells(const OpticalOpts &o, int limit, bool diagonal)
+{
+    const int step = diagonal ? 2 : 1;
     int n = 0;
-    while (n < 1000 && rcwaMetaCellMatrix(o, n + 1) <= limit) ++n;
+    while (n < 1000 && rcwaMetaCellMatrix(o, n + step, diagonal) <= limit) n += step;
     return n;
 }
 
@@ -901,21 +963,40 @@ double metaSweepRemaining(QVector<double> ages, int queued, double each)
     return *std::max_element(ages.begin(), ages.end());
 }
 
-double metaCheckRemaining(const QVector<int> &sizes, int at, double rate, double elapsed)
+double metaCheckRemaining(const QVector<int> &running, const QVector<double> &ages,
+                          const QVector<int> &queued, double rate)
 {
-    double left = 0.0;
-    for (int i = std::max(at, 0); i < sizes.size(); ++i) {
-        const double t = rate * sizes[i] * double(sizes[i]) * sizes[i];
-        left += i == at ? std::max(0.0, t - elapsed) : t;
-    }
-    return left;
+    auto cost = [rate](int n) { return rate * n * double(n) * n; };
+    QVector<double> free;                                  // 各実行が空くまでの時間
+    for (int i = 0; i < running.size(); ++i)
+        free.push_back(std::max(0.0, cost(running[i]) - ages.value(i)));
+    if (free.isEmpty()) free.push_back(0.0);
+    for (const int n : queued) *std::min_element(free.begin(), free.end()) += cost(n);
+    return *std::max_element(free.begin(), free.end());
 }
 
-int applyRcwaMetaSupercell(OpticalOpts &o, int layer, const QVector<double> &sizes)
+int applyRcwaMetaSupercell(OpticalOpts &o, int layer, const QVector<double> &sizes, bool diagonal)
 {
     if (sizes.isEmpty()) return 1;
+    if (diagonal && (sizes.size() % 2 || o.metaShape == 2)) return 1;
     if (layer < 2 || layer > o.rcwaLayerList.size() - 1) return 2;
     const int n = sizes.size();
+    const double p = o.metaPeriod_nm, h = std::sqrt(0.5);
+    const double lx = diagonal ? n * h * p : n * p, ly = diagonal ? 2.0 * h * p : p;
+    // i 番目の単位セルにある形状の置き場所
+    auto place = [&](RcwaShape q, int i) {
+        if (!diagonal) {
+            q.cx_nm += i * p;
+            return q;
+        }
+        // 単位セル (i, 0) を −45° 回した座標に写し、周期に折り返す。これで i 番目は
+        // i 列目に来て、1 個おきに半周期ずれる
+        const double x = q.cx_nm + i * p, y = q.cy_nm;
+        const double u = (x + y) * h, w = (y - x) * h;
+        q.cx_nm = u - lx * std::floor(u / lx + 1e-12);
+        q.cy_nm = w - ly * std::floor(w / ly + 1e-12);
+        return q;
+    };
     QVector<RcwaShape> shapes;
     for (int i = 0; i < n; ++i) {
         const bool cross = o.metaShape == 2;
@@ -923,8 +1004,7 @@ int applyRcwaMetaSupercell(OpticalOpts &o, int layer, const QVector<double> &siz
         if (!rcwaMetaCell(o.metaShape, o.metaPeriod_nm, cross ? o.metaDiameter_nm : sizes[i],
                           cross ? sizes[i] : o.metaCrossL_nm, o.metaCrossW_nm, layer, &c))
             return 1;
-        for (RcwaShape &sh : c.shapes) sh.cx_nm += i * o.metaPeriod_nm;
-        shapes += c.shapes;
+        for (const RcwaShape &sh : c.shapes) shapes.push_back(place(sh, i));
     }
     // 他の層の模様は単位セルごとに繰り返す。形状の無い層の縞・矩形 (fill) は
     // 周期に比例して伸びてしまうので、同じ寸法の矩形に置き換える。
@@ -935,6 +1015,7 @@ int applyRcwaMetaSupercell(OpticalOpts &o, int layer, const QVector<double> &siz
         RcwaLayer &q = o.rcwaLayerList[l - 1];
         const double fy = q.fill_y;
         if (shaped || (q.fill >= 1.0 && fy >= 1.0)) continue;
+        if (diagonal && q.fill > 0.0 && fy > 0.0) return 3;
         if (!(q.fill > 0.0 && fy > 0.0)) {     // 全面 ε2
             q.eps1 = q.eps2;
             q.eps1i = q.eps2i;
@@ -953,19 +1034,17 @@ int applyRcwaMetaSupercell(OpticalOpts &o, int layer, const QVector<double> &siz
     // 他の層の形状
     for (const RcwaShape &sh : o.rcwaShapes) {
         if (sh.layer == layer) continue;
-        for (int i = 0; i < n; ++i) {
-            RcwaShape q = sh;
-            q.cx_nm += i * o.metaPeriod_nm;
-            shapes.push_back(q);
-        }
+        if (diagonal && (sh.rect || (sh.ellipse && sh.rx_nm != sh.ry_nm))) return 3;
+        for (int i = 0; i < n; ++i) shapes.push_back(place(sh, i));
     }
     // FMM は Nx の代わりに fmmHarmonics を使うので RCWA へそろえる
     const int nx = o.solver == OpticalSolver::FMM ? o.fmmHarmonics : o.rcwaNx;
     if (o.solver == OpticalSolver::FMM) o.rcwaNy = o.fmmHarmonics;
     o.solver = OpticalSolver::RCWA;
-    o.rcwaNx = nx * n;
-    o.rcwaPeriodX = n * o.metaPeriod_nm;
-    o.rcwaPeriodY = o.metaPeriod_nm;
+    o.rcwaNx = diagonal ? diagonalOrder(nx, n) : nx * n;
+    if (diagonal) o.rcwaNy = diagonalOrder(o.rcwaNy, 2);
+    o.rcwaPeriodX = lx;
+    o.rcwaPeriodY = ly;
     o.rcwa2d = true;
     o.rcwaRaster = std::min(1024, o.rcwaRaster * n);
     o.rcwaShapes = shapes;

@@ -20,6 +20,16 @@ on:
   pull_request:
     branches: [ main ]
 
+# 同じブランチ (または同じ PR) に新しい push があったら、古いコミットの実行を
+# 止める。macOS の実行機は同時に使える数が少なく、古いコミットの分がたまると
+# 最新の結果が出るまで何時間も待つことになる。
+# main は止めない (マージごとの結果を残す)。cancel-in-progress を false にする
+# だけだと、開始待ちの実行は新しい実行に置き換えられて消えるので、グループ名を
+# 実行ごとに変えて (run_id) 干渉を防ぐ。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux:
     runs-on: ubuntu-latest

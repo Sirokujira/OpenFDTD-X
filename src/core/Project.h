@@ -714,11 +714,15 @@ struct AcousticOpts {
         // 既定 false = 回折なし。OpenAcoustics の検証 (O))
         bool   hasDiffraction = false; bool   diffraction = false;
         // 回折の次数 (acoustic.ga.diffraction_order — 1 = 稜線 1 本、2 = 同じ
-        // 障害物の面でつながる稜線 2 本も)。diffraction が true のときだけ効く
-        bool   hasDiffractionOrder = false; int diffractionOrder = 1; // 1..2
+        // 障害物の面でつながる稜線 2 本も、3・4 = 平行な稜線の鎖も — ADR-0018)。
+        // diffraction が true のときだけ効く
+        bool   hasDiffractionOrder = false; int diffractionOrder = 1; // 1..4
         // 別々の障害物の間の 2 次回折 (acoustic.ga.diffraction_between_obstacles。
-        // 既定 false)。diffraction_order = 2 のときだけ効く
+        // 既定 false)。diffraction_order が 2 以上のときだけ効く
         bool   hasDiffractionGap = false; bool diffractionGap = false;
+        // 3 次・4 次の 1 本の経路に含む鏡面反射の上限
+        // (acoustic.ga.diffraction_reflections)
+        bool   hasDiffractionRefl = false; int diffractionRefl = 2; // 0..5
     };
     GaParams ga;
 
@@ -1078,9 +1082,14 @@ struct TransmissionLineOpts {
     // 対称ギャップ (間隔 discGapS_mm) — 追加キー gap / gap_s_mm (既定なら書かない)
     bool    discGap = false;
     double  discGapS_mm = 0.2;
+    // ギャップの先の線路幅 (0 = この線路と同じ幅の対称ギャップ) — 追加キー gap_w2_mm
+    // (0 なら書かない)
+    double  discGapW2_mm = 0.0;
     // T 分岐 (主線路は幅 w_mm のまま、分岐の幅 discTeeW3_mm) — 追加キー tee / tee_w3_mm
     bool    discTee = false;
     double  discTeeW3_mm = 1.0;
+    // T 分岐の主線路の反対側 (ポート 2) の幅 (0 = この線路と同じ幅) — 追加キー tee_wb_mm
+    double  discTeeWb_mm = 0.0;
     // クロス (この線路と幅 discCrossW2_mm の線路が交差) — 追加キー cross / cross_w2_mm
     bool    discCross = false;
     double  discCrossW2_mm = 1.0;

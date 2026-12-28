@@ -8,6 +8,7 @@
 #include "../acoustics/qt/QtAcousticAdapter.h"
 #include "../core/OperaHalls.h"
 #include "../core/Project.h"
+#include "../core/RoomFill.h"
 #include "../widgets/MiniPlot.h"
 #include "../widgets/SectionBox.h"
 #include "../I18n.h"
@@ -2006,10 +2007,19 @@ QWidget *RoomAcousticsTab::buildReverbPage()
     dims->addWidget(new QLabel("H", s)); dims->addWidget(m_roomH);
     auto *fromDims = new QPushButton(I18n::tr("ra_from_dims"), s);
     dims->addWidget(fromDims);
+    auto *fromModel = new QPushButton(I18n::tr("ra_from_model"), s);
+    fromModel->setObjectName(QStringLiteral("raFromModel"));
+    fromModel->setToolTip(I18n::tr("ra_from_model_tip"));
+    dims->addWidget(fromModel);
     dims->addStretch(1);
     s->form()->addRow(I18n::tr("ra_room_dims"), dims);
     s->form()->addRow(I18n::tr("ra_volume"), m_volume);
     s->form()->addRow(I18n::tr("ra_surface"), m_surface);
+    auto *modelMsg = new QLabel(s);
+    modelMsg->setObjectName(QStringLiteral("raFromModelNote"));
+    modelMsg->setWordWrap(true);
+    modelMsg->setVisible(false);
+    s->vbox()->addWidget(modelMsg);
 
     m_occupancy = new QComboBox(s);
     m_occupancy->addItems({ I18n::tr("ra_occ_empty"), I18n::tr("ra_occ_half"),
@@ -2075,6 +2085,43 @@ QWidget *RoomAcousticsTab::buildReverbPage()
         refresh();
         recomputeAll();
         m_p->touch();
+    });
+    // 計算モデル (メッシュ範囲 − 室の一部) の値を入れる。入力欄の範囲外の値は
+    // 黙って丸められるので、入れずに理由を出す
+    connect(fromModel, &QPushButton::clicked, this, [this, modelMsg] {
+        const auto show = [modelMsg](const QString &text, bool ok) {
+            modelMsg->setText(text);
+            modelMsg->setStyleSheet(ok ? "font-size:11px; color:#2E7D32;"
+                                       : "font-size:11px; color:#C0392B;");
+            modelMsg->setVisible(true);
+        };
+        const roomfill::Measure m = roomfill::measure(*m_p);
+        if (m.status == roomfill::Measure::Status::NoMesh)
+            return show(I18n::tr("ra_from_model_nomesh"), false);
+        if (m.status == roomfill::Measure::Status::BadPart)
+            return show(I18n::tr("ra_from_model_badpart").arg(m.geometry), false);
+        if (!m.ok()) return show(I18n::tr("ra_from_model_noroom"), false);
+        const QDoubleSpinBox *box[] = { m_roomL, m_roomW, m_roomH, m_volume,
+                                        m_surface };
+        const double val[] = { m.size[0], m.size[1], m.size[2], m.volume,
+                               m.surface };
+        const QString text = I18n::tr("ra_from_model_vals")
+            .arg(m.size[0], 0, 'g', 4).arg(m.size[1], 0, 'g', 4)
+            .arg(m.size[2], 0, 'g', 4).arg(m.volume, 0, 'g', 6)
+            .arg(m.surface, 0, 'g', 6);
+        for (int i = 0; i < 5; ++i)
+            if (val[i] < box[i]->minimum() || val[i] > box[i]->maximum())
+                return show(I18n::tr("ra_from_model_range").arg(text), false);
+        AcousticOpts &a = m_p->acoustic();
+        a.roomL = m.size[0];
+        a.roomW = m.size[1];
+        a.roomH = m.size[2];
+        a.volume = m.volume;
+        a.surface = m.surface;
+        refresh();
+        recomputeAll();
+        m_p->touch();
+        show(I18n::tr("ra_from_model_ok").arg(text), true);
     });
     connect(m_budget, &QTableWidget::cellChanged, this, [this] {
         if (m_updating) return;

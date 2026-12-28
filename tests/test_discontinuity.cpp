@@ -274,6 +274,23 @@ static void testTee()
         check(lossless, "tee: lossless (each column carries unit power)");
     }
 
+    // 主線路の両側で幅が違うとき: 両側を入れ替えると a・b の値が入れ替わり、分岐側
+    // (d2・B_T) は変わらない。分岐の参照面までの線路は広い側の W/2 から測る
+    {
+        const TeeEquiv ab = teeEquiv(4.4, 1.6, 1.0, 2.0, 0.5, 70, 3.2, 52, 3.4, 95, 3.0, 3e9);
+        const TeeEquiv ba = teeEquiv(4.4, 1.6, 2.0, 1.0, 0.5, 52, 3.4, 70, 3.2, 95, 3.0, 3e9);
+        check(ab.valid && ba.valid && ab.ta2 != ab.tb2 && ab.da_mm != ab.db_mm,
+              "tee: unequal main arms give different sides");
+        check(ab.ta2 == ba.tb2 && ab.tb2 == ba.ta2 && ab.da_mm == ba.db_mm
+                  && ab.db_mm == ba.da_mm && ab.fpa_GHz == ba.fpb_GHz,
+              "tee: swapping the main arms swaps their values");
+        near(ab.d2_mm, ba.d2_mm, 1e-15, "tee: branch shift independent of the side order");
+        near(ab.bt_S, ba.bt_S, 1e-18, "tee: B_T independent of the side order");
+        near(ab.l2_mm, 1.0 - ab.d2_mm, 1e-15, "tee: branch line measured from the wider side");
+        check(ab.inRange == (3.0 < std::min(ab.fpa_GHz, ab.fpb_GHz)),
+              "tee: range uses the lower cutoff of the two sides");
+    }
+
     // 低周波極限: 変成比 → 1、B_T → 0 で理想の並列接続に戻る
     const TeeEquiv lo = teeEquiv(9.8, 0.635, 0.6, 0.6, 0.6, 50, 6.6, 50, 6.6, 50, 6.6, 1e6);
     const TeeSParam sl = teeSParameters(lo, z50);
@@ -288,6 +305,75 @@ static void testTee()
               && !teeEquiv(9.8, 0.635, 0.6, 0.6, 0.6, 50, 6.6, 50, 6.6, 0, 6.6, 5e9).valid
               && !teeSParameters(TeeEquiv{}, z50).valid,
           "tee: invalid input rejected");
+}
+
+// 幅の違うギャップ。S は π 形回路の ABCD (基準が両側で違う形) からの別経路と突き合わせる
+static void testGapAsym()
+{
+    // 手計算 (PowerShell で式を打ち直した値): εr 9.8、h 0.635、W1 0.3 (65 Ω, εe 6.3)、
+    // W2 0.6 (50 Ω, εe 6.6)、s 0.2 mm、5 GHz
+    const GapEquiv g = gapEquivAsym(9.8, 0.3, 0.6, 0.635, 0.2, 65, 6.3, 50, 6.6, 5e9);
+    check(g.valid && g.inRange, "gap asym: solved, inside the fitted range");
+    near(g.cs_pF, 0.0173874097227745, 1e-15, "gap asym: series C_S");
+    near(g.cp_pF, 0.0057129640084229386, 1e-15, "gap asym: shunt C_P on the narrow side");
+    near(g.cp2_pF, 0.019839441757827495, 1e-15, "gap asym: shunt C_P on the wide side");
+    near(g.cend_pF, 0.021343246422331666, 1e-15, "gap asym: open end of the narrow line");
+    near(g.cend2_pF, 0.034046168534873009, 1e-15, "gap asym: open end of the wide line");
+    // 入れ替えると C_P が入れ替わり、C_S は同じ
+    const GapEquiv sw = gapEquivAsym(9.8, 0.6, 0.3, 0.635, 0.2, 50, 6.6, 65, 6.3, 5e9);
+    check(sw.cs_pF == g.cs_pF && sw.cp_pF == g.cp2_pF && sw.cp2_pF == g.cp_pF,
+          "gap asym: swapping the sides swaps C_P and keeps C_S");
+    // 同じ幅なら対称の式そのもの (S も同じ)
+    {
+        const GapEquiv a = gapEquivAsym(9.8, 0.6, 0.6, 0.635, 0.2, 50, 6.6, 50, 6.6, 5e9);
+        const GapEquiv b = gapEquiv(9.8, 0.6, 0.635, 0.2, 50, 6.6, 5e9);
+        check(a.valid && b.valid && b.cp2_pF == b.cp_pF, "gap asym: equal widths solved");
+        near(a.cs_pF, b.cs_pF, 1e-15, "gap asym: equal widths give the symmetric C_S");
+        near(a.cp_pF, b.cp_pF, 1e-15, "gap asym: equal widths give the symmetric C_P");
+        near(a.cp2_pF, b.cp_pF, 1e-15, "gap asym: both C_P equal");
+        const DiscSParam sa = gapSParametersAsym(a, 5e9, 50, 50);
+        const DiscSParam sb = gapSParameters(b, 5e9, 50);
+        check(std::abs(sa.s11 - sb.s11) < 1e-12 && std::abs(sa.s21 - sb.s21) < 1e-12,
+              "gap asym: equal widths give the symmetric S");
+    }
+    // S: 基準が両側で違う ABCD → S の別経路と一致、無損失
+    for (double f : { 0.5e9, 5e9, 15e9 }) {
+        const DiscSParam s = gapSParametersAsym(g, f, 65.0, 50.0);
+        using C = std::complex<double>;
+        const C j(0.0, 1.0);
+        const double w = 2.0 * kPi * f, r1 = 65.0, r2 = 50.0;
+        const C y1 = j * w * g.cp_pF * 1e-12, y2 = j * w * g.cp2_pF * 1e-12;
+        const C zs = 1.0 / (j * w * g.cs_pF * 1e-12);
+        const C A = 1.0 + zs * y2, B = zs, Cc = y1 + y2 + y1 * y2 * zs, D = 1.0 + zs * y1;
+        const C den = A * r2 + B + Cc * r1 * r2 + D * r1;
+        const C s11 = (A * r2 + B - Cc * r1 * r2 - D * r1) / den;
+        const C s22 = (-A * r2 + B - Cc * r1 * r2 + D * r1) / den;
+        const C s21 = 2.0 * std::sqrt(r1 * r2) / den;
+        check(s.valid && std::abs(s.s11 - s11) < 1e-12 && std::abs(s.s22 - s22) < 1e-12
+                  && std::abs(s.s21 - s21) < 1e-12,
+              "gap asym: S matches the ABCD route");
+        check(std::fabs(std::norm(s.s11) + std::norm(s.s21) - 1.0) < 1e-12
+                  && std::fabs(std::norm(s.s22) + std::norm(s.s21) - 1.0) < 1e-12,
+              "gap asym: lossless");
+    }
+    // 範囲: 幅の比 3 を超えると範囲外、FR4 も範囲外。不正な入力の拒否
+    check(!gapEquivAsym(9.8, 0.2, 0.7, 0.635, 0.2, 75, 6.2, 48, 6.6, 5e9).inRange,
+          "gap asym: width ratio above 3 is out of range");
+    check(!gapEquivAsym(4.4, 1.0, 2.0, 1.6, 0.4, 75, 3.2, 55, 3.4, 5e9).inRange,
+          "gap asym: FR4 is out of range");
+    // 間隔が範囲より狭いと細い側の C_P が負になる — 解は出し (無損失のまま)、範囲外と示す
+    {
+        const GapEquiv n = gapEquivAsym(4.4, 1.5, 3.0, 1.6, 0.2, 70, 3.2, 50, 3.4, 1e9);
+        const DiscSParam sn = gapSParametersAsym(n, 1e9, 70, 50);
+        check(n.valid && !n.inRange && n.cp_pF < 0.0 && n.cp2_pF > 0.0,
+              "gap asym: narrow-side C_P goes negative below s/h 0.2, flagged out of range");
+        check(sn.valid && std::fabs(std::norm(sn.s11) + std::norm(sn.s21) - 1.0) < 1e-12,
+              "gap asym: still lossless there");
+    }
+    check(!gapEquivAsym(9.8, 0.0, 0.6, 0.635, 0.2, 65, 6.3, 50, 6.6, 5e9).valid
+              && !gapEquivAsym(9.8, 0.3, 0.6, 0.635, 0.2, 65, 6.3, 0, 6.6, 5e9).valid
+              && !gapSParametersAsym(GapEquiv{}, 5e9, 50, 50).valid,
+          "gap asym: invalid input rejected");
 }
 
 // n×n 複素連立方程式 a·x = b (部分ピボット Gauss 消去)。テスト側の独立実装
@@ -486,6 +572,26 @@ static void testTab()
         for (QLabel *l : tab.findChildren<QLabel *>())
             if (l->text().contains(I18n::tr("tln_dc_gnote"))) noted = true;
         check(noted, "tab: gap note shown");
+        // 先の幅を入れると幅の違うギャップ: 行数は同じで C_P が両側の 2 値になる
+        check(!OfdxIO::serialize(p).contains("gap_w2_mm"), "tab: no far-width key while it is the same");
+        check(t->item(10, 0) && t->item(10, 0)->text() == I18n::tr("tln_dc_gcp"),
+              "tab: one C_P for the symmetric gap");
+        p.tline().discGapW2_mm = 1.5;
+        emit p.loaded();
+        check(t->rowCount() == 14 && t->item(10, 0)
+                  && t->item(10, 0)->text() == I18n::tr("tln_dc_gcp2")
+                  && t->item(10, 1)->text().contains(QStringLiteral(" / ")),
+              "tab: two C_P for gaps between different widths");
+        check(OfdxIO::serialize(p).contains("gap_w2_mm"), "tab: far width stored");
+        const QString fg = dir.filePath("gap.ofdx");
+        check(OfdxIO::save(fg, p), "persist: asymmetric gap save");
+        Project r;
+        check(OfdxIO::load(fg, r) && r.tline().discGapW2_mm == 1.5, "persist: asymmetric gap load");
+        check(old.tline().discGapW2_mm == 0.0, "persist: far width defaults to the same width");
+        p.tline().discGapW2_mm = 0.0;
+        emit p.loaded();
+        check(t->item(10, 0) && t->item(10, 0)->text() == I18n::tr("tln_dc_gcp"),
+              "tab: back to the symmetric gap");
     }
     // T 分岐: 8 行増える (分岐の Z₀、参照面、変成比、B_T、S 4 つ)。既定の 1 GHz は範囲内
     QCheckBox *tee = nullptr;
@@ -516,6 +622,32 @@ static void testTab()
         check(OfdxIO::load(ft, r) && r.tline().discTee && r.tline().discTeeW3_mm == 0.75,
               "persist: tee load");
         check(!old.tline().discTee && old.tline().discTeeW3_mm == 1.0, "persist: tee defaults");
+        // 主線路の反対側の幅: 行数は同じで、Z₀・参照面・変成比の行が両側の値になる
+        check(!OfdxIO::serialize(p).contains("tee_wb_mm"), "tab: no far-side key while it is the same");
+        check(t->item(before, 0) && t->item(before, 0)->text() == I18n::tr("tln_dc_tz3")
+                  && t->item(before + 2, 0)->text() == I18n::tr("tln_dc_tta"),
+              "tab: one value per row for equal main arms");
+        p.tline().discTeeWb_mm = 1.5;
+        emit p.loaded();
+        check(t->rowCount() == before + 8 && t->item(before, 0)
+                  && t->item(before, 0)->text() == I18n::tr("tln_dc_tz3b")
+                  && t->item(before + 1, 0)->text() == I18n::tr("tln_dc_trefb")
+                  && t->item(before + 1, 1)->text().count(QStringLiteral(" / ")) == 2
+                  && t->item(before + 2, 0)->text() == I18n::tr("tln_dc_ttab")
+                  && t->item(before + 2, 1)->text().contains(QStringLiteral(" / ")),
+              "tab: both sides shown for unequal main arms");
+        check(t->item(before + 1, 2) && t->item(before + 1, 2)->text() == I18n::tr("tln_dc_tham"),
+              "tab: unequal tee at 1 GHz is in range");
+        check(OfdxIO::serialize(p).contains("tee_wb_mm"), "tab: far-side width stored");
+        const QString fb = dir.filePath("teewb.ofdx");
+        check(OfdxIO::save(fb, p), "persist: unequal tee save");
+        Project rb;
+        check(OfdxIO::load(fb, rb) && rb.tline().discTeeWb_mm == 1.5, "persist: unequal tee load");
+        check(old.tline().discTeeWb_mm == 0.0, "persist: far-side width defaults to the same width");
+        p.tline().discTeeWb_mm = 0.0;
+        emit p.loaded();
+        check(t->item(before, 0) && t->item(before, 0)->text() == I18n::tr("tln_dc_tz3"),
+              "tab: back to equal main arms");
     }
     // クロス: 8 行増える (W2 の Z₀、C、L、L_c、S 4 つ)。既定 (W 3 / h 1.6、W2 1 mm) は範囲内
     QCheckBox *cross = nullptr;
@@ -559,6 +691,7 @@ int main(int argc, char **argv)
     testFormulas();
     testNetwork();
     testGap();
+    testGapAsym();
     testTee();
     testCross();
     testTab();

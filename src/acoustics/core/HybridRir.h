@@ -59,6 +59,10 @@ struct HybridRirConfig {
     // (metadata.json の source.sigma_s / t0_s)。σ = 0 なら逆フィルタしない
     double sourceSigmaS;
     double sourceT0S;
+    // FDTD の最初の標本の時刻 [s] (metadata.json の
+    // source.first_sample_time_s)。標本 n の時刻は n/fs + これ。逆フィルタの
+    // ときに揃えるので、直接音が幾何音響と同じ t = r/c に来る。0 = 不明
+    double firstSampleTimeS;
     // 逆フィルタの正則化係数 (最大 |S|² に対する比)。小さいほど帯域端まで
     // 復元するがノイズも増える。既定 1e-6 は増幅の上限が 1/(2√ε) = 500 倍
     // (54 dB) — s' のスペクトルが fmax で −43 dB なので過不足がない
@@ -70,7 +74,8 @@ struct HybridRirConfig {
 
     HybridRirConfig()
         : crossoverHz(0.0), fdtdFmaxHz(0.0), gaValidLoHz(0.0),
-          sourceSigmaS(0.0), sourceT0S(0.0), deconvEpsilon(1e-6),
+          sourceSigmaS(0.0), sourceT0S(0.0), firstSampleTimeS(0.0),
+          deconvEpsilon(1e-6),
           transitionWidth(0.5), matchLevels(true) {}
 };
 

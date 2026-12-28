@@ -322,6 +322,8 @@ QtAcousticAdapter::readSolverMetadata(const QString &metadataPath)
     m.sourceFmaxHz = src.value(QStringLiteral("fmax_hz")).toDouble(0.0);
     m.sourceSigmaS = src.value(QStringLiteral("sigma_s")).toDouble(0.0);
     m.sourceT0S    = src.value(QStringLiteral("t0_s")).toDouble(0.0);
+    m.firstSampleTimeS =
+        src.value(QStringLiteral("first_sample_time_s")).toDouble(0.0);
     const QJsonObject grid = o.value(QStringLiteral("grid")).toObject();
     m.gridDxM = grid.value(QStringLiteral("dx_m")).toDouble(0.0);
     m.method = o.value(QStringLiteral("method")).toString();

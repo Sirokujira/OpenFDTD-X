@@ -814,6 +814,32 @@ void I18n::loadTables() {
         "Edit α at 125/500/1k/4k (250/2k interpolated).");
     add("ra_room_dims", "室寸法 L×W×H", "Room L×W×H");
     add("ra_from_dims", "寸法から V,S 再計算", "Recompute V,S from dims");
+    add("ra_from_model", "計算モデルから取り込む", "Take from the model");
+    add("ra_from_model_tip",
+        "ジオメトリタブの室 (メッシュの範囲から「室の一部」を除いた残り) の"
+        "寸法・容積・表面積を入れます。押したときの値で、その後の変更には追随しません。",
+        "Fills in the size, volume and surface of the room on the Geometry tab "
+        "(the mesh range minus the parts marked as room). It is a one-time copy "
+        "and does not follow later changes.");
+    add("ra_from_model_vals", "%1 × %2 × %3 m、V = %4 m³、S = %5 m²",
+        "%1 x %2 x %3 m, V = %4 m3, S = %5 m2");
+    add("ra_from_model_ok",
+        "計算モデルの室を入れました: %1。吸音バジェットの面積は変えていません。",
+        "Took the room of the model: %1. The areas in the absorption budget "
+        "were not changed.");
+    add("ra_from_model_range",
+        "計算モデルの室 (%1) が入力欄の範囲に入らないので、入れていません。",
+        "Nothing was filled in: the room of the model (%1) is outside the range "
+        "of these fields.");
+    add("ra_from_model_nomesh", "メッシュの範囲が決まっていないので、入れていません。",
+        "Nothing was filled in: the mesh has no range yet.");
+    add("ra_from_model_badpart",
+        "geometry #%1 は室の一部として使えない形なので、入れていません "
+        "(直方体と三角柱だけが使えます)。",
+        "Nothing was filled in: geometry #%1 cannot be part of the room "
+        "(only boxes and triangular prisms can).");
+    add("ra_from_model_noroom", "「室の一部」がメッシュの範囲を全部埋めているので、入れていません。",
+        "Nothing was filled in: the parts of the room cover the whole mesh range.");
     add("ra_volume", "室容積 V", "Volume V");
     add("ra_surface", "総表面積 S", "Surface S");
     add("ra_occupancy", "満席率", "Occupancy");

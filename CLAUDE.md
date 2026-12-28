@@ -97,6 +97,8 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure   # 音響�
 - macOS: macos-latest + Homebrew qt
 - Windows: windows-latest + Qt 6.8 LTS (msvc2022)。Qt 6.5 以前は
   MSVC 14.43 の stdext 削除でビルド不能 — バージョンを下げない。
+- 同じブランチ / PR に新しい push があると、古いコミットの実行は自動で止まる
+  (`concurrency`。main は止めない)。古いコミットの cancelled は失敗ではない。
 
 ## ドキュメント
 

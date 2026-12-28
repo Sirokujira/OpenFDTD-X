@@ -269,7 +269,8 @@ buildHybridRir(const AudioBuffer &fdtdRir, const AudioBuffer &gaRir,
     if (cfg.sourceSigmaS > 0.0) {
         const AcousticResult<std::vector<double>> dec = deconvolveSourcePulse(
             ArrayView<const double>(low), fdtdRir.sampleRateHz,
-            cfg.sourceSigmaS, cfg.sourceT0S, cfg.deconvEpsilon);
+            cfg.sourceSigmaS, cfg.sourceT0S - cfg.firstSampleTimeS,
+            cfg.deconvEpsilon);
         if (!dec.success())
             return Result::error(dec.errorCode(),
                                  std::string("source deconvolution: ") +

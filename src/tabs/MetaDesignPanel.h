@@ -6,7 +6,9 @@
 #pragma once
 #include <QElapsedTimer>
 #include "../core/MetaDesign.h"
+#include "../io/RcwaEfficiency.h"
 #include "../kernel/Runner.h"
+#include "../kernel/WorkDirLock.h"
 
 #include <QWidget>
 
@@ -70,8 +72,20 @@ private:
     void exportCsv();
     void exportGds();
     void verifyOrStop();
-    void startCell();              // m_cells[m_at] を解く
-    void onVerified(bool ok);
+    // 検証の 1 周期を同時に解く実行の 1 つ分。at = m_order の何番目か (< 0 = 空き)
+    struct Slot {
+        Runner       *runner = nullptr;
+        int           at = -1;
+        QString       dir;
+        QElapsedTimer time;
+    };
+    void addSlot();
+    void fillSlots();              // 空きのある分だけ次の 1 周期を始める
+    void startCell(int slot);
+    void onCellFinished(int slot, bool ok);
+    void abortCells();             // 残りを止める (理由は m_stopped / m_discard / m_failText)
+    bool aborting() const { return m_stopped || m_discard || !m_failText.isEmpty(); }
+    void finishIfIdle();           // 全部止まったら結果か理由を出す
     void showAveraged();           // レンズ・渦光 (角度の違う結果の平均)
     void setStatus(QLabel *l, const QString &text, bool bad);
     static QString errorText(MetaDesignError e);
@@ -97,17 +111,25 @@ private:
     QLabel       *m_specNote;
     QTableWidget *m_specTable;
 
-    Runner  *m_runner = nullptr;
-    Project *m_work = nullptr;     // 検証用の複製
+    QVector<Slot> m_slots;
+    int      m_parallel = 1;       // 同時に解く数
+    WorkDirLock m_dirLock;         // 検証のフォルダー (各 1 周期はその下で解く)
     // 解く 1 周期 (偏向は 1 個、レンズと渦光は角度の違う数個) と、終わった分の結果
     QVector<MetaSteeringCell> m_cells;
     QVector<double> m_cellT;       // レンズ・渦光: 設計した次数への透過 (TE と TM の平均)
-    QVector<int> m_order;          // 解く順 (軽い順。残り時間を早く見積もるため)
+    // 解く順。1 つずつなら軽い順 (残り時間を早く見積もる)、同時に解くなら重い順
+    // (重い計算が最後に 1 つだけ残らない)
+    QVector<int> m_order;
     QVector<int> m_sizes;          // その順の固有値問題の大きさ
-    int      m_at = 0;             // m_order の何番目か
+    int      m_next = 0;           // 次に始める m_order の番号
+    int      m_done = 0;           // 終わった数
+    rcwa::Orders m_steer;          // 偏向の結果
+    QString  m_failText;           // 失敗の理由 (空 = 失敗していない)
     QTimer  *m_tick = nullptr;     // 経過と残り時間の表示を更新する
-    QElapsedTimer m_total, m_cellTime;
+    QElapsedTimer m_total;
     double   m_rate = 0.0;         // この機械での実測 (0 = まだ無い)
+    int      m_rateParallel = 0;   // m_rate を測ったときに同時に解いていた数
+    void     showSteering();
     void     showProgress();
     bool     m_busy = false;       // 検証中 (次の計算を始めるまでの間も含む)
     bool     m_stopped = false;

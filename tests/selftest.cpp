@@ -4570,6 +4570,23 @@ static void testAudioEditEngine()
             check(dg8.load(p8, &e8) && dg8.acoustic().ga.hasDiffractionGap
                   && dg8.acoustic().ga.diffractionGap,
                   "ga-ofdx: diffraction between obstacles round-trips");
+            // 3 次・4 次と、その反射の上限 (ADR-0018)。既定 2 では書かない
+            check(!ga8().contains("diffraction_reflections")
+                  && !dg8.acoustic().ga.hasDiffractionRefl
+                  && dg8.acoustic().ga.diffractionRefl == 2,
+                  "ga-ofdx: diffraction reflections default to 2 (no key)");
+            dg8.acoustic().ga.diffractionOrder = 4;
+            dg8.acoustic().ga.hasDiffractionRefl = true;
+            dg8.acoustic().ga.diffractionRefl = 1;
+            check(dg8.save(p8, &e8)
+                  && ga8().value("diffraction_order").toInt() == 4
+                  && ga8().value("diffraction_reflections").toInt() == 1,
+                  "ga-ofdx: diffraction order 4 and its reflection limit are written");
+            ofd::Project dh8;
+            check(dh8.load(p8, &e8) && dh8.acoustic().ga.diffractionOrder == 4
+                  && dh8.acoustic().ga.hasDiffractionRefl
+                  && dh8.acoustic().ga.diffractionRefl == 1,
+                  "ga-ofdx: diffraction order 4 and its reflection limit round-trip");
             df8.acoustic().ga = ofd::AcousticOpts::GaParams{};
             check(df8.save(p8, &e8) && bytes8() == base8,
                   "ga-ofdx: clearing diffraction restores byte-identical output");
@@ -5715,6 +5732,80 @@ static void testRoomFill()
           && build({ Shape::CornerCut, 0, false, 4.0 }, lo, hi).isEmpty(),
           "room fill: sizes outside the room are refused");
 
+    {   // 容積・表面積。期待値は台形・三角形の面積の公式から手計算したもの
+        ofd::Project q;
+        const auto reset = [&] {
+            for (int k = 0; k < 3; ++k) {
+                q.mesh(k).nodes = { lo[k], hi[k] };
+                q.mesh(k).divs = { 20 };
+            }
+            q.geometries().clear();
+            q.acoustic().roomFills.clear();
+        };
+        const auto box = [&](double x0, double x1, double y0, double y1,
+                             double z0, double z1, int role) {
+            ofd::Geometry g;
+            const double v[6] = { x0, x1, y0, y1, z0, z1 };
+            for (int k = 0; k < 6; ++k) g.g[k] = v[k];
+            q.geometries().push_back(g);
+            if (role) q.acoustic().setRoomFill(q.geometries().size(), role);
+        };
+        const auto is = [&](const char *name, double V, double S) {
+            const Measure m = measure(q);
+            check(m.ok() && std::abs(m.volume - V) < 1e-4
+                  && std::abs(m.surface - S) < 1e-4,
+                  qPrintable(QStringLiteral("room measure %1: V %2 (%3), S %4 (%5)")
+                      .arg(QLatin1String(name)).arg(m.volume, 0, 'g', 9).arg(V)
+                      .arg(m.surface, 0, 'g', 9).arg(S)));
+        };
+        reset();
+        is("box", 400, 340);
+        box(1, 3, 4, 6, 0, 1, 0);
+        is("an ordinary obstacle is not counted", 400, 340);
+        reset(); apply(q, build({ Shape::Fan, 0, false, 4.0 }, lo, hi));
+        // 床と天井 2x60、前後 5x(4+8)、斜めの側壁 2x5xsqrt(10^2+2^2)
+        is("fan", 300, 120 + 60 + 10 * std::sqrt(104.0));
+        reset(); apply(q, build({ Shape::Gable, 0, false, 3.0 }, lo, hi));
+        // 床 80、側壁 2x10x3、妻 2x(8x4)、屋根 2x10xsqrt(4^2+2^2)
+        is("gable", 320, 80 + 60 + 64 + 20 * std::sqrt(20.0));
+        reset(); apply(q, build({ Shape::Shed, 1, true, 3.0 }, lo, hi));
+        // 床 80、高低の壁 10x(3+5)、横 2x(8x4)、屋根 10xsqrt(8^2+2^2)
+        is("shed Y flip", 320, 80 + 80 + 64 + 10 * std::sqrt(68.0));
+        reset(); apply(q, build({ Shape::CornerCut, 0, false, 2.0 }, lo, hi));
+        // 床と天井 2x72、残った壁 5x2x(6+4)、斜めの壁 4x5x2sqrt(2)
+        is("corner", 360, 144 + 100 + 40 * std::sqrt(2.0));
+        // L 字 (4x3 の角を床から天井まで除く) : 床と天井 2x68、周長は変わらず 36x5
+        reset(); box(5, 9, 7, 10, 0, 5, 2);
+        is("L shape", 340, 136 + 180);
+        reset(); box(5, 9, 7, 10, 0, 5, 2); box(5, 9, 7, 10, 0, 5, 2);
+        is("the same part twice", 340, 316);
+        reset(); box(5, 8, 7, 10, 0, 5, 2); box(6, 9, 7, 10, 0, 5, 2);
+        is("overlapping parts", 340, 316);
+        reset(); box(5, 7, 7, 10, 0, 5, 2); box(7, 9, 7, 10, 0, 5, 3);
+        is("touching parts", 340, 316);
+        reset(); box(9, 5, 7, 14, -3, 8, 2);
+        is("a part sticking out of the mesh, reversed ends", 340, 316);
+        reset(); box(2, 4, 5, 7, 1, 3, 2);
+        is("a part floating in the room", 392, 340 + 24);
+        reset(); box(20, 22, 5, 7, 1, 3, 2);
+        is("a part outside the mesh", 400, 340);
+        reset(); box(-1, 9, 2, 10, 0, 5, 1);
+        check(measure(q).status == Measure::Status::NoRoom,
+              "room measure: a fully filled room is refused");
+        reset(); box(1, 1, 2, 10, 0, 5, 1);
+        check(measure(q).status == Measure::Status::BadPart
+              && measure(q).geometry == 1,
+              "room measure: a flat part is refused and named");
+        reset(); box(0, 2, 2, 4, 0, 5, 0); box(0, 2, 2, 4, 0, 5, 1);
+        q.geometries()[1].shape = 2;
+        check(measure(q).status == Measure::Status::BadPart
+              && measure(q).geometry == 2,
+              "room measure: an ellipsoid is refused and named");
+        reset(); q.mesh(2).nodes.clear();
+        check(measure(q).status == Measure::Status::NoMesh,
+              "room measure: no mesh range, no value");
+    }
+
     // 入れ替え : 前に作った分だけを消し、手で作った物と材質の番号は残す
     ofd::Project p;
     p.geometries().clear();
@@ -6004,7 +6095,8 @@ static void testSolverMetadata()
         "  \"sample_rate\": 1201,\n"
         "  \"source\": { \"type\": \"gaussian_derivative_soft\",\n"
         "                \"fmax_hz\": 68.6, \"sigma_s\": 9.2807e-3,\n"
-        "                \"t0_s\": 4.6404e-2 },\n"
+        "                \"t0_s\": 4.6404e-2,\n"
+        "                \"first_sample_time_s\": 1.25e-3 },\n"
         "  \"t_sabine_s\": 2.1\n"
         "}\n");
     const QString metaPath = tmp.filePath("metadata.json");
@@ -6021,6 +6113,8 @@ static void testSolverMetadata()
     check(std::fabs(m.sourceSigmaS - 9.2807e-3) < 1e-12,
           "metadata source.sigma_s");
     check(std::fabs(m.sourceT0S - 4.6404e-2) < 1e-12, "metadata source.t0_s");
+    check(std::fabs(m.firstSampleTimeS - 1.25e-3) < 1e-12,
+          "metadata source.first_sample_time_s");
     check(std::fabs(m.gridDxM - 0.5) < 1e-12, "metadata grid.dx_m");
     check(std::fabs(m.tSabineS - 2.1) < 1e-12, "metadata t_sabine_s");
     check(m.solver == QLatin1String("ofdx_acoustic_fdtd"), "metadata solver");
@@ -6051,6 +6145,8 @@ static void testSolverMetadata()
         check(g.method.contains(QStringLiteral("geometric")),
               "ga metadata method");
         // 幾何音響は理想インパルス音源なので逆フィルタは行わない
+        check(g.firstSampleTimeS == 0.0,
+              "metadata without first_sample_time_s falls back to 0");
         check(g.sourceSigmaS == 0.0 && g.sourceT0S == 0.0,
               "ga metadata has no source pulse (sigma = t0 = 0)");
     }
@@ -6337,6 +6433,57 @@ static void testHybridRir()
                              (long long)std::size_t(0.03 * fs)) < 60,
                   "hybrid: direct sound lands at t = 0.03 s");
         }
+    }
+
+    // 6b) FDTD の時間軸 : 標本 n の時刻が (n + 1.5)/fs の RIR でも、直接音が
+    //     幾何音響と同じ時刻に来る。期待値は「両方とも t = 0.3 s のインパルス」
+    //     = クロスオーバーの相補性から、合成結果は幾何音響の RIR そのもの
+    //     (低域が時間も形も一致していれば LP + HP = 1)。0.3 s に置くのは、
+    //     帯域の限られた低域のインパルスの裾が t < 0 で切れないようにするため
+    //     (0.03 s だと時刻と関係なく 2 % 波打つ)。
+    {
+        const double fsL = 1201.0, fmax = 68.6;
+        const double sigma = 2.0 / (PI * fmax), t0 = 5.0 * sigma;
+        const double first = 1.5 / fsL;
+        std::vector<double> low(3600, 0.0);
+        for (std::size_t i = 0; i < low.size(); ++i) {
+            const double u = (double(i) / fsL + first - t0 - 0.3) / sigma;
+            low[i] = (u * u - 1.0) * std::exp(0.5 - 0.5 * u * u);
+        }
+        std::vector<double> high(144000, 0.0);
+        high[std::size_t(0.3 * fs + 0.5)] = 1.0;
+        const auto residual = [&](double firstTime) {
+            HybridRirConfig cfg;
+            cfg.crossoverHz = 45.0;
+            cfg.fdtdFmaxHz = fmax;
+            cfg.sourceSigmaS = sigma;
+            cfg.sourceT0S = t0;
+            cfg.firstSampleTimeS = firstTime;
+            const AcousticResult<AudioBuffer> r =
+                buildHybridRir(mono(low, fsL), mono(high, fs), cfg);
+            if (!r.success()) return 1e9;
+            // 帯域内 (20..60 Hz) の複素応答の、幾何音響からの最大のずれ
+            double worst = 0.0;
+            const std::vector<double> &y = r.value().channels[0];
+            for (double f = 20.0; f <= 60.0; f += 5.0) {
+                double re = 0.0, im = 0.0;
+                for (std::size_t i = 0; i < y.size(); ++i) {
+                    const double p = 2.0 * PI * f * (double(i) / fs - 0.3);
+                    re += y[i] * std::cos(p);
+                    im -= y[i] * std::sin(p);
+                }
+                worst = std::max(worst, std::hypot(re - 1.0, im));
+            }
+            return worst;
+        };
+        const double with = residual(first), without = residual(0.0);
+        check(with < 0.01, qPrintable(QStringLiteral(
+              "hybrid: the FDTD time axis lines up with the geometric one "
+              "(residual %1)").arg(with)));
+        // 番人が効いていること : 合わせないと 2 sin(pi f 1.5/fs) だけずれる
+        check(without > 10.0 * with && without > 0.1, qPrintable(QStringLiteral(
+              "hybrid: ignoring first_sample_time_s is detected "
+              "(residual %1)").arg(without)));
     }
 
     // 7) 両ソルバーの申告帯域からクロスオーバーを決める。
@@ -7935,6 +8082,82 @@ static void testMetaDesign()
             const MetaObliqueCheck o1 = metaObliqueEfficiency(ol, 1.0, all, lin);
             check(std::fabs(o1.efficiency - (1.0 - mean)) < 1e-4,
                   "meta-oblique: the efficiency is the area average over the lens");
+            // 対角 (45°) も与えた場合: T = 1 − |G| の平均は変わらない
+            for (const double az : { 45.0, 135.0, 225.0, 315.0 })
+                for (const int n : { 4, 12 }) {
+                    all << cellAt(n, az);
+                    lin << 1.0 - 2.25 / (n * std::sqrt(0.5));
+                }
+            const MetaObliqueCheck o3 = metaObliqueEfficiency(ol, 1.0, all, lin);
+            check(std::fabs(o3.efficiency - (1.0 - mean)) < 1e-4 && o3.axesOnly == 0.0
+                      && o1.axesOnly > 0.1 && o1.axesOnly < 0.9,
+                  "meta-oblique: diagonal directions keep the area average");
+            // 向きごとに違う傾き T = 1 − k|G| を与え、隣り合う 2 方向を cos²(2δ) で
+            // つないだ平均と比べる (対角の取り違えや、遠い軸とのつなぎを検出する)
+            for (const double iy : { 0.2, -0.2 }) {
+                MetaDesignSpec oo = ol;
+                oo.incidentY = iy;
+                QVector<double> kt;
+                for (const MetaSteeringCell &q : all)
+                    kt << 1.0 - 0.1 * (1 + std::lround(q.azimuth_deg / 45.0)) * 2.25 / q.span();
+                double expect = 0.0;
+                for (int i = 0; i < ng; ++i)
+                    for (int j = 0; j < ng; ++j) {
+                        const double r = 10.0 * std::sqrt((i + 0.5) / ng), b = 2 * pi * j / ng;
+                        const double q = -1.5 * r / std::hypot(r, 60.0);
+                        const double gx = q * std::cos(b) - 0.5, gy = q * std::sin(b) - iy;
+                        const double at = std::atan2(gy, gx) / (pi / 4) + 8.0;
+                        const int lo = int(at);
+                        const double w = std::pow(std::cos((at - lo) * pi / 2), 2.0);
+                        const double k = 0.1 * (w * (1 + lo % 8) + (1 - w) * (1 + (lo + 1) % 8));
+                        expect += (1.0 - k * std::hypot(gx, gy)) / (ng * ng);
+                    }
+                const double e = metaObliqueEfficiency(oo, 1.0, all, kt).efficiency;
+                check(std::fabs(e - expect) < 1e-3,
+                      "meta-oblique: every direction is joined with its own neighbours");
+            }
+            // 光が −x に傾くほど曲がりは 1 方向にそろう。効かない対角は警告の対象にしない
+            MetaDesignSpec flat = ol;
+            flat.focal_um = 300.0;                 // 対角の重みは約 1 %
+            const auto fc = metaObliqueCells(flat, full, 30, 30, 30, 30);
+            bool axis = !fc.isEmpty();
+            for (const MetaSteeringCell &q : fc) axis = axis && !q.diagonal();
+            check(axis && metaObliqueEfficiency(flat, 1.0, fc, QVector<double>(fc.size(), 0.8))
+                                  .axesOnly < 0.02,
+                  "meta-oblique: a diagonal that hardly matters is not reported as missing");
+            // 向きが一様に散らばる垂直入射の極限では、縦横と対角の重みは半分ずつ
+            QVector<double> diagOnly, every;
+            for (const MetaSteeringCell &q : all) {
+                every << 2.25 / q.span();
+                diagOnly << (q.diagonal() ? every.last() : 0.0);
+            }
+            const double half = metaObliqueEfficiency(tiny, 0.0, all, diagOnly).efficiency
+                                / metaObliqueEfficiency(tiny, 0.0, all, every).efficiency;
+            check(std::fabs(half - 0.5) < 1e-3, "meta-oblique: the diagonals carry half the weight");
+            // 対角の 1 周期: 偶数個、進む向きは格子の式どおり
+            MetaDesignSpec od = ol;
+            od.incidentY = 0.2;
+            const auto odc = metaObliqueCells(od, full, 30, 30, 30, 30);
+            int turned = 0;
+            bool even = true, grating = true;
+            for (const MetaSteeringCell &q : odc) {
+                if (!q.diagonal()) continue;
+                ++turned;
+                const double a = q.azimuth_deg * pi / 180.0;
+                even = even && q.sizes_nm.size() % 2 == 0 && q.sizes_nm.size() >= 4;
+                grating = grating
+                          && std::fabs(1.5 * std::sin(q.angle_deg * pi / 180.0)
+                                       - (2.25 * std::sqrt(2.0) / q.sizes_nm.size()
+                                          + 0.5 * std::cos(a) + 0.2 * std::sin(a))) < 1e-9;
+            }
+            bool noDiag = true;
+            for (const MetaSteeringCell &q : metaObliqueCells(od, full, 30, 30, 2, 2))
+                noDiag = noDiag && !q.diagonal();
+            double most = -1.0;              // 光は (0.5, 0.2) から来るので 225° 側へ曲げる
+            for (const MetaSteeringCell &q : odc)
+                if (q.diagonal()) most = most < 0.0 || most == q.azimuth_deg ? q.azimuth_deg : 0.0;
+            check(turned > 0 && even && grating && noDiag && most == 225.0,
+                  "meta-oblique: diagonal periods are even and follow the grating equation");
             // 渦光: 開口の大半は、傾いた光をまっすぐに戻す 1 方向だけになる
             MetaDesignSpec ov = vx;
             ov.lambda_nm = ol.lambda_nm;
@@ -7988,11 +8211,16 @@ static void testMetaDesign()
                   && metaSweepRemaining({ 4.0, 1.0 }, 1, 10.0) == 16.0
                   && metaSweepRemaining({ 12.0 }, 0, 10.0) == 0.0,
               "meta-design: the remaining time of a parallel sweep");
-        const QVector<int> sz = { 100, 200, 300 };
-        check(std::fabs(metaCheckRemaining(sz, 0, 1e-6, 0.4) - 35.6) < 1e-9
-                  && std::fabs(metaCheckRemaining(sz, 1, 1e-6, 50.0) - 27.0) < 1e-9
-                  && metaCheckRemaining(sz, 3, 1e-6, 0.0) == 0.0,
+        check(std::fabs(metaCheckRemaining({ 100 }, { 0.4 }, { 200, 300 }, 1e-6) - 35.6) < 1e-9
+                  && std::fabs(metaCheckRemaining({ 200 }, { 50.0 }, { 300 }, 1e-6) - 27.0) < 1e-9
+                  && metaCheckRemaining({}, {}, {}, 1e-6) == 0.0,
               "meta-design: the remaining time counts the run in progress and the rest");
+        // 27 秒 (残り 20) と 8 秒 (残り 6) の 2 本。次の 8 秒と 1 秒は先に空く側へ入る
+        check(std::fabs(metaCheckRemaining({ 300, 200 }, { 7.0, 2.0 }, { 200, 100 }, 1e-6)
+                        - 20.0) < 1e-9
+                  && std::fabs(metaCheckRemaining({ 300, 200 }, { 7.0, 2.0 }, { 300 }, 1e-6)
+                               - 33.0) < 1e-9,
+              "meta-design: the remaining time of runs side by side");
 
         // 出射側の屈折率: 静的な値、無損失の Lorentz 極、損失・負の誘電率
         OpticalOpts x;
@@ -8050,6 +8278,56 @@ static void testMetaDesign()
               && applyRcwaMetaSupercell(o2, 3, { 500.0 }) == 1
               && applyRcwaMetaSupercell(o2, 3, {}) == 1,
           "meta-design: bad layers and sizes are refused");
+
+    // 対角に並べた 1 周期: 長さ 4p/√2・幅 √2p に 4 個。1 個おきに半周期ずれる
+    {
+        OpticalOpts d;
+        d.solver = OpticalSolver::RCWA;
+        d.metaShape = 0;
+        d.metaPeriod_nm = 400.0;
+        d.rcwaNx = d.rcwaNy = 3;
+        d.rcwaRaster = 32;
+        d.rcwaLayerList = { RcwaLayer{1, 1, 1, 0}, RcwaLayer{6, 1, 0.5, 500},
+                            RcwaLayer{2, 2, 1, 100}, RcwaLayer{2.25, 2.25, 1, 0} };
+        const QVector<double> z = { 100.0, 150.0, 200.0, 250.0 };
+        OpticalOpts t = d;
+        const int rc = applyRcwaMetaSupercell(t, 2, z, true);
+        const double h = 400.0 * std::sqrt(0.5);
+        bool at = rc == 0 && t.rcwaShapes.size() == 4;
+        for (int i = 0; at && i < 4; ++i) {
+            const RcwaShape &a = t.rcwaShapes[i], &b = t.rcwaShapes[(i + 1) % 4];
+            const double dx = std::remainder(b.cx_nm - a.cx_nm - h, 4 * h);
+            const double dy = std::fabs(std::remainder(b.cy_nm - a.cy_nm, 2 * h));
+            at = std::fabs(dx) < 1e-6 && std::fabs(dy - h) < 1e-6 && a.rx_nm == 0.5 * z[i]
+                 && a.cx_nm >= 0.0 && a.cx_nm < 4 * h && a.cy_nm >= 0.0 && a.cy_nm < 2 * h;
+        }
+        check(at && std::fabs(t.rcwaPeriodX - 4 * h) < 1e-9
+                  && std::fabs(t.rcwaPeriodY - 2 * h) < 1e-9 && t.rcwaNx == 9 && t.rcwaNy == 5
+                  && isValidRcwaOptions(t),
+              "meta-design: the diagonal supercell is the lattice turned by 45 degrees");
+        check(rcwaMetaCellMatrix(d, 4, true) == rcwaMatrixSize(t)
+                  && rcwaMetaMaxCells(d, rcwaMatrixSize(t), true) == 4
+                  && rcwaMetaMaxCells(d, rcwaMatrixSize(t) - 1, true) == 2,
+              "meta-design: the size of a diagonal supercell");
+        OpticalOpts odd = d, cross = d, line = d, box = d;
+        cross.metaShape = 2;
+        cross.metaCrossL_nm = 300.0;
+        cross.metaCrossW_nm = 100.0;
+        line.rcwaLayerList[2] = RcwaLayer{2, 1, 0.5, 100};
+        RcwaShape sq;
+        sq.layer = 3;
+        sq.rect = true;
+        box.rcwaShapes = { sq };
+        OpticalOpts disk = d;
+        sq.rect = false;
+        disk.rcwaShapes = { sq };
+        check(applyRcwaMetaSupercell(odd, 2, { 100.0, 100.0, 100.0 }, true) == 1
+                  && applyRcwaMetaSupercell(cross, 2, { 100.0, 100.0 }, true) == 1
+                  && applyRcwaMetaSupercell(line, 2, z, true) == 3
+                  && applyRcwaMetaSupercell(box, 2, z, true) == 3
+                  && applyRcwaMetaSupercell(disk, 2, z, true) == 0 && disk.rcwaShapes.size() == 8,
+              "meta-design: only round structures can be placed along the diagonal");
+    }
 
     // GDS: 往復しても円の面積と位置が保たれる
     MetaDesign two;
@@ -13961,6 +14239,45 @@ static void testOrcwaIntegration()
                       && std::fabs(got[0][0] - got[1][0]) < 1e-4
                       && std::fabs(got[0][1] - got[1][1]) < 1e-4,
                   "orcwa: turning the plane of incidence equals turning the structures");
+        }
+
+        // 対角に並べた 1 周期 (2 個 = 市松) を −45° 回した入射面で解いた値は、2p × 2p の
+        // 正方形の周期を元の入射面で解いた値と一致する
+        {
+            double got[2][2] = {};
+            for (const bool turned : { false, true }) {
+                Project c;
+                setup(c, 6.0, 1.0);
+                OpticalOpts &o = c.optical();
+                o.rcwaRaster = 32;
+                o.rcwaTheta_deg = 20.0;
+                o.rcwaPhi_deg = turned ? 30.0 - 45.0 : 30.0;
+                bool ok = applyRcwaMetaSupercell(o, 2, { 140.0, 220.0 }, turned) == 0;
+                if (!turned) {
+                    QVector<RcwaShape> more;
+                    for (int k = 0; k < 2; ++k) {
+                        RcwaShape h = o.rcwaShapes[k];
+                        h.cx_nm = (1.5 - k) * 350.0;
+                        h.cy_nm += 350.0;
+                        more << h;
+                    }
+                    o.rcwaShapes += more;
+                    o.rcwaPeriodY = o.rcwaPeriodX;
+                    o.rcwaNy = o.rcwaNx;
+                    ok = ok && o.rcwaShapes.size() == 4;
+                }
+                check(ok, "orcwa: the diagonal cell is applied");
+                const QString at = runCase(c, turned ? "diag_turned" : "diag_square", nullptr);
+                for (const rcwa::OrderPoint &op :
+                     rcwa::readOrders(at + QStringLiteral("/rcwa_orders.csv")).points)
+                    if (op.m == -1 && op.n == (turned ? 0 : -1)) got[turned][op.te] = op.t;
+            }
+            std::printf("  diagonal bend at 20/30 deg: TE %.5f %.5f, TM %.5f %.5f\n",
+                        got[0][1], got[1][1], got[0][0], got[1][0]);
+            check(got[0][0] > 0.01 && got[0][1] > 0.01
+                      && std::fabs(got[0][0] - got[1][0]) < 0.05 * got[0][0]
+                      && std::fabs(got[0][1] - got[1][1]) < 0.05 * got[0][1],
+                  "orcwa: the diagonal cell equals the square cell of the same pattern");
         }
 
         // 斜め入射 (20°): 設計した次数へ行き、その TM の電場の向きから求めた
@@ -23149,11 +23466,19 @@ static void testTransmissionLine()
                   && !OfdxIO::serialize(p).contains("gap_s_mm"),
               "tline: bend and step alone write no gap key");
         t.discGap = true; t.discGapS_mm = 0.15;
+        // 対称ギャップ (先の幅 0) は先の幅のキーを書かない (従来の gap 付きファイルとバイト一致)
+        check(!OfdxIO::serialize(p).contains("gap_w2_mm"),
+              "tline: a symmetric gap writes no far-width key");
+        t.discGapW2_mm = 0.9;
         // T 分岐のキーもベンド / ステップ / ギャップだけのときは書かない
         check(!OfdxIO::serialize(p).contains("\"tee\"")
                   && !OfdxIO::serialize(p).contains("tee_w3_mm"),
               "tline: bend, step and gap alone write no tee key");
         t.discTee = true; t.discTeeW3_mm = 0.45;
+        // 主線路の両側が同じ幅の T 分岐は反対側の幅のキーを書かない (従来の tee 付きと一致)
+        check(!OfdxIO::serialize(p).contains("tee_wb_mm"),
+              "tline: a tee with equal main arms writes no far-side key");
+        t.discTeeWb_mm = 1.2;
         // クロスのキーもそれまでの不連続部だけのときは書かない
         check(!OfdxIO::serialize(p).contains("\"cross\"")
                   && !OfdxIO::serialize(p).contains("cross_w2_mm"),
@@ -23178,7 +23503,9 @@ static void testTransmissionLine()
                   && r2.discStepW2_mm == 0.35,
               "tline: the discontinuity settings round-trip");
         check(r2.discGap && r2.discGapS_mm == 0.15, "tline: the gap settings round-trip");
+        check(r2.discGapW2_mm == 0.9, "tline: the far width of the gap round-trips");
         check(r2.discTee && r2.discTeeW3_mm == 0.45, "tline: the tee settings round-trip");
+        check(r2.discTeeWb_mm == 1.2, "tline: the far-side width of the tee round-trips");
         check(r2.discCross && r2.discCrossW2_mm == 0.55, "tline: the cross settings round-trip");
         // 同じ設定なら同じ結果になる (モデル → 計算まで一貫していること)
         tl::Line la, lb;
@@ -23210,8 +23537,12 @@ static void testTransmissionLine()
                   "tline: no discontinuity key leaves the discontinuity defaults");
             check(z.tline().discGap == d.discGap && z.tline().discGapS_mm == d.discGapS_mm,
                   "tline: no gap key leaves the gap defaults");
+            check(z.tline().discGapW2_mm == d.discGapW2_mm,
+                  "tline: no far-width key leaves the symmetric gap");
             check(z.tline().discTee == d.discTee && z.tline().discTeeW3_mm == d.discTeeW3_mm,
                   "tline: no tee key leaves the tee defaults");
+            check(z.tline().discTeeWb_mm == d.discTeeWb_mm,
+                  "tline: no far-side key leaves equal main arms");
             check(z.tline().discCross == d.discCross && z.tline().discCrossW2_mm == d.discCrossW2_mm,
                   "tline: no cross key leaves the cross defaults");
         }

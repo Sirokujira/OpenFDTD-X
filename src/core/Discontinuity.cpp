@@ -134,10 +134,84 @@ GapEquiv gapEquiv(double epsr, double w_mm, double h_mm, double s_mm,
     g.cs_pF = 500.0 * h_mm * 1.0e-3 * std::exp(-1.86 * sh) * q1
               * (1.0 + 4.19 * (1.0 - std::exp(-0.785 * std::sqrt(1.0 / u))));
     g.cp_pF = g.cend_pF * (q2 + q3) / (q2 + 1.0);
+    g.cp2_pF = g.cp_pF;
+    g.cend2_pF = g.cend_pF;
+    g.dl2_mm = g.dl_mm;
     g.valid = g.cs_pF > 0.0 && g.cp_pF > 0.0;
     g.inRange = u >= 0.1 && u <= 3.0 && epsr >= 6.0 && epsr <= 13.0 && sh >= 0.2
                 && freq_Hz >= 0.2e9 && freq_Hz <= 18.0e9;
     return g;
+}
+
+// 幅の違う線路の間のギャップ (同じ KJK の式の非対称版)。式は細い側を 1 とし
+// r = W2/W1 ≥ 1 で書かれているので、太い側が 1 なら入れ替えて解き、結果を戻す。
+// r = 1 では Q5 = 1.23、Q3 = Q4 になり対称の式そのものに戻る。
+GapEquiv gapEquivAsym(double epsr, double w1_mm, double w2_mm, double h_mm, double s_mm,
+                      double z01_ohm, double eps1, double z02_ohm, double eps2,
+                      double freq_Hz)
+{
+    GapEquiv g;
+    if (!(w1_mm > 0.0) || !(w2_mm > 0.0) || !(h_mm > 0.0) || !(s_mm > 0.0)
+        || !(z01_ohm > 0.0) || !(z02_ohm > 0.0) || !(eps1 >= 1.0) || !(eps2 >= 1.0)
+        || !(epsr >= 1.0))
+        return g;
+    // 各側の開放端
+    const double dl1 = openEndDl_mm(epsr, w1_mm, h_mm, eps1);
+    const double dl2 = openEndDl_mm(epsr, w2_mm, h_mm, eps2);
+    if (!(dl1 > 0.0) || !(dl2 > 0.0)) return g;
+    const double ce1 = dl1 * 1.0e-3 * std::sqrt(eps1) / (kC0 * z01_ohm) * 1.0e12;
+    const double ce2 = dl2 * 1.0e-3 * std::sqrt(eps2) / (kC0 * z02_ohm) * 1.0e12;
+
+    const bool flip = w2_mm < w1_mm;
+    const double wn = flip ? w2_mm : w1_mm;       // 細い側
+    const double r = (flip ? w1_mm : w2_mm) / wn;  // 幅の比 ≥ 1
+    const double u = wn / h_mm, sh = s_mm / h_mm;
+    const double q5 = 1.23 / (1.0 + 0.12 * std::pow(r - 1.0, 0.9));
+    const double q1 = 0.04598 * (0.03 + std::pow(u, q5)) * (0.272 + 0.07 * epsr);
+    const double q2 = 0.107 * (u + 9.0) * std::pow(sh, 3.23)
+                      + 2.09 * std::pow(sh, 1.05) * (1.5 + 0.3 * u) / (1.0 + 0.6 * u);
+    const double q3 = std::exp(-0.5978 * std::pow(r, 1.35)) - 0.55;    // 細い側
+    const double q4 = std::exp(-0.5978 * std::pow(r, -1.35)) - 0.55;   // 太い側
+    g.cs_pF = 500.0 * h_mm * 1.0e-3 * std::exp(-1.86 * sh) * q1
+              * (1.0 + 4.19 * (1.0 - std::exp(-0.785 * std::sqrt(1.0 / u) * r)));
+    const double cpN = (flip ? ce2 : ce1) * (q2 + q3) / (q2 + 1.0);
+    const double cpW = (flip ? ce1 : ce2) * (q2 + q4) / (q2 + 1.0);
+    g.cp_pF = flip ? cpW : cpN;
+    g.cp2_pF = flip ? cpN : cpW;
+    g.cend_pF = ce1;
+    g.cend2_pF = ce2;
+    g.dl_mm = dl1;
+    g.dl2_mm = dl2;
+    // 細い側の C_P は (Q2 + Q3) が負になる所 (間隔が範囲より狭い) で負になる。
+    // 回路はリアクタンスだけなので解けるから、範囲外の参考値としてそのまま出す
+    g.valid = g.cs_pF > 0.0 && std::isfinite(g.cp_pF) && std::isfinite(g.cp2_pF);
+    const double u2 = r * u;
+    g.inRange = u >= 0.1 && u <= 3.0 && u2 >= 0.1 && u2 <= 3.0 && r <= 3.0
+                && epsr >= 6.0 && epsr <= 13.0 && sh >= 0.2
+                && freq_Hz >= 0.2e9 && freq_Hz <= 18.0e9;
+    return g;
+}
+
+// 両側の基準が違う π 形回路: Y = jω[[C_P1 + C_S, −C_S], [−C_S, C_P2 + C_S]]、
+// y = √R·Y·√R として S = (I − y)(I + y)⁻¹ (2×2 は閉形式)
+DiscSParam gapSParametersAsym(const GapEquiv &g, double freq_Hz,
+                              double zRef1_ohm, double zRef2_ohm)
+{
+    DiscSParam s;
+    if (!g.valid || !(freq_Hz > 0.0) || !(zRef1_ohm > 0.0) || !(zRef2_ohm > 0.0)) return s;
+    using cd = std::complex<double>;
+    const double w = 2.0 * kPi * freq_Hz;
+    const cd j(0.0, 1.0);
+    const double r1 = zRef1_ohm, r2 = zRef2_ohm;
+    const cd y11 = j * w * (g.cp_pF + g.cs_pF) * 1.0e-12 * r1;
+    const cd y22 = j * w * (g.cp2_pF + g.cs_pF) * 1.0e-12 * r2;
+    const cd y12 = -j * w * g.cs_pF * 1.0e-12 * std::sqrt(r1 * r2);
+    const cd det = (1.0 + y11) * (1.0 + y22) - y12 * y12;
+    s.s11 = ((1.0 - y11) * (1.0 + y22) + y12 * y12) / det;
+    s.s22 = ((1.0 + y11) * (1.0 - y22) + y12 * y12) / det;
+    s.s21 = -2.0 * y12 / det;
+    s.valid = true;
+    return s;
 }
 
 DiscSParam gapSParameters(const GapEquiv &g, double freq_Hz, double zRef_ohm)
