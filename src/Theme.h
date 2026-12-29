@@ -30,6 +30,8 @@ public:
 
     // qApp へ QSS + パレット + (Qt 6.8+) カラースキームをまとめて適用する。
     // テーマ切替と起動時の両方から呼ぶ (適用漏れを作らないため 1 箇所に集約)。
+    // 前と同じ内容なら QSS は当て直さない (当て直しは全ウィジェットに及び、
+    // 秒単位で固まる)。何度呼んでもよい。
     static void apply(UiStyle style, UiTheme theme, Density density, Domain domain);
 
     // Persisted settings helpers ("ui/style", "ui/theme", "ui/density").

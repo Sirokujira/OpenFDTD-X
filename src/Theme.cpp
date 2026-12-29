@@ -961,14 +961,33 @@ void Theme::apply(UiStyle style, UiTheme theme, Density density, Domain domain)
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     // Qt 6.8+ はスタイルが自前で描く部分に OS のカラースキームを使う。
     // 明示しないと「暗色テーマなのに OS がライト」で配色が混ざる。
-    if (auto *hints = QGuiApplication::styleHints())
-        hints->setColorScheme(dark ? Qt::ColorScheme::Dark
-                                   : Qt::ColorScheme::Light);
+    // 頼むのは前に頼んだ値と違うときだけ。Windows の Qt は同じ値でもテーマの
+    // 変更として扱い、アイコンのキャッシュを捨てて全部の窓を塗り直す
+    // (QWindowsTheme::handleSettingsChanged)。
+    static Qt::ColorScheme requested = Qt::ColorScheme::Unknown;
+    const Qt::ColorScheme scheme = dark ? Qt::ColorScheme::Dark
+                                        : Qt::ColorScheme::Light;
+    auto *hints = QGuiApplication::styleHints();
+    if (hints && scheme != requested) {
+        requested = scheme;
+        hints->setColorScheme(scheme);
+    }
 #endif
+    Q_UNUSED(dark);
     // パレット → QSS の順 (QSS が最終的に上書きする)
     qApp->setPalette(palette(style, theme, domain));
-    qApp->setStyleSheet(qss(style, theme, density, domain));
-    Q_UNUSED(dark);
+    const QString sheet = qss(style, theme, density, domain);
+    // 同じ内容なら当て直さない。Qt は内容を比べずに全ウィジェットを塗り直すので、
+    // 同じドメインのプロジェクトを開くだけで本体の窓が 10 秒以上固まっていた。
+    if (qApp->styleSheet() == sheet)
+        return;
+    // 差し替えではなく「外す → 当てる」の 2 段にする。差し替えの場合、Qt は
+    // 全ウィジェットの一覧を回しながら、それぞれの子孫も毎回塗り直す
+    // (QStyleSheetStyle::repolish)。1 つのウィジェットが階層の深さの回数
+    // (本体の窓で平均 10 回強) 塗り直される。2 段なら 1 つにつき 2 回で済み、
+    // できあがりは同じになる。
+    qApp->setStyleSheet(QString());
+    qApp->setStyleSheet(sheet);
 }
 
 // styles.css の --ff-ui / --ff-mono の並び順をそのまま優先順位として解決する。

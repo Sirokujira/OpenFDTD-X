@@ -56,7 +56,74 @@ void accumulate(ImportedMesh &mesh, const float v[9])
     ++mesh.numTriangles;
 }
 
-// 頂点配列 + 多角形の添字列 → 扇状に三角形化して積む。
+// 多角形を三角形に分ける (idx の何番目か、の 3 つ組)。凸な多角形は扇状に、
+// 凹んだ多角形 (L 字の床など) は耳を 1 つずつ切り取る。扇状のままだと多角形の
+// 外へはみ出す三角形ができ、面積が大きく出る。どちらも n − 2 枚で、辺は変えない
+QVector<int> splitPolygon(const QVector<float> &xyz, const QVector<int> &idx)
+{
+    const int n = idx.size();
+    QVector<int> fan;
+    for (int k = 1; k + 1 < n; ++k) fan << 0 << k << k + 1;
+    if (n <= 3) return fan;
+
+    // 面の法線 (Newell の式) の一番大きい成分を落として、2 次元で考える
+    double nrm[3] = { 0, 0, 0 };
+    const auto at = [&](int i, int c) { return double(xyz[3 * idx[i] + c]); };
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n;
+        for (int c = 0; c < 3; ++c) {
+            const int u = (c + 1) % 3, w = (c + 2) % 3;
+            nrm[c] += (at(i, u) - at(j, u)) * (at(i, w) + at(j, w));
+        }
+    }
+    int d = 0;
+    for (int c = 1; c < 3; ++c) if (std::abs(nrm[c]) > std::abs(nrm[d])) d = c;
+    const int u = (d + 1) % 3, w = (d + 2) % 3;
+    const double sign = nrm[d] < 0.0 ? -1.0 : 1.0;
+    const auto turn = [&](int a, int b, int c) {          // > 0 : 内側へ曲がる
+        return sign * ((at(b, u) - at(a, u)) * (at(c, w) - at(a, w))
+                       - (at(b, w) - at(a, w)) * (at(c, u) - at(a, u)));
+    };
+    const auto eps = [&](int a, int b, int c) {           // 丸めとみなす大きさ
+        return 1e-6 * std::hypot(at(b, u) - at(a, u), at(b, w) - at(a, w))
+                    * std::hypot(at(c, u) - at(b, u), at(c, w) - at(b, w));
+    };
+    bool convex = true;
+    for (int i = 0; convex && i < n; ++i) {
+        const int a = (i + n - 1) % n, c = (i + 1) % n;
+        convex = turn(a, i, c) >= -eps(a, i, c);
+    }
+    if (convex) return fan;
+
+    QVector<int> ring, out;
+    for (int i = 0; i < n; ++i) ring << i;
+    for (int i = 0, tried = 0; ring.size() > 3; ) {
+        const int m = ring.size();
+        const int a = ring[(i + m - 1) % m], b = ring[i % m], c = ring[(i + 1) % m];
+        bool ear = turn(a, b, c) > eps(a, b, c);
+        for (int k = 0; ear && k < m; ++k) {              // 他の頂点を含まないか
+            const int v = ring[k];
+            bool same = false;                            // 穴へのつなぎ目の頂点
+            for (int q : { a, b, c })
+                same = same || (at(v, u) == at(q, u) && at(v, w) == at(q, w));
+            ear = same || turn(a, b, v) < 0.0 || turn(b, c, v) < 0.0
+                       || turn(c, a, v) < 0.0;
+        }
+        if (ear) {
+            out << a << b << c;
+            ring.remove(i % m);
+            tried = 0;
+            i = (i % m + 1) % ring.size();
+        } else if (++tried > m) {
+            return fan;                                   // 自分と交わる多角形など
+        } else {
+            i = (i + 1) % m;
+        }
+    }
+    return out << ring[0] << ring[1] << ring[2];
+}
+
+// 頂点配列 + 多角形の添字列 → 三角形に分けて積む。
 // 添字が範囲外の面は **黙って捨てず** 1 枚も積まないで false を返す。
 bool addPolygon(ImportedMesh &mesh, const QVector<float> &xyz,
                 const QVector<int> &idx)
@@ -65,8 +132,9 @@ bool addPolygon(ImportedMesh &mesh, const QVector<float> &xyz,
     const int nv = xyz.size() / 3;
     for (int i : idx)
         if (i < 0 || i >= nv) return false;
-    for (int k = 1; k + 1 < idx.size(); ++k) {
-        const int a = idx[0], b = idx[k], c = idx[k + 1];
+    const QVector<int> tri = splitPolygon(xyz, idx);
+    for (int k = 0; k + 2 < tri.size(); k += 3) {
+        const int a = idx[tri[k]], b = idx[tri[k + 1]], c = idx[tri[k + 2]];
         const float v[9] = {
             xyz[3*a], xyz[3*a+1], xyz[3*a+2],
             xyz[3*b], xyz[3*b+1], xyz[3*b+2],
@@ -228,7 +296,7 @@ bool MeshImporter::loadObj(const QByteArray &data, ImportedMesh &mesh,
                 idx << v;
             }
             if (idx.size() >= 3 && !addPolygon(mesh, xyz, idx)) ++badFaces;
-            // 追加された三角形 (多角形は扇状に分割されるので複数のことがある)
+            // 追加された三角形 (多角形は分割されるので複数のことがある)
             // を現在のグループに属させる
             const int gi = groupIndex(curGroup);
             while (mesh.triGroup.size() < mesh.numTriangles)

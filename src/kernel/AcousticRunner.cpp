@@ -4,7 +4,10 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QPointer>
@@ -155,6 +158,7 @@ void AcousticRunner::start(const AcousticRunConfig &cfg)
 {
     if (isRunning()) return;
     m_cfg = cfg;
+    m_roomMeshIgnored = false;
 
     // 外部プロセスを起動する backend は ExternalFDTD / ExternalGeometric のみ
     if (m_cfg.backend != AcousticBackend::ExternalFDTD &&
@@ -276,6 +280,18 @@ void AcousticRunner::onFinished(int exitCode, QProcess::ExitStatus status)
         fail(QStringLiteral("contract violation: metadata.json was not "
                             "produced in %1").arg(m_cfg.workingDir));
         return;
+    }
+    if (m_cfg.roomMesh) {
+        QFile meta(metaPath);
+        m_roomMeshIgnored = !meta.open(QIODevice::ReadOnly)
+            || !QJsonDocument::fromJson(meta.readAll()).object()
+                    .value(QStringLiteral("room_mesh")).isObject();
+        if (m_roomMeshIgnored) {
+            fail(QStringLiteral("the solver ignored the mesh room (no room_mesh in "
+                                "metadata.json) and computed the box around it — "
+                                "the result is not used"));
+            return;
+        }
     }
 
     emit rirReady(rirPath);

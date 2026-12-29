@@ -231,6 +231,11 @@ MeshTab::MeshTab(Project *project, QWidget *parent)
     updateMethodView();
 
     connect(project, &Project::loaded, this, &MeshTab::refresh);
+    // 格子は他のタブも書き換える (自動細分化、室に合わせた範囲 — ADR-0019)。
+    // 表を古いまま残すと、次の編集で古い座標を書き戻してしまう
+    connect(project, &Project::changed, this, [this] {
+        if (!m_updating && !showsModel()) refresh();
+    });
 
     // ドメイン切替 → CFL 行の出し分け + 統計の再計算 (λ/N の伝搬速度が変わる)
     connect(project, &Project::domainChanged, this, [this] {
@@ -276,6 +281,24 @@ void MeshTab::applyAxis(int a)
                 ax.divs[r] = qMax(1, it->text().toInt());
         }
     }
+}
+
+bool MeshTab::showsModel() const
+{
+    for (int a = 0; a < 3; ++a) {
+        const MeshAxis &ax = m_p->mesh(a);
+        if (m_table[a]->rowCount() != ax.nodes.size()) return false;
+        for (int r = 0; r < ax.nodes.size(); ++r) {
+            const QTableWidgetItem *x = m_table[a]->item(r, 0),
+                                   *n = m_table[a]->item(r, 1);
+            if (!x || x->text().toDouble()
+                          != QString::number(ax.nodes[r], 'g', 10).toDouble()
+                || (r < ax.divs.size()
+                    && (!n || qMax(1, n->text().toInt()) != ax.divs[r])))
+                return false;
+        }
+    }
+    return true;
 }
 
 void MeshTab::refreshAxisInfo(int a)

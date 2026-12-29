@@ -341,6 +341,8 @@ CenterPane::CenterPane(Project *project, QWidget *parent)
     ph2->addWidget(new QLabel(I18n::tr("vp_post_pick"), pbar));
     m_postPick = new QComboBox(pbar);
     m_postPick->setMinimumWidth(220);
+    // 項目は開いたフォルダの結果 → 幅を中身に追従させる
+    m_postPick->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     ph2->addWidget(m_postPick);
     ph2->addStretch(1);
     pv->addWidget(pbar);

@@ -94,12 +94,13 @@ struct RcwaPole {
 struct RcwaShape {
     int    layer = 2;          // 層番号 (rcwaLayerList の 1 始まりの添字、2..N−1)
     bool   ellipse = false;    // false = 円 (半径 rx_nm、ry_nm は使わない)
-    bool   rect = false;       // true = 軸に平行な矩形 (ellipse は見ない)。
+    bool   rect = false;       // true = 矩形 (ellipse は見ない)。
                                // rx_nm / ry_nm は半径ではなく全幅 wx / wy
     double cx_nm = 0.0;        // 中心 [nm] (周期内の座標。範囲外は周期で折り返す)
     double cy_nm = 0.0;
     double rx_nm = 100.0;      // 半径 [nm] (円の半径 / 楕円の x 半径 / 矩形の全幅 wx)
     double ry_nm = 100.0;      // 楕円の y 半径 / 矩形の全幅 wy [nm]
+    double angle_deg = 0.0;    // 矩形の回転 [deg] (中心のまわりの反時計回り)。円・楕円は使わない
 };
 
 // レンズ面テーブルの 1 行 (レンズエディタタブ / 光解析タブが共有する)。
@@ -276,7 +277,8 @@ bool rcwaNeeds2D(bool rcwa2d, const QVector<RcwaLayer> &layers);
 // 上に加えて、円・楕円の形状 (rcwashape) があれば 2D。書き出しはこちらで判定する。
 bool rcwaNeeds2D(const OpticalOpts &o);
 // 円・楕円の妥当性。層番号 2..nLayers−1 (半無限層は不可)、有限値、
-// 0 < rx ≤ Λx、0 < ry ≤ Λy (円は rx を両方に使う)。カーネル
+// 0 < rx ≤ Λx、0 < ry ≤ Λy (円は rx を両方に使う)。傾いた矩形は外接する
+// 長方形の半幅が周期以下であること。カーネル
 // (OpenRCWA/sol/input_data.c) と同じ条件。
 bool isValidRcwaShape(const RcwaShape &shape, int nLayers,
                       double periodX_nm, double periodY_nm);
@@ -690,6 +692,34 @@ struct AcousticOpts {
         f.role = role;
         roomFills.push_back(f);
     }
+
+    // ── 三角形メッシュの室 (.ofdx "acoustic.room.mesh" — 追加キー。ADR-0019) ──
+    // 閉じた三角形メッシュを室の境界にする。このとき .ofd のメッシュ範囲は
+    // 室を囲む箱 (各方向に室より 1 セル以上広い) で、その 6 面は壁にならない。
+    // 上の roomFills とは同時に使えない。空ならキー自体を書かない
+    // (旧ファイルとバイト一致 — 絶対規則 2)。計算と点検は core/RoomMesh。
+    struct RoomMeshPart {
+        QString name;
+        int     role = 0;          // 1 天井 / 2 側壁 / 3 後壁 / 4 床 (AbsorptionRow::Role)
+        bool    smooth = false;    // 曲面を平らな三角形で近似した部位
+        bool    hasAlpha = false;  // alpha を役割の行より優先する
+        double  alpha[6] = {0, 0, 0, 0, 0, 0};   // 125 Hz .. 4 kHz
+        QVector<int> triangles;    // 0 起点の頂点番号を 3 つずつ
+        QJsonObject extra;         // 他のキー (scattering …) は保持して書き戻す
+    };
+    struct RoomMesh {
+        QVector<double> vertices;  // x, y, z の並び [m] (.ofd と同じ座標)
+        QVector<RoomMeshPart> parts;
+        QJsonObject extra;
+        // 読めない書き方 (数でない頂点など) は、直さずこのまま書き戻す。
+        // 起動前の点検が理由を出して止める (黙って直方体で計算させない)
+        QJsonValue unreadable = QJsonValue(QJsonValue::Undefined);
+        bool isEmpty() const {
+            return vertices.isEmpty() && parts.isEmpty() && extra.isEmpty()
+                && unreadable.isUndefined();
+        }
+    };
+    RoomMesh roomMesh;
 
     // ── 幾何音響ソルバーの設定 (.ofdx "acoustic.ga" — ADR-0013) ──
     // ofdx_acoustic_ga だけが読むキー (FDTD は acoustic.ga を丸ごと読み
@@ -1508,6 +1538,8 @@ public slots:
     void touch() { emit changed(); }   // call after editing through references
 
 signals:
+    // load() は、全部読み終わってから loaded → domainChanged → changed の順に
+    // 1 回ずつ出す (domainChanged は、ドメインが変わらなくても出す)。
     void domainChanged(ofd::Domain);
     void changed();    // structural change → viewport / tree / statusbar refresh
     void loaded();     // file (re)loaded → all tabs re-read their widgets

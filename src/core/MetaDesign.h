@@ -151,8 +151,8 @@ MetaSteeringCell designSteeringCell(const MetaDesignSpec &s, const MetaPhaseLibr
 // 3 = 他の層を繰り返せない)。
 // 横に N 倍長い周期で同じ細かさを保つよう、Nx と格子も N 倍にする。
 // diagonal = 格子の対角に並べる (長さ N·p/√2、幅 √2·p の長方形に、1 個おきに半周期
-// ずれた N 個が入る)。N は偶数。円の層だけでできる: 十字と、形状の無い層の縞・矩形は
-// 45° 回した矩形になり、カーネルに書けない (1 または 3 を返す)。
+// ずれた N 個が入る)。N は偶数。矩形 (十字、他の層の縞も) は −45° 傾けて書く。
+// 楕円だけは傾けて書けないので 3 を返す。
 // 2D 格子の固有値問題の大きさ 2(2Nx+1)(2Ny+1)。計算時間はほぼ 3 乗で増え、実測で
 // 518 が約 30 秒、2000 は 30 分程度になる。
 constexpr int kMetaMaxCellMatrix = 2000;
@@ -191,8 +191,9 @@ int applyRcwaMetaSupercell(OpticalOpts &o, int layer, const QVector<double> &siz
 // 構造が前提)。
 //   返り値: 縁より急な角度から順に最大 3 個。空 = 縁の角度でも 1 周期が
 //   maxCells 個を超える。2 個目以降は maxExtra 個以下のものだけ。
+// diagonal = 格子の対角 (45°) に並べた 1 周期 (下の metaAveragedEfficiency で使う)
 QVector<MetaSteeringCell> metaLensCells(const MetaDesignSpec &s, const MetaPhaseLibrary &lib,
-                                        int maxCells, int maxExtra);
+                                        int maxCells, int maxExtra, bool diagonal = false);
 // samples = (sinθ, 透過率)。θ → 0 では axis (局所周期近似の見積り。寸法が場所で
 // 変わらない極限なので厳密) につなぐ。試料より急な角度は端の値で代用する。
 double metaLensEfficiency(const MetaDesignSpec &s, double axis, QVector<QPointF> samples);
@@ -205,12 +206,19 @@ double metaLensEdgeSin(const MetaDesignSpec &s);      // 縁の sinθ (出射側
 //   返り値: 緩い (N が大きい) 順に最大 3 個。空 = 縁でも 1 周期が構造 3 個に
 //   満たない (または伝搬しない)、もしくは解ける大きさの 1 周期が無い
 QVector<MetaSteeringCell> metaVortexCells(const MetaDesignSpec &s, const MetaPhaseLibrary &lib,
-                                          int maxCells, int maxExtra);
+                                          int maxCells, int maxExtra, bool diagonal = false);
 // 1 周期が構造 n 個になる半径より内側が開口に占める面積の割合 (0〜1)
 double metaVortexShare(const MetaDesignSpec &s, double n);
 // samples = (sinθ, 透過率)。解いた最も急な角度より内側は、向きを決められないので
 // 透過 0 と数える (控えめな側)。
 double metaVortexEfficiency(const MetaDesignSpec &s, double axis, QVector<QPointF> samples);
+
+// 垂直入射のレンズ・渦光の効率。cells = 縦横の向きの 1 周期と、あれば対角のもの、
+// t = それぞれの透過 (TE と TM の平均)。曲げる向きは全方位に一様に散らばり、45° ごとに
+// cos² でつなぐと縦横と対角の重みは半分ずつになるので、両者の平均を返す。対角が
+// 無ければ縦横だけの値 (縦横より対角の透過が低いことが多く、高めに出る)。
+double metaAveragedEfficiency(const MetaDesignSpec &s, double axis,
+                              const QVector<MetaSteeringCell> &cells, const QVector<double> &t);
 
 // 斜め入射でのレンズ・渦光の検証。構造が与える位相の傾き G = n ŝ − n_i ŝ_i (ŝ は
 // 進む向きの面内成分、k0 = 1 の単位) は大きさも向きも場所で変わる。格子に沿う
@@ -236,6 +244,10 @@ struct MetaObliqueCheck {
 MetaObliqueCheck metaObliqueEfficiency(const MetaDesignSpec &s, double axis,
                                        const QVector<MetaSteeringCell> &cells,
                                        const QVector<double> &t);
+
+// 垂直入射の渦光で、解いた値のない所の割合 (gentle / steep / center)。縦横と対角は
+// 解けた範囲が違うので、それぞれ数えて平均する
+MetaObliqueCheck metaVortexGaps(const MetaDesignSpec &s, const QVector<MetaSteeringCell> &cells);
 
 // 配置を GDS の多角形にする (図形 = ε1 の領域。円は面積の等しい正 32 角形)。
 GdsLibrary metaDesignToGds(const MetaDesign &d, int metaShape, double crossW_nm);

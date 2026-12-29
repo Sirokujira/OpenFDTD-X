@@ -72,19 +72,21 @@ private:
     void exportCsv();
     void exportGds();
     void verifyOrStop();
+    void startVerify();
     // 検証の 1 周期を同時に解く実行の 1 つ分。at = m_order の何番目か (< 0 = 空き)
     struct Slot {
         Runner       *runner = nullptr;
         int           at = -1;
         QString       dir;
         QElapsedTimer time;
+        bool          badShape = false;   // orcwa が形状の行を断った
     };
     void addSlot();
     void fillSlots();              // 空きのある分だけ次の 1 周期を始める
     void startCell(int slot);
     void onCellFinished(int slot, bool ok);
-    void abortCells();             // 残りを止める (理由は m_stopped / m_discard / m_failText)
-    bool aborting() const { return m_stopped || m_discard || !m_failText.isEmpty(); }
+    void abortCells();             // 残りを止める (理由は m_stopped / m_discard / m_retry / m_failText)
+    bool aborting() const { return m_stopped || m_discard || m_retry || !m_failText.isEmpty(); }
     void finishIfIdle();           // 全部止まったら結果か理由を出す
     void showAveraged();           // レンズ・渦光 (角度の違う結果の平均)
     void setStatus(QLabel *l, const QString &text, bool bad);
@@ -133,6 +135,8 @@ private:
     void     showProgress();
     bool     m_busy = false;       // 検証中 (次の計算を始めるまでの間も含む)
     bool     m_stopped = false;
+    bool     m_noTurned = false;   // orcwa が傾いた矩形を読めず、縦横だけで解き直した
+    bool     m_retry = false;      // 止めたあと、縦横だけで始め直す
     bool     m_discard = false;    // 条件が変わったので検証の結果を捨てる
 };
 

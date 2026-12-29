@@ -17,6 +17,7 @@
 #include <QTimer>
 
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 #include "../../src/acoustics/core/RirAnalyzer.h"
@@ -189,6 +190,53 @@ int main(int argc, char **argv) {
         CHECK(obs.finishedSeen);
         CHECK(!obs.finishedOk);
         CHECK(!obs.startedSeen);
+    }
+
+    // ── 三角形メッシュの室 (ADR-0019) ──
+    // 新しいソルバーは room_mesh を書く → 採用。古いソルバーはキーを読み飛ばして
+    // 室を囲む箱を計算し、0 で終わる → 採用しない (rirReady を出さない)
+    {
+        QTemporaryDir tmp;
+        const QString input = tmp.filePath("hall.ofd");
+        for (const auto &e : { std::pair<QString, QByteArray>
+                 { input, "OpenFDTD 4 3\nend\n" },
+                 { input + "x", "{ \"acoustic\": { \"room\": { \"mesh\": {\n"
+                                "  \"parts\": [ { \"role\": 4, \"triangles\":"
+                                " [ 0, 2, 1, 10, 2, 3 ] },\n    { \"triangles\":"
+                                " [ 0, 1, 3 ] } ] } } } }\n" } }) {
+            QFile f(e.first);
+            CHECK(f.open(QIODevice::WriteOnly) && f.write(e.second) > 0);
+        }
+        AcousticRunConfig cfg;
+        cfg.executable = mockPath;
+        cfg.workingDir = tmp.path();
+        cfg.inputFile = input;
+        cfg.roomMesh = true;
+        const auto run = [&](bool old, bool mesh) {
+            AcousticRunner runner;
+            bool ok = false, ready = false;
+            QEventLoop loop;
+            if (old) qputenv("OFDX_MOCK_OLD_SOLVER", "1");
+            QObject::connect(&runner, &AcousticRunner::rirReady,
+                             [&](const QString &) { ready = true; });
+            QObject::connect(&runner, &AcousticRunner::finished, [&](bool r) {
+                ok = r;
+                loop.quit();
+            });
+            QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+            cfg.roomMesh = mesh;
+            runner.start(cfg);
+            loop.exec();
+            qunsetenv("OFDX_MOCK_OLD_SOLVER");
+            CHECK(ok == ready && runner.roomMeshIgnored() == !ok);
+            return ok;
+        };
+        CHECK(run(false, true));
+        QFile meta(tmp.filePath("metadata.json"));
+        CHECK(meta.open(QIODevice::ReadOnly)
+              && meta.readAll().contains("\"triangles\": 3 "));
+        CHECK(!run(true, true));
+        CHECK(run(true, false));           // メッシュの室でなければ従来どおり
     }
 
     // ── 解決順①: $OFDX_ACOUSTIC_SOLVER によるオーバーライド ──

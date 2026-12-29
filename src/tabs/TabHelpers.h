@@ -143,6 +143,11 @@ constexpr const char *kModel    = "th_ni_model";     // 物理モデルそのも
 void disableComboItems(QComboBox *box, const QVector<int> &indices,
                        const QString &why);
 
+// 項目がプロジェクトの中身 (材料名・受音点名など) で入れ替わるコンボボックス。
+// 幅をいつも中身に合わせる。素の QComboBox は最初に表示したときの幅を覚えた
+// ままなので、別のプロジェクトを開くと長い名前が切れる。
+QComboBox *contentsCombo(QWidget *parent);
+
 // モック由来のサンプル値 (固定の表・グラフ・バッジ) の直下に置く注記ラベル:
 // 「⚠ サンプル表示 — 実行結果ではありません (機能未実装)」
 QLabel *sampleNote(QWidget *parent);

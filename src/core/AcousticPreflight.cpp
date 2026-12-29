@@ -3,6 +3,7 @@
 
 #include "Project.h"
 #include "RoomFill.h"
+#include "RoomMesh.h"
 #include "../I18n.h"
 
 namespace ofd {
@@ -122,7 +123,12 @@ QStringList acousticRunProblems(const Project &p)
         return s.arg(num(lo[0]), num(hi[0]), num(lo[1]), num(hi[1]),
                      num(lo[2]), num(hi[2]));
     };
-    for (int i = 0; i < p.feeds().size(); ++i) {
+    // 三角形メッシュの室では、メッシュ範囲は壁ではない。発火する音源と受音点は
+    // 9) が室の形で調べるので、ここでは残りだけを見る
+    const bool meshRoom = !p.acoustic().roomMesh.isEmpty();
+    const int firing = p.acoustic().multiSource ? p.feeds().size()
+                                                : qMin(1, int(p.feeds().size()));
+    for (int i = meshRoom ? firing : 0; i < p.feeds().size(); ++i) {
         const Feed &f = p.feeds().at(i);
         if (!outside(f.x, f.y, f.z)) continue;
         out << rangeArgs(I18n::tr("pfl_feed_out")
@@ -130,7 +136,7 @@ QStringList acousticRunProblems(const Project &p)
                                   num(f.z)));
     }
     // 5) 受音点が室内か
-    for (int i = 0; i < p.probes().size(); ++i) {
+    for (int i = 0; !meshRoom && i < p.probes().size(); ++i) {
         const Probe &r = p.probes().at(i);
         if (!outside(r.x, r.y, r.z)) continue;
         out << rangeArgs(I18n::tr("pfl_point_out")
@@ -191,15 +197,16 @@ QStringList acousticRunProblems(const Project &p)
                                          num(z), QString::number(f.geometry));
         };
         // 発火しない feed (multi_source オフの #2 以降) は剛体内でも計算できる
-        const int nf = p.acoustic().multiSource ? p.feeds().size()
-                                                : qMin(1, int(p.feeds().size()));
-        for (int i = 0; i < nf; ++i)
+        for (int i = 0; i < firing; ++i)
             inside("pfl_fill_feed", i, p.feeds().at(i).x, p.feeds().at(i).y,
                    p.feeds().at(i).z);
         for (int i = 0; i < p.probes().size(); ++i)
             inside("pfl_fill_point", i, p.probes().at(i).x, p.probes().at(i).y,
                    p.probes().at(i).z);
     }
+
+    // 9) 三角形メッシュの室 (ADR-0019)
+    out << roommesh::problems(p);
 
     // 6) セル総数
     const long long cells = static_cast<long long>(p.mesh(0).totalCells()) *

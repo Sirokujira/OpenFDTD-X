@@ -14,6 +14,8 @@
 #include <QPointF>
 #include "../core/Domain.h"
 
+#include <memory>
+
 class QDragEnterEvent;
 class QDragLeaveEvent;
 class QDragMoveEvent;
@@ -63,6 +65,7 @@ class Viewport3D : public QWidget {
     Q_OBJECT
 public:
     explicit Viewport3D(Project *project, QWidget *parent = nullptr);
+    ~Viewport3D() override;
 
     // ドメイン切替。水中音響へ入ったときだけ視点を y 軸方向 (鉛直断面を
     // 正面に見る向き) へ倒す — 解が y = 0 の 1 枚の面なので、斜めから見ると
@@ -137,6 +140,8 @@ public slots:
     void setElevation(double deg);
     // 0 = XY (上から), 1 = YZ (X軸方向から), 2 = ZX (Y軸方向から)
     void setViewPlane(int plane);
+    // 三角形メッシュの室 (ADR-0019) で目立たせる部位 (-1 = 無し)
+    void setRoomPart(int part);
 
 signals:
     // マウス操作で視点が変わったときに発火 (ツールバーのスライダー同期用)
@@ -170,6 +175,8 @@ private:
     bool oceanBounds(double lo[3], double hi[3]) const;
     // 海面・海底地形・音源位置を描く (水中音響ドメインのみ)
     void drawOcean(QPainter &p);
+    // 三角形メッシュの室 (.ofdx acoustic.room.mesh — ADR-0019)
+    void drawRoomMesh(QPainter &p);
     // 深度方向の表示倍率を掛けた z (水中音響ドメイン以外は素通し)
     double zView(double z) const;
     // m_cx/m_cy/m_cz/m_scale を現在のメッシュ・ウィジェット寸法から更新する
@@ -219,6 +226,9 @@ private:
 
     Project *m_project;
     Domain   m_domain = Domain::EM;
+    struct RoomView;                      // 描いている室 (形が同じ間は使い回す)
+    std::unique_ptr<RoomView> m_room;
+    int      m_roomPart = -1;
     bool     m_solid = false;
     bool     m_showGrid = true;
     bool     m_showBoundary = false;

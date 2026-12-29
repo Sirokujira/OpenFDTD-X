@@ -3,7 +3,9 @@
 #include "../io/OfdIO.h"
 
 #include <QFileInfo>
+#include <QSignalBlocker>
 #include <cmath>
+#include <utility>
 
 using namespace ofd;
 
@@ -79,12 +81,25 @@ bool ofd::rcwaNeeds2D(const OpticalOpts &o)
 bool ofd::isValidRcwaShape(const RcwaShape &shape, int nLayers,
                            double periodX_nm, double periodY_nm)
 {
-    const double ry = (shape.ellipse || shape.rect) ? shape.ry_nm : shape.rx_nm;
-    return shape.layer >= 2 && shape.layer <= nLayers - 1 &&
-           std::isfinite(shape.cx_nm) && std::isfinite(shape.cy_nm) &&
-           std::isfinite(shape.rx_nm) && std::isfinite(ry) &&
-           shape.rx_nm > 0.0 && ry > 0.0 &&
-           shape.rx_nm <= periodX_nm && ry <= periodY_nm;
+    double rx = shape.rx_nm;
+    double ry = (shape.ellipse || shape.rect) ? shape.ry_nm : shape.rx_nm;
+    if (!(shape.layer >= 2 && shape.layer <= nLayers - 1 &&
+          std::isfinite(shape.cx_nm) && std::isfinite(shape.cy_nm) &&
+          std::isfinite(rx) && std::isfinite(ry) && rx > 0.0 && ry > 0.0))
+        return false;
+    if (shape.rect && shape.angle_deg != 0.0) {
+        if (!std::isfinite(shape.angle_deg)) return false;
+        const double a = std::fabs(std::remainder(shape.angle_deg, 180.0));   // 0..90
+        if (std::fabs(a - 90.0) < 1e-9) {          // カーネルは縦横を入れ替えて解く
+            std::swap(rx, ry);
+        } else if (a >= 1e-9) {
+            const double t = a * 3.14159265358979323846 / 180.0;
+            const double c = std::cos(t), s = std::sin(t);
+            return 0.5 * (rx * c + ry * s) <= periodX_nm
+                   && 0.5 * (rx * s + ry * c) <= periodY_nm;
+        }
+    }
+    return rx <= periodX_nm && ry <= periodY_nm;
 }
 
 bool ofd::isValidRcwaRaster(int raster)
@@ -479,13 +494,19 @@ void Project::geometryRemoved(int at)
 
 bool Project::load(const QString &path, QString *err)
 {
-    clear();
-    if (!OfdIO::load(path, *this, err)) return false;
+    {
+        // 読み終わるまで知らせない。.ofdx のドメインが今と違うと、読み込みの
+        // 途中の setActiveDomain() が通知を出し、各タブが読みかけの内容で一度
+        // 作り直してから、下の通知でもう一度作り直すことになる。
+        const QSignalBlocker quiet(this);
+        clear();
+        if (!OfdIO::load(path, *this, err)) return false;
 
-    const QString ofdx = QFileInfo(path).path() + "/" +
-                         QFileInfo(path).completeBaseName() + ".ofdx";
-    if (QFileInfo::exists(ofdx))
-        OfdxIO::load(ofdx, *this, nullptr);   // sidecar is optional
+        const QString ofdx = QFileInfo(path).path() + "/" +
+                             QFileInfo(path).completeBaseName() + ".ofdx";
+        if (QFileInfo::exists(ofdx))
+            OfdxIO::load(ofdx, *this, nullptr);   // sidecar is optional
+    }
 
     m_filePath = path;
     emit loaded();

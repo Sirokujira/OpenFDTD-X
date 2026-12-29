@@ -197,6 +197,8 @@ PlotPanel::PlotPanel(Project *project, QWidget *parent)
 
     m_tableSel = new QComboBox(this);
     m_tableSel->setMinimumWidth(200);
+    // 項目は計算結果の表の名前 → 幅を中身に追従させる
+    m_tableSel->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_tableSel->setVisible(false);
     m_logY = new QCheckBox(I18n::tr("ppb_post_logy"), this);
     m_logY->setVisible(false);

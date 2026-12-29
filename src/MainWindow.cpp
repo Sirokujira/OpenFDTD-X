@@ -627,6 +627,10 @@ void MainWindow::buildCentral()
 
     m_center = new CenterPane(m_project, centerWrap);
     m_viewport = m_center->viewport();
+    // 形状タブの「室をモデルから作る」で選んだ部位を 3D 表示で目立たせる
+    if (auto *geo = qobject_cast<GeometryTab *>(m_tabGeometry))
+        connect(geo, &GeometryTab::roomPartSelected,
+                m_viewport, &Viewport3D::setRoomPart);
     m_plotPanel = m_center->plotPanel();
     cv->addWidget(m_center, 1);
 

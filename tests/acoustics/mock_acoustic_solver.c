@@ -5,11 +5,16 @@
  * solver.log) の参照実装を兼ねる。契約を変更するときは本ファイルと
  * docs/adr/0007-acoustic-solver-contract.md を同時に更新すること。
  *
- * 使い方:  mock_acoustic_solver <working_dir>
+ * 使い方:  mock_acoustic_solver <working_dir> [<input.ofd>]
  * 出力 (すべて <working_dir> 直下):
  *   rir.wav       — 16 bit PCM 48 kHz mono、1.5 s。直接音デルタ (10 ms) +
  *                   指数減衰白色雑音 (RT ≈ 0.8 s)。乱数は LCG で決定的。
  *   metadata.json — {"contract_version":1,"solver":"mock",...}
+ *                   入力の .ofdx に三角形メッシュの室 (acoustic.room.mesh —
+ *                   ADR-0019) があれば "room_mesh" を必ず書く (GUI は、これが
+ *                   無い結果を「室のキーを知らないソルバー」として捨てる)。
+ *                   環境変数 OFDX_MOCK_OLD_SOLVER があれば書かない (古い
+ *                   ソルバーのふり)。
  *   metrics.json  — {"note":"mock"}
  *   solver.log    — 実行ログ (末尾 "mock solver: done")
  * 進捗は stdout に "progress a/b" 形式で出力する (AcousticRunner が解析)。
@@ -136,6 +141,62 @@ static int write_text_file(const char *path, const char *text) {
     return fclose(fp) == 0 ? 0 : -1;
 }
 
+/* 入力 (<name>.ofd の隣の <name>.ofdx) にあるメッシュの室の三角形の数。室が
+ * 無ければ -1。実ソルバーは JSON を構文どおりに読むこと — ここはモックなので、
+ * キーの綴りを順に探して番号を数えるだけ。 */
+static long room_mesh_triangles(const char *ofd) {
+    char path[4096];
+    const size_t len = strlen(ofd);
+    long size, count = 0;
+    char *text, *p;
+    FILE *fp;
+
+    if (len < 4 || len + 2 > sizeof(path) || strcmp(ofd + len - 4, ".ofd") != 0)
+        return -1;
+    memcpy(path, ofd, len);
+    memcpy(path + len, "x", 2);
+    fp = fopen(path, "rb");
+    if (!fp) return -1;
+    fseek(fp, 0, SEEK_END);
+    size = ftell(fp);
+    rewind(fp);
+    text = (char *)malloc((size_t)(size > 0 ? size : 0) + 1);
+    if (!text) {
+        fclose(fp);
+        return -1;
+    }
+    text[fread(text, 1, (size_t)(size > 0 ? size : 0), fp)] = '\0';
+    fclose(fp);
+    p = strstr(text, "\"room\"");
+    if (p) p = strstr(p, "\"mesh\"");
+    if (p) p = strstr(p, "\"parts\"");
+    if (!p) count = -1;
+    while (p && (p = strstr(p, "\"triangles\"")) != NULL) {
+        int digit = 0;
+        for (p = strchr(p, '['); p && *p && *p != ']'; ++p) {
+            const int d = *p >= '0' && *p <= '9';
+            count += d && !digit;
+            digit = d;
+        }
+    }
+    free(text);
+    return count < 0 ? -1 : count / 3;
+}
+
+static int write_metadata(const char *path, long triangles) {
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return -1;
+    fprintf(fp, "{\n"
+                "  \"contract_version\": 1,\n"
+                "  \"solver\": \"mock\",\n");
+    if (triangles >= 0)
+        fprintf(fp, "  \"room_mesh\": { \"triangles\": %ld },\n", triangles);
+    fprintf(fp, "  \"rt_nominal\": 0.8,\n"
+                "  \"sample_rate\": 48000\n"
+                "}\n");
+    return fclose(fp) == 0 ? 0 : -1;
+}
+
 static int join_path(char *out, size_t cap, const char *dir, const char *name) {
     int r = snprintf(out, cap, "%s/%s", dir, name);
     return (r > 0 && (size_t)r < cap) ? 0 : -1;
@@ -146,7 +207,7 @@ int main(int argc, char **argv) {
     const char *dir;
 
     if (argc < 2) {
-        fprintf(stderr, "usage: mock_acoustic_solver <working_dir>\n");
+        fprintf(stderr, "usage: mock_acoustic_solver <working_dir> [<input.ofd>]\n");
         return 2;
     }
     dir = argv[1];
@@ -163,13 +224,8 @@ int main(int argc, char **argv) {
 
     /* (b) metadata.json (必須 — 未知キー無視・追加キーのみの互換規則) */
     if (join_path(path, sizeof(path), dir, "metadata.json") != 0 ||
-        write_text_file(path,
-                        "{\n"
-                        "  \"contract_version\": 1,\n"
-                        "  \"solver\": \"mock\",\n"
-                        "  \"rt_nominal\": 0.8,\n"
-                        "  \"sample_rate\": 48000\n"
-                        "}\n") != 0) {
+        write_metadata(path, argc > 2 && !getenv("OFDX_MOCK_OLD_SOLVER")
+                                 ? room_mesh_triangles(argv[2]) : -1) != 0) {
         fprintf(stderr, "mock solver: cannot write metadata.json in %s\n", dir);
         return 1;
     }

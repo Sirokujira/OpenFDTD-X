@@ -40,6 +40,10 @@ struct AcousticRunConfig {
     QString outputRirFile;   // 期待する RIR ファイル名 (空 = "rir.wav")
     int     threads   = 4;   // OpenMP threads (OMP_NUM_THREADS)
     int     processes = 1;   // >1 で mpiexec -n <processes> 経由で起動
+    // 入力の室が三角形メッシュ (.ofdx acoustic.room.mesh — ADR-0019)。この
+    // キーを知らないソルバーは室を囲む箱を黙って計算するので、metadata.json に
+    // room_mesh が無い結果は採用しない
+    bool    roomMesh = false;
 };
 
 class AcousticRunner : public QObject {
@@ -50,6 +54,8 @@ public:
 
     bool isRunning() const;
     QString workingDir() const { return m_cfg.workingDir; }
+    // 直前の実行が、メッシュの室を読まないソルバーだったために失敗したか
+    bool roomMeshIgnored() const { return m_roomMeshIgnored; }
 
     // ソルバーを解決して起動する。失敗は logLine + finished(false) で通知。
     void start(const AcousticRunConfig &cfg);
@@ -96,6 +102,7 @@ private:
     WorkDirLock       m_dirLock;
     QProcess         *m_proc = nullptr;
     AcousticRunConfig m_cfg;
+    bool              m_roomMeshIgnored = false;
 };
 
 } // namespace ofd

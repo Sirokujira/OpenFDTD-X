@@ -51,6 +51,11 @@ ADR-0004 の `AcousticBackend` 案 ({ None, ExternalSolver } の 2 値) は
    - `metadata.json` (必須): `contract_version`、ソルバー名/
      バージョン、格子 (Δx・セル数)、fs、音源/受音点座標、音速、
      実行条件。未知キー無視・追加キーのみの互換規則。
+     **室が三角形メッシュ (`.ofdx` の `acoustic.room.mesh` — ADR-0019) の
+     ときは `room_mesh` (オブジェクト。`triangles`、`volume_m3`、
+     `surface_m2` など) が必須** (2026-12-28 追記)。このキーを知らない古い
+     ソルバーは、室を囲む箱を黙って計算して 0 で終わる。GUI は `room_mesh`
+     が無い結果を採用せず、失敗として理由を示す。
    - `rir.wav` (必須): 受音点 RIR。WavReader 対応形式 (float32 推奨)。
    - `metrics.json` (任意): ソルバー側算出指標。GUI は自前計算
      (RirAnalyzer) を正とし突合表示のみに使う。

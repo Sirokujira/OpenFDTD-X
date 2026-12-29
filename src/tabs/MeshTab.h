@@ -24,6 +24,7 @@ private slots:
 
 private:
     void applyAxis(int axis);
+    bool showsModel() const;      // 表が今の格子と同じか
     void refreshAxisInfo(int axis);
     void refreshStats();          // メッシュ統計 (セル数 / 最小Δx / CFL / メモリ)
     void updateMethodView();      // 入力方法 → 名前列の表示/ λ/n チェックの反映

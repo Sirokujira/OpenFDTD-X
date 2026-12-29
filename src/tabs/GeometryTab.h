@@ -43,6 +43,7 @@ class QTreeWidget;
 namespace ofd {
 
 class Project;
+class RoomMeshSection;
 class SectionBox;
 class UnitNav;
 struct RefineRegion;   // core/Project.h — 細分化領域 (.ofdx へ永続化)
@@ -65,6 +66,8 @@ public:
 
 signals:
     void cadImportFinished(bool ok);
+    // 「室をモデルから作る」の表で選んだ部位 (3D 表示で目立たせる。-1 = 無し)
+    void roomPartSelected(int part);
 
 private slots:
     void runHealing();          // 取込メッシュを修復して検査し直す
@@ -100,6 +103,10 @@ private:
     // 室の形 (音響 — ADR-0017) : 扇形・切妻・片流れ・隅切りを埋め草で作る
     QWidget *buildRoomShapeSection();
     void updateRoomShapeUi();
+    // 室をモデルから作る (音響 — ADR-0019) に渡すモデル。部品の表で「ボクセル化
+    // しない」にした部品は除く
+    ImportedMesh roomSource(int *skipped) const;
+    RoomMeshSection *m_roomMesh = nullptr;            // Acoustic だけで表示
     QComboBox      *m_roomShape = nullptr, *m_roomAxis = nullptr;
     QCheckBox      *m_roomFlip = nullptr;
     QDoubleSpinBox *m_roomSize = nullptr;

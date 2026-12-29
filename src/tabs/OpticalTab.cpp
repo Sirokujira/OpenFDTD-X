@@ -690,12 +690,12 @@ OpticalTab::OpticalTab(Project *project, QWidget *parent)
 
         // ── 円・楕円・矩形の層 (orcwa の rcwashape / rcwaraster キーに 1:1 対応) ──
         auto *shp = new SectionBox(I18n::tr("opt_rcwa_shapes"), page);
-        m_rcwaShapes = new QTableWidget(0, 6, shp);
+        m_rcwaShapes = new QTableWidget(0, 7, shp);
         m_rcwaShapes->setHorizontalHeaderLabels(
             { I18n::tr("opt_rcwa_shape_layer"), I18n::tr("opt_rcwa_shape_kind"),
               I18n::tr("opt_rcwa_shape_cx"),
               I18n::tr("opt_rcwa_shape_cy"), I18n::tr("opt_rcwa_shape_rx"),
-              I18n::tr("opt_rcwa_shape_ry") });
+              I18n::tr("opt_rcwa_shape_ry"), I18n::tr("opt_rcwa_shape_angle") });
         m_rcwaShapes->horizontalHeader()->setSectionResizeMode(
             QHeaderView::Stretch);
         m_rcwaShapes->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -1719,6 +1719,18 @@ void OpticalTab::refreshRcwaPoles()
     m_updating = wasUpdating;
 }
 
+// 角度は矩形だけが使う。円・楕円の行では空にして入力もできなくする
+// (書いた角度が黙って無視されないように)
+void OpticalTab::setRcwaAngleCell(QTableWidgetItem *it, bool rect)
+{
+    if (!it) return;
+    const bool wasUpdating = m_updating;
+    m_updating = true;                 // cellChanged → apply() の再入を防ぐ
+    it->setFlags(rect ? it->flags() | Qt::ItemIsEditable : it->flags() & ~Qt::ItemIsEditable);
+    if (!rect && !it->text().isEmpty()) it->setText(QString());
+    m_updating = wasUpdating;
+}
+
 // ── RCWA 円・楕円・矩形 ───────────────────────────────────────────────────────────
 // 層番号は層テーブルの行番号 (1 始まり、先頭/末尾の半無限層は不可)。
 // 種類が「円・楕円」なら ry 列が空欄で円 (半径 = rx 列)、値があれば楕円。
@@ -1746,10 +1758,12 @@ QStringList OpticalTab::applyRcwaShapes()
         const QString ry = cellText(5);
         sh.ellipse = !sh.rect && !ry.isEmpty();
         sh.ry_nm = !ry.isEmpty() ? ry.toDouble() : sh.rx_nm;
+        if (sh.rect) sh.angle_deg = cellText(6).toDouble();
+        setRcwaAngleCell(m_rcwaShapes->item(r, 6), sh.rect);
         const bool ok = isValidRcwaShape(sh, nLayers, o.rcwaPeriodX, o.rcwaPeriodY);
         if (!ok)
             warns << I18n::tr("opt_rcwa_warn_shape").arg(r + 1).arg(nLayers - 1);
-        for (int c = 0; c < 6; ++c) {
+        for (int c = 0; c < 7; ++c) {
             if (QTableWidgetItem *it = m_rcwaShapes->item(r, c))
                 it->setForeground(ok ? QBrush() : QBrush(QColor("#C42B1C")));
         }
@@ -1777,12 +1791,13 @@ void OpticalTab::refreshRcwaShapes()
     const int nLayers = o.rcwaLayerList.size();
     m_rcwaShapes->setRowCount(ss.size());
     for (int r = 0; r < ss.size(); ++r) {
-        const QString v[6] = {
+        const QString v[7] = {
             QString::number(ss[r].layer), QString(),
             QString::number(ss[r].cx_nm, 'g', 8),
             QString::number(ss[r].cy_nm, 'g', 8),
             QString::number(ss[r].rx_nm, 'g', 8),
-            (ss[r].ellipse || ss[r].rect) ? QString::number(ss[r].ry_nm, 'g', 8) : QString() };
+            (ss[r].ellipse || ss[r].rect) ? QString::number(ss[r].ry_nm, 'g', 8) : QString(),
+            ss[r].rect ? QString::number(ss[r].angle_deg, 'g', 8) : QString() };
         const bool ok = isValidRcwaShape(ss[r], nLayers, o.rcwaPeriodX,
                                          o.rcwaPeriodY);
         // 行のコンボは使い回す (差し替えると古いコンボが削除されるまで残る)
@@ -1795,13 +1810,14 @@ void OpticalTab::refreshRcwaShapes()
             m_rcwaShapes->setCellWidget(r, 1, kind);
         }
         kind->setCurrentIndex(ss[r].rect ? 1 : 0);
-        for (int c = 0; c < 6; ++c) {
+        for (int c = 0; c < 7; ++c) {
             if (c == 1) continue;      // 種類はコンボ
             auto *it = new QTableWidgetItem(v[c]);
             it->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
             if (!ok) it->setForeground(QBrush(QColor("#C42B1C")));
             m_rcwaShapes->setItem(r, c, it);
         }
+        setRcwaAngleCell(m_rcwaShapes->item(r, 6), ss[r].rect);
     }
     m_rcwaRaster->setValue(o.rcwaRaster);
     m_updating = wasUpdating;

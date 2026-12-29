@@ -369,6 +369,7 @@ void I18n::loadTables() {
     add("opt_rcwa_shape_cy", "中心 y [nm]", "Center y [nm]");
     add("opt_rcwa_shape_rx", "r / rx / wx [nm]", "r / rx / wx [nm]");
     add("opt_rcwa_shape_ry", "ry / wy [nm]", "ry / wy [nm]");
+    add("opt_rcwa_shape_angle", "角度 [°]", "Angle [°]");
     add("opt_rcwa_shape_add", "形状を追加", "Add shape");
     add("opt_rcwa_shape_del", "選択形状を削除", "Remove selected shape");
     add("opt_rcwa_raster", "形状の格子 (1 軸のセル数)", "Shape raster (cells per axis)");
@@ -379,6 +380,7 @@ void I18n::loadTables() {
         "六方格子は Λy = √3·Λx の長方形セルの中心と角に円を置きます。"
         "ry を空欄にすると円、書くと楕円です。半径は 0 < r ≤ 周期。"
         "矩形は半径ではなく全幅 wx × wy (周期以下) で書き (wy が空欄なら正方形)、十字は矩形 2 つです。"
+        "矩形の角度は中心のまわりの反時計回りで、90° の倍数以外は新しい版の orcwa が要ります。"
         "先頭・末尾の半無限層には置けません。形状があると 2D 格子で書き出します。"
         "境界のセルは形状が占める面積の割合で ε1 と ε2 を混ぜます。"
         "格子を細かくすると精度が上がり、計算量はセル数の 2 乗で増えます (既定 64)。",
@@ -390,16 +392,19 @@ void I18n::loadTables() {
         "Λy = √3·Λx and circles at the centre and the corner. Leave ry blank "
         "for a circle, fill it in for an ellipse. Radii must satisfy "
         "0 < r ≤ period. A rectangle takes full widths wx × wy (up to the "
-        "period, blank wy = square), not radii; a cross is two rectangles. Shapes cannot go on the first or last (semi-infinite) "
+        "period, blank wy = square), not radii; a cross is two rectangles. "
+        "The angle turns a rectangle counterclockwise about its center; angles other than "
+        "multiples of 90° need a recent orcwa. Shapes cannot go on the first or last (semi-infinite) "
         "layer. Shapes make the stack a 2-D grating. Boundary cells mix ε1 and "
         "ε2 by the area the shape covers. A finer raster is more accurate; the "
         "cost grows with the square of the cell count (default 64).");
     add("opt_rcwa_warn_shape",
         "形状 %1: 層 2..%2 (先頭/末尾の半無限層以外), 0 < rx ≤ Λx, "
-        "0 < ry ≤ Λy (矩形は全幅 wx, wy) を満たしていません。",
+        "0 < ry ≤ Λy (矩形は全幅 wx, wy。傾いた矩形は外接する長方形の半分が周期以下) を"
+        "満たしていません。",
         "Shape %1: needs layer 2..%2 (not the semi-infinite first/last "
         "layer), 0 < rx ≤ Λx, 0 < ry ≤ Λy (full widths wx, wy for a "
-        "rectangle).");
+        "rectangle; half the bounding box must fit the period when it is turned).");
     add("opt_rcwa_warn_raster",
         "形状の格子は 4..1024 にしてください。",
         "The shape raster must be within 4..1024.");
@@ -816,11 +821,16 @@ void I18n::loadTables() {
     add("ra_from_dims", "寸法から V,S 再計算", "Recompute V,S from dims");
     add("ra_from_model", "計算モデルから取り込む", "Take from the model");
     add("ra_from_model_tip",
-        "ジオメトリタブの室 (メッシュの範囲から「室の一部」を除いた残り) の"
-        "寸法・容積・表面積を入れます。押したときの値で、その後の変更には追随しません。",
+        "ジオメトリタブの室 (メッシュの範囲から「室の一部」を除いた残り、または"
+        "モデルから作った室) の寸法・容積・表面積を入れます。モデルから作った室の"
+        "寸法は、室を囲む箱の大きさです。押したときの値で、その後の変更には"
+        "追随しません。",
         "Fills in the size, volume and surface of the room on the Geometry tab "
-        "(the mesh range minus the parts marked as room). It is a one-time copy "
+        "(the mesh range minus the parts marked as room, or the room made from a "
+        "model, whose size is that of the box around it). It is a one-time copy "
         "and does not follow later changes.");
+    add("ra_from_model_badmesh", "モデルから作った室に問題があるので、入れていません: %1",
+        "Nothing was filled in: the room made from a model has a problem. %1");
     add("ra_from_model_vals", "%1 × %2 × %3 m、V = %4 m³、S = %5 m²",
         "%1 x %2 x %3 m, V = %4 m3, S = %5 m2");
     add("ra_from_model_ok",

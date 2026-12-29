@@ -229,6 +229,24 @@ void disableComboItems(QComboBox *box, const QVector<int> &indices,
         it->setToolTip(why);
     }
 }
+
+namespace {
+// AdjustToContents だけでは足りない。項目を替えても最小幅 (minimumSizeHint) は
+// 古いまま残り (Qt が作り直すのはスタイルが変わったときだけ)、狭いページで
+// 名前が切れる
+class ContentsCombo : public QComboBox
+{
+public:
+    explicit ContentsCombo(QWidget *parent) : QComboBox(parent)
+    {
+        setSizeAdjustPolicy(AdjustToContents);
+    }
+    QSize minimumSizeHint() const override { return sizeHint(); }
+};
+} // namespace
+
+QComboBox *contentsCombo(QWidget *parent) { return new ContentsCombo(parent); }
+
 QLabel *sampleNote(QWidget *parent)
 {
     auto *l = new QLabel(I18n::tr("th_sample"), parent);

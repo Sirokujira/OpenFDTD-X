@@ -572,6 +572,13 @@ const bool s_i18n = [] {
               "(ナビの 音響ドメイン → 🎤 実測RIR分析 で開けます)",
               "✓ Finished — RIR received "
               "(open it from Acoustic domain → 🎤 Measured RIR in the nav)");
+    I18n::reg("acs_no_roommesh",
+        "このソルバーは三角形メッシュの室に対応していない古い版です。室を囲む直方体を"
+        "計算していたので、結果は捨てました。音響ソルバーを新しい版に入れ替えて"
+        "ください: %1",
+        "This solver is an older version that does not support mesh rooms. It computed "
+        "the box around the room, so the result was discarded. Please install a newer "
+        "acoustic solver: %1");
     I18n::reg("acs_status_done_ng", "✗ 失敗 (ログを確認)", "✗ Failed (see log)");
     // 実行前の入力準備 (現在のプロジェクトを .ofd + .ofdx で書き出す)。
     // これを渡さないとソルバーは「入力が無い」で失敗する
@@ -1123,6 +1130,13 @@ AcousticSolverTab::AcousticSolverTab(Project *project, QWidget *parent)
         m_progress->setVisible(false);
         m_status->setText(I18n::tr(ok ? "acs_status_done_ok"
                                       : "acs_status_done_ng"));
+        if (!ok && m_runner->roomMeshIgnored()) {
+            // 別の形の室の RIR。一括可聴化の自動割当などに拾わせない
+            QDir d(m_runner->workingDir());
+            for (const QString &f : d.entryList({ "rir*.wav" }, QDir::Files))
+                d.remove(f);
+            m_log->appendPlainText(I18n::tr("acs_no_roommesh").arg(m_runSolver));
+        }
         if (m_hybridPhase != 0) {
             advanceHybridRun(ok);   // 次の段 or 合成へ
             return;
@@ -1360,7 +1374,9 @@ void AcousticSolverTab::refreshObsTable()
         }
         room->setCurrentIndex(roomRoleShown(r + 1));
         // 使えない形状では選ばせない (指定済みなら外せるように残す)
-        room->setEnabled(roomfill::shapeAllowed(gs[r].shape)
+        // 三角形メッシュの室 (ADR-0019) とは同時に使えない
+        room->setEnabled((roomfill::shapeAllowed(gs[r].shape)
+                          && m_p->acoustic().roomMesh.isEmpty())
                          || m_p->acoustic().roomFillRow(r + 1));
         // 材質の行が無い「室の一部」は、実際に使われる壁の吸音率を見せる
         const AbsorptionRow *wall = nullptr;
@@ -1683,6 +1699,8 @@ void AcousticSolverTab::startSolver()
     AcousticRunConfig cfg = configFrom(m_p->operaAcoustic());
     cfg.workingDir = dir;
     cfg.inputFile = input;
+    cfg.roomMesh = !m_p->acoustic().roomMesh.isEmpty();
+    m_runSolver = AcousticRunner::resolveSolver(cfg);
     m_runner->start(cfg);
 }
 
@@ -1762,6 +1780,8 @@ void AcousticSolverTab::startHybridStage(int phase)
     cfg.processes = low ? m_p->operaAcoustic().solverProcesses : 1;
     cfg.workingDir = dir;
     cfg.inputFile = input;
+    cfg.roomMesh = !m_p->acoustic().roomMesh.isEmpty();
+    m_runSolver = bin;
     m_runner->start(cfg);
 }
 
@@ -1778,8 +1798,11 @@ void AcousticSolverTab::advanceHybridRun(bool ok)
         updateResolution();
     };
     if (!ok)
-        return abort(I18n::tr(phase == 1 ? "acs_hy_phase_fdtd_ng"
-                                         : "acs_hy_phase_ga_ng"));
+        return abort(m_runner->roomMeshIgnored()
+                         ? I18n::tr("acs_no_roommesh").arg(m_runSolver)
+                         : I18n::tr(phase == 1 || phase == 3
+                                        ? "acs_hy_phase_fdtd_ng"
+                                        : "acs_hy_phase_ga_ng"));
 
     // 片側のみの実行はここで終わり (欄は rirReady が埋めている)
     if (phase == 3 || phase == 4) {

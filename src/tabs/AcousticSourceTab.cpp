@@ -1,6 +1,7 @@
 // AcousticSourceTab.cpp
 #include "AcousticSourceTab.h"
 #include "../core/Project.h"
+#include "../core/RoomMesh.h"
 #include "../acoustics/core/ArrayDirectivity.h"
 #include "../core/LevelSum.h"
 #include "../acoustics/qt/QtAcousticAdapter.h"
@@ -205,6 +206,15 @@ const bool s_i18n = [] {
               "(the room is X [%2, %3] · Y [%4, %5] · Z [%6, %7] m). "
               "Applying them as-is makes the solver stop with “source outside "
               "the room” — move the sources inside or enlarge the region.");
+    I18n::reg("asrc_sync_outside_mesh",
+              "⚠ そのうち %1 個は、モデルから作った室の外です。"
+              "このまま反映するとソルバーが「音源が室外」で停止します — "
+              "音源の座標を室内へ直してください (室を囲む箱は X [%2, %3] · "
+              "Y [%4, %5] · Z [%6, %7] m)。",
+              "⚠ %1 of them are outside the room made from a model. Applying them "
+              "as-is makes the solver stop with “source outside the room” — move "
+              "the sources inside (the box around the room is X [%2, %3] · "
+              "Y [%4, %5] · Z [%6, %7] m).");
     I18n::reg("asrc_sync_none",
               "有効な音源がありません — 反映するには行の左端のチェックを"
               "有効にしてください。波源 (feed) は変更していません。",
@@ -1231,22 +1241,33 @@ QWidget *AcousticSourceTab::buildSourcesPage()
         for (int a = 0; a < 3; ++a)
             if (!m_p->mesh(a).isValid()) meshOk = false;
         if (meshOk) {
-            const double lo[3] = { m_p->mesh(0).min(), m_p->mesh(1).min(),
-                                   m_p->mesh(2).min() };
-            const double hi[3] = { m_p->mesh(0).max(), m_p->mesh(1).max(),
-                                   m_p->mesh(2).max() };
+            double lo[3], hi[3];
+            for (int a = 0; a < 3; ++a) {
+                lo[a] = m_p->mesh(a).min();
+                hi[a] = m_p->mesh(a).max();
+            }
+            // 三角形メッシュの室 (ADR-0019) なら、箱ではなく室の内外で見る
+            const roommesh::Model room(m_p->acoustic().roomMesh);
+            const bool shaped = room.check().ok();
+            if (shaped) {
+                std::copy(room.check().lo, room.check().lo + 3, lo);
+                std::copy(room.check().hi, room.check().hi + 3, hi);
+            }
             for (const AcousticSourceRow &r : m_p->acoustic().sources) {
                 if (!r.enabled) continue;
                 const double v[3] = { r.x_m, r.y_m, r.z_m };
+                bool out = shaped && !room.contains(v[0], v[1], v[2]);
                 for (int a = 0; a < 3; ++a)
-                    if (v[a] < lo[a] || v[a] > hi[a]) { ++outside; break; }
+                    out = out || v[a] < lo[a] || v[a] > hi[a];
+                outside += out ? 1 : 0;
             }
             if (outside > 0) {
                 const auto n = [](double v) {
                     return QString::number(v, 'g', 6);
                 };
                 msg += QStringLiteral("\n\n") +
-                       I18n::tr("asrc_sync_outside")
+                       I18n::tr(shaped ? "asrc_sync_outside_mesh"
+                                       : "asrc_sync_outside")
                            .arg(QString::number(outside))
                            .arg(n(lo[0]), n(hi[0]), n(lo[1]), n(hi[1]),
                                 n(lo[2]), n(hi[2]));
@@ -2458,7 +2479,7 @@ QWidget *AcousticSourceTab::buildAuralPage()
         m_p->touch();
     });
     // 受音点はプロジェクトの受音点リストそのもの (mock の固定 4 点ではない)
-    m_convRecv = new QComboBox(sc);
+    m_convRecv = tabhelp::contentsCombo(sc);
     sc->form()->addRow(I18n::tr("asrc_recv_irf"), m_convRecv);
     // 出力チャネル: 畳み込みエンジンが出せるのはモノとステレオだけ。
     // バイノーラル (HRTF) と Ambisonics / 5.1 / 22.2 (デコーダ) は同梱して

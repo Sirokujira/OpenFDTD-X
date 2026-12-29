@@ -2,6 +2,7 @@
 #include "Viewport3D.h"
 #include "../core/ComponentCatalog.h"   // 部品→ドメイン許可表 (ComponentsTab と共有)
 #include "../core/Project.h"
+#include "../core/RoomMesh.h"
 #include "../io/BellhopIO.h"
 #include "../io/H5Reader.h"    // seriesSliceAxes (面内 2 軸の対応の唯一の出所)
 #include "../io/SlicePieces.h" // 直交断面を互いの交線で切り分ける
@@ -345,6 +346,24 @@ bool ofd::ComponentDrop::canPlace(const QString &cat, const QString &name,
     return canPlace(cat, name, why);
 }
 
+// 三角形メッシュの室 (ADR-0019) の辺。形が変わったときだけ数え直す
+struct Viewport3D::RoomView {
+    explicit RoomView(const roommesh::Mesh &m) : model(m), edges(model.edges()) {}
+    // 同じ形か。頂点と番号の並びは共有のままなら一瞬で比べられる
+    bool shows(const roommesh::Mesh &m) const
+    {
+        const roommesh::Mesh &a = model.mesh();
+        bool same = a.vertices == m.vertices && a.parts.size() == m.parts.size();
+        for (int i = 0; same && i < m.parts.size(); ++i)
+            same = a.parts[i].triangles == m.parts[i].triangles;
+        return same;
+    }
+    roommesh::Model model;
+    QVector<roommesh::Model::Edge> edges;
+};
+
+Viewport3D::~Viewport3D() = default;
+
 Viewport3D::Viewport3D(Project *project, QWidget *parent)
     : QWidget(parent), m_project(project)
 {
@@ -506,6 +525,88 @@ void Viewport3D::setViewPlane(int plane)
     }
     update();
     emit viewChanged(m_azimuthDeg, m_elevationDeg);
+}
+
+void Viewport3D::setRoomPart(int part)
+{
+    m_roomPart = part;
+    update();
+}
+
+// 三角形メッシュの室 : 面を役割ごとの色で薄く塗り、折れ目を線で描く。選んだ
+// 部位は濃くする。面が多いときは塗らず、曲面の細かい辺は間引く
+void Viewport3D::drawRoomMesh(QPainter &p)
+{
+    const roommesh::Mesh &mesh = m_project->acoustic().roomMesh;
+    if (mesh.isEmpty()) {
+        m_room.reset();
+        return;
+    }
+    if (!m_room || !m_room->shows(mesh)) m_room.reset(new RoomView(mesh));
+    const roommesh::Model &m = m_room->model;
+    if (m.triangleCount() == 0) return;
+
+    static const char *const kRole[5] = { "#c0c8d0", "#7fb3ff", "#f2c14e", "#e58fb1",
+                                          "#7bd389" };     // 不明 / 天井 / 側 / 後 / 床
+    const auto color = [&](int part, int alpha) {
+        const int r = part >= 0 ? mesh.parts[part].role : 0;
+        QColor c = QLatin1String(kRole[r >= 1 && r <= 4 ? r : 0]);
+        c.setAlpha(alpha);
+        return c;
+    };
+    const auto at = [&](int v) {
+        const double *q = mesh.vertices.constData() + 3 * v;
+        return projectPoint(q[0], q[1], q[2]);
+    };
+
+    constexpr int kFill = 5000, kSoft = 4000;
+    const int nt = m.triangleCount();
+    p.save();
+    if (m_viewStyle != ViewStyle::Wireframe && nt <= kFill) {
+        p.setRenderHint(QPainter::Antialiasing, false);  // 隣との境に筋を出さない
+        p.setPen(Qt::NoPen);
+        for (int t = 0; t < nt; ++t) {
+            p.setBrush(color(m.partOf(t), m.partOf(t) == m_roomPart ? 110 : 26));
+            const QPointF q[3] = { at(m.vertexOf(t, 0)), at(m.vertexOf(t, 1)),
+                                   at(m.vertexOf(t, 2)) };
+            p.drawConvexPolygon(q, 3);
+        }
+        p.setRenderHint(QPainter::Antialiasing, true);
+    }
+    int soft = 0;
+    for (const auto &e : m_room->edges) soft += e.sharp ? 0 : 1;
+    const int step = 1 + soft / kSoft;
+    int k = 0;
+    for (const auto &e : m_room->edges) {
+        if (!e.sharp && k++ % step != 0) continue;
+        const bool chosen = m_roomPart >= 0
+            && (e.part == m_roomPart || e.other == m_roomPart);
+        const bool border = e.other < 0
+            || mesh.parts[e.part].role != mesh.parts[e.other].role;
+        p.setPen(QPen(chosen ? QColor(255, 255, 255, e.sharp ? 240 : 110)
+                     : border ? QColor(220, 226, 234, 190)
+                              : color(e.part, e.sharp ? 200 : 80),
+                      chosen && e.sharp ? 2.2 : e.sharp ? 1.3 : 0.8));
+        p.drawLine(at(e.a), at(e.b));
+    }
+
+    // 凡例 (使っている役割だけ)
+    static const char *const kName[5] = { "", "rmesh_role1", "rmesh_role2",
+                                          "rmesh_role3", "rmesh_role4" };
+    double x = 10;
+    const double y = 10;
+    const QFontMetrics fm(p.font());
+    for (int r : { 1, 2, 3, 4 }) {
+        bool used = false;
+        for (const roommesh::Part &q : mesh.parts) used = used || q.role == r;
+        if (!used) continue;
+        const QString name = I18n::tr(QLatin1String(kName[r]));
+        p.fillRect(QRectF(x, y + 2, 10, 10), QColor(QLatin1String(kRole[r])));
+        p.setPen(QColor(255, 255, 255, 180));
+        p.drawText(QPointF(x + 14, y + 11), name);
+        x += 26 + fm.horizontalAdvance(name);
+    }
+    p.restore();
 }
 
 // メッシュ領域の範囲。1 軸も広がりが無ければ既定の箱を入れて false を返す
@@ -740,6 +841,9 @@ void Viewport3D::paintEvent(QPaintEvent *)
             }
         }
     }
+
+    // 三角形メッシュの室 (使うのは室内音響のソルバーだけ)
+    if (m_domain == Domain::Acoustic) drawRoomMesh(p);
 
     // geometry units
     int unit = 0;

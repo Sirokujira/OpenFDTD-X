@@ -24,6 +24,8 @@
 // 外部音響ソルバー起動前の入力点検 (室外の音源など)
 #include "core/AcousticPreflight.h"
 #include "core/RoomFill.h"
+#include "core/RoomMesh.h"
+#include "core/RoomTemplate.h"
 #include "core/Project.h"
 #include "core/PostPrereq.h"
 #include "core/ProjectTemplates.h"
@@ -860,7 +862,8 @@ static void compareProjects(const Project &a, const Project &b)
         const RcwaShape &x = oa.rcwaShapes[i], &y = ob.rcwaShapes[i];
         check(x.layer == y.layer && x.ellipse == y.ellipse && x.rect == y.rect &&
               nearlyEq(x.cx_nm, y.cx_nm) && nearlyEq(x.cy_nm, y.cy_nm) &&
-              nearlyEq(x.rx_nm, y.rx_nm) && nearlyEq(x.ry_nm, y.ry_nm),
+              nearlyEq(x.rx_nm, y.rx_nm) && nearlyEq(x.ry_nm, y.ry_nm) &&
+              nearlyEq(x.angle_deg, y.angle_deg),
               "rcwashape params round-trip");
     }
     check(oa.rcwaRaster == ob.rcwaRaster, "rcwaraster round-trip");
@@ -5927,6 +5930,851 @@ static void testRoomFill()
     }
 }
 
+// ── 三角形メッシュの室 (core/RoomMesh — ADR-0019) ──────────────────────────
+// 期待値は直方体・正多角形の公式から手で求めたもの (コードと独立)。
+namespace {
+
+// 面の集まり。頂点は面ごとに別々に持つ (STL と同じ)
+struct Soup {
+    ofd::ImportedMesh m;
+    int group = -1;                    // 0 以上なら部品番号を付ける
+    void tri(const double *a, const double *b, const double *c)
+    {
+        for (const double *p : { a, b, c })
+            for (int k = 0; k < 3; ++k) m.vertices.push_back(float(p[k]));
+        ++m.numTriangles;
+        if (group >= 0) m.triGroup.push_back(group);
+    }
+    void quad(const double *a, const double *b, const double *c, const double *d)
+    {
+        tri(a, b, c);
+        tri(a, c, d);
+    }
+    void begin(const char *name)
+    {
+        m.groupNames << QLatin1String(name);
+        group = int(m.groupNames.size()) - 1;
+    }
+    // 直方体の 12 枚 (外向き)。順に 床 / 天井 / y0 / y1 / x0 / x1
+    void box(double x0, double x1, double y0, double y1, double z0, double z1)
+    {
+        const double v[8][3] = { {x0,y0,z0}, {x1,y0,z0}, {x1,y1,z0}, {x0,y1,z0},
+                                 {x0,y0,z1}, {x1,y0,z1}, {x1,y1,z1}, {x0,y1,z1} };
+        quad(v[0], v[3], v[2], v[1]);
+        quad(v[4], v[5], v[6], v[7]);
+        quad(v[0], v[1], v[5], v[4]);
+        quad(v[3], v[7], v[6], v[2]);
+        quad(v[0], v[4], v[7], v[3]);
+        quad(v[1], v[2], v[6], v[5]);
+    }
+    // 断面 (x, z) の多角形を y0..y1 に押し出した筒。蓋は凸なので扇状でよい
+    void prism(const QVector<QPointF> &s, double y0, double y1)
+    {
+        const int n = s.size();
+        for (int i = 0; i < n; ++i) {
+            const QPointF &p = s[i], &q = s[(i + 1) % n];
+            const double a[3] = { p.x(), y0, p.y() }, b[3] = { q.x(), y0, q.y() },
+                         c[3] = { q.x(), y1, q.y() }, d[3] = { p.x(), y1, p.y() };
+            quad(a, d, c, b);
+            if (i == 0 || i == n - 1) continue;
+            const double o[3] = { s[0].x(), y0, s[0].y() },
+                         r[3] = { s[0].x(), y1, s[0].y() };
+            tri(o, a, b);
+            tri(r, c, d);
+        }
+    }
+    void flip(int t)
+    {
+        for (int k = 0; k < 3; ++k)
+            std::swap(m.vertices[9 * t + 3 + k], m.vertices[9 * t + 6 + k]);
+    }
+    void drop(int t)
+    {
+        m.vertices.remove(9 * t, 9);
+        if (!m.triGroup.isEmpty()) m.triGroup.remove(t);
+        --m.numTriangles;
+    }
+};
+
+int partNamed(const ofd::roommesh::Mesh &m, const QString &name)
+{
+    for (int i = 0; i < m.parts.size(); ++i)
+        if (m.parts[i].name == name) return i;
+    return -1;
+}
+
+} // namespace
+
+static void testRoomMesh()
+{
+    g_file = "room-mesh";
+    using namespace ofd::roommesh;
+    typedef Check::Status St;
+    const auto near = [](double a, double b, double rel) {
+        return std::abs(a - b) <= rel * std::abs(b);
+    };
+
+    // 7 x 5 x 3 m の直方体 : V = 105、S = 2 (35 + 15 + 21) = 142
+    Soup box;
+    box.box(-1, 6, 2, 7, 0, 3);
+    {
+        const Built b = build(box.m);
+        const Model m(b.mesh);
+        check(b.check.ok() && m.check().ok() && m.check().spaces == 1
+              && near(m.check().volume, 105, 1e-6)
+              && near(m.check().surface, 142, 1e-6),
+              "room mesh box: closed, V = 105 and S = 142");
+        check(b.mesh.vertices.size() == 24 && b.mesh.parts.size() == 6
+              && b.flipped == 0 && b.removed == 0 && b.doubled == 0,
+              "room mesh box: 8 vertices, 6 faces, nothing repaired");
+        const QVector<PartInfo> info = m.parts();
+        int nrole[5] = { 0, 0, 0, 0, 0 };
+        bool facing = info.size() == 6;
+        for (int p = 0; p < info.size(); ++p) {
+            ++nrole[b.mesh.parts[p].role];
+            // 室の側を向く法線 : 床は上、天井は下、x の小さい壁は +x ...
+            const double *v = b.mesh.vertices.constData()
+                            + 3 * b.mesh.parts[p].triangles[0];
+            const double mid[3] = { 2.5, 4.5, 1.5 };
+            const double *n = info[p].facing;
+            facing = facing && near(std::hypot(std::hypot(n[0], n[1]), n[2]), 1, 1e-6)
+                  && n[0] * (mid[0] - v[0]) + n[1] * (mid[1] - v[1])
+                         + n[2] * (mid[2] - v[2]) > 0
+                  && info[p].triangles == 2 && !b.mesh.parts[p].smooth;
+        }
+        check(nrole[1] == 1 && nrole[2] == 2 && nrole[3] == 2 && nrole[4] == 1,
+              "room mesh box: floor, ceiling, 2 side walls and 2 rear walls");
+        check(facing, "room mesh box: the faces look into the room");
+        check(warnings(m).isEmpty(), "room mesh box: no warnings");
+        check(m.contains(0, 3, 1) && !m.contains(-1.5, 3, 1) && !m.contains(0, 3, 3.2)
+              && !m.contains(6.5, 8, 4) && near(m.wallDistance(0, 3, 0.25), 0.25, 1e-6)
+              && near(m.wallDistance(9, 11, 1), 5, 1e-6),
+              "room mesh box: inside test and wall distance");
+        // 12 本の辺が 6 枚の面の境、面の対角線は出ない
+        int sharp = 0;
+        for (const Model::Edge &e : m.edges()) sharp += e.sharp ? 1 : 0;
+        check(m.edges().size() == 12 && sharp == 12,
+              "room mesh box: 12 edges to draw");
+    }
+    {   // 向きがばらばら・同じ面が 2 枚ずつ (両面で書き出したモデル)
+        Soup s = box;
+        s.flip(2); s.flip(5); s.flip(11);
+        const Built b = build(s.m);
+        check(b.check.ok() && b.flipped == 3 && near(Model(b.mesh).check().volume,
+                                                     105, 1e-6),
+              "room mesh: flipped triangles are turned back");
+        Soup d = box;
+        for (int t = 0; t < 12; ++t) {
+            const float *v = box.m.vertices.constData() + 9 * t;
+            double q[3][3];
+            for (int i = 0; i < 9; ++i) q[i / 3][i % 3] = v[i];
+            d.tri(q[0], q[2], q[1]);
+        }
+        const Built c = build(d.m);
+        check(c.check.ok() && c.doubled == 12 && near(c.check.surface, 142, 1e-6),
+              "room mesh: a two-sided export keeps one copy of each face");
+        Soup inv = box;
+        for (int t = 0; t < 12; ++t) inv.flip(t);
+        const QVector<PartInfo> info = Model(build(inv.m).mesh).parts();
+        check(info.size() == 6 && info[0].area > 34 && info[0].role != info[1].role,
+              "room mesh: an inside-out model gives the same roles");
+    }
+    {   // 穴・すき間・仕切り板・平らな形
+        Soup s = box;
+        s.drop(2);                                  // 天井の半分
+        const Built b = build(s.m);
+        check(b.check.status == St::Open && b.check.edges == 3 && b.check.crowded == 0
+              && b.check.at[0][2] == 3.0 && b.check.at[1][2] == 3.0
+              && describe(b.check).contains("3"),
+              "room mesh: a hole is refused with its edges, not filled");
+        Soup g = box;                               // 1 mm ずれた面
+        for (int i = 0; i < 6; ++i) g.m.vertices[9 * 2 + 3 * i] += 0.001f;
+        check(build(g.m).check.status == St::Open,
+              "room mesh: a 1 mm gap is refused");
+        Soup w = box;                               // 厚さ 0 の仕切り : x = 6 の壁を
+        const double a[3] = { 6, 2, 0 }, c[3] = { 6, 7, 3 }, d[3] = { 0, 2, 0 };
+        w.tri(a, c, d);                             // 通る 1 枚の板
+        const Built q = build(w.m);
+        check(q.check.status == St::Open && q.check.crowded >= 1
+              && describe(q.check).size() > describe(b.check).size(),
+              "room mesh: a plate of zero thickness is named");
+        Soup f;
+        f.box(0, 4, 0, 3, 1, 1);
+        check(!build(f.m).check.ok(), "room mesh: a flat shape is refused");
+        check(build(ofd::ImportedMesh{}).check.status == St::Empty,
+              "room mesh: an empty mesh is refused");
+        Soup n = box;
+        n.m.vertices[4] = std::numeric_limits<float>::quiet_NaN();
+        check(build(n.m).check.status == St::BadNumber,
+              "room mesh: a vertex that is not a number is refused");
+    }
+    {   // 正 72 角形の筒 (半径 4 m、長さ 10 m、1 枚 5 度) : 断面積 36 r² sin 5°
+        Soup s;
+        QVector<QPointF> ring;
+        for (int i = 0; i < 72; ++i)
+            ring << QPointF(4 * std::cos(i * M_PI / 36), 4 * std::sin(i * M_PI / 36));
+        s.prism(ring, 0, 10);
+        const Built b = build(s.m);
+        const double A = 36 * 16 * std::sin(M_PI / 36),
+                     P = 72 * 8 * std::sin(M_PI / 72);
+        check(b.check.ok() && b.mesh.parts.size() == 3
+              && near(b.check.volume, A * 10, 1e-5)
+              && near(b.check.surface, 2 * A + P * 10, 1e-5),
+              "room mesh tube: 3 parts with the volume of the 72-gon");
+        const QVector<PartInfo> info = Model(b.mesh).parts();
+        check(b.mesh.parts[0].smooth && info[0].facets == 72
+              && near(info[0].bend, 5, 1e-3) && !b.mesh.parts[1].smooth
+              && !b.mesh.parts[2].smooth && b.mesh.parts[1].role == 2,
+              "room mesh tube: only the wall is marked as curved");
+        ofd::roommesh::Mesh m = b.mesh;
+        m.parts[0].smooth = false;
+        check(warnings(Model(m)).size() == 1 && warnings(Model(b.mesh)).isEmpty(),
+              "room mesh tube: a curved wall without the mark is pointed out");
+        // 1 枚 15 度 (24 角形) を曲面にすると粗い
+        Soup k;
+        QVector<QPointF> coarse;
+        for (int i = 0; i < 24; ++i) coarse << ring[3 * i];
+        k.prism(coarse, 0, 10);
+        ofd::roommesh::Mesh r = build(k.m).mesh;
+        r.parts[0].smooth = true;
+        check(warnings(Model(r)).size() == 1, "room mesh tube: 15 degrees is too coarse");
+    }
+    {   // ちょうど 45 度の面・X と Y が同じ広さの柱 : 役割が丸め誤差で割れない
+        const auto ring = [](int n, double r, double cx, double cy, double turn) {
+            QVector<QPointF> out;
+            for (int i = 0; i < n; ++i) {
+                const double t = turn + 2 * M_PI * i / n;
+                out << QPointF(cx + r * std::cos(t), cy + r * std::sin(t));
+            }
+            return out;
+        };
+        bool roof = true, wall = true, column = true, fine = true;
+        for (int i = 0; i < 12; ++i) {
+            const double d = 0.1234567 * i;
+            Soup g;                        // 45 度の切妻
+            g.prism({ { d, 0 }, { 8 + d, 0 }, { 8 + d, 3 }, { 4 + d, 7 }, { d, 3 } },
+                    0, 10);
+            int up = 0;
+            for (const Part &q : build(g.m).mesh.parts) up += q.role == 1;
+            roof = roof && up == 2;
+            Soup o;                        // 八角形の平面 (y と z を入れ替えて立てる)
+            o.begin("shell");
+            o.prism(ring(8, 6, 7 + d, 7 - d, M_PI / 8), 0, 4);
+            o.begin("column");
+            o.prism(ring(36, 0.6, 7 + d, 6 - d, 0), 0.5, 3.5);
+            for (int v = 0; v < o.m.vertices.size(); v += 3)
+                std::swap(o.m.vertices[v + 1], o.m.vertices[v + 2]);
+            const ofd::roommesh::Mesh m = build(o.m, Split::Crease).mesh;
+            int side = 0, rear = 0;
+            for (const Part &q : m.parts) {
+                if (q.smooth) column = column && q.role == 2;
+                else if (q.role == 2) ++side;
+                else if (q.role == 3) ++rear;
+            }
+            wall = wall && m.parts.size() == 13 && side == 6 && rear == 2;
+            fine = fine && warnings(Model(m)).isEmpty();
+        }
+        check(roof, "room mesh: both halves of a 45 degree gable are ceilings");
+        check(wall, "room mesh: the 45 degree walls of an octagon are side walls");
+        check(column, "room mesh: a round column is a side wall");
+        check(fine, "room mesh: facets of exactly 10 degrees are fine enough");
+    }
+    {   // mm と m の取り違え : 7 x 5 x 3 mm / 7 x 5 x 3 km の室
+        for (double k : { 1e-3, 1e3 }) {
+            Soup s = box;
+            for (float &v : s.m.vertices) v = float(v * k);
+            const Built b = build(s.m);
+            check(b.check.ok() && warnings(Model(b.mesh)).size() == 1,
+                  "room mesh: a size that looks like a wrong unit is pointed out");
+        }
+    }
+    {   // かまぼこ天井 : 壁の高さ 3、天井は半径 4 の半円 (36 枚)。壁となめらかに続く
+        Soup s;
+        QVector<QPointF> ring;
+        ring << QPointF(-4, 0) << QPointF(4, 0);
+        for (int i = 0; i <= 36; ++i)
+            ring << QPointF(4 * std::cos(i * M_PI / 36),
+                            3 + 4 * std::sin(i * M_PI / 36));
+        s.prism(ring, 0, 20);
+        const Built b = build(s.m);
+        int smooth = 0, vault = -1;
+        for (int p = 0; p < b.mesh.parts.size(); ++p)
+            if (b.mesh.parts[p].smooth) { ++smooth; vault = p; }
+        const double arc = 36 * 8 * std::sin(M_PI / 72);
+        const QVector<PartInfo> info = Model(b.mesh).parts();
+        check(b.check.ok() && b.mesh.parts.size() == 6 && smooth == 1
+              && b.mesh.parts[vault].role == 1
+              && near(info[vault].area, arc * 20, 1e-5)
+              && near(b.check.volume, 20 * (24 + 18 * 16 * std::sin(M_PI / 36)), 1e-5),
+              "room mesh vault: the walls stay flat and the vault is one curved ceiling");
+        const Built d = build(s.m, Split::Direction);
+        check(d.mesh.parts.size() == 4 && d.mesh.parts[0].role == 4
+              && d.mesh.parts.back().smooth && d.mesh.parts.back().role == 1,
+              "room mesh vault: by direction, the curved ceiling is apart");
+        check(build(s.m, Split::Part).mesh.parts.size() == 1,
+              "room mesh vault: one part when asked");
+    }
+    {   // 部品分け : 室と柱 (0.5 x 0.5 x 3 の柱が床と天井に届かない = 浮いた箱)
+        Soup s;
+        s.begin("shell");
+        s.box(0, 10, 0, 8, 0, 4);
+        s.begin("column");
+        s.box(5, 5.5, 4, 4.5, 0.5, 3.5);
+        const Built b = build(s.m);
+        const Model m(b.mesh);
+        check(b.check.ok() && m.check().spaces == 1
+              && near(m.check().volume, 320 - 0.75, 1e-6)
+              && near(m.check().surface, 2 * (80 + 40 + 32) + 2 * 0.25 + 6, 1e-5),
+              "room mesh: a closed shape inside the room is a hole in it");
+        check(m.contains(4.9, 4.2, 2) && !m.contains(5.2, 4.2, 2)
+              && m.contains(5.2, 4.2, 0.2),
+              "room mesh: the inside of the column is outside the room");
+        // 室の外殻は床と天井を含むので面ごとに分かれ、柱 (水平な面は 8 %) は 1 つ
+        check(b.mesh.parts.size() == 7 && partNamed(b.mesh, "shell 1") == 0
+              && partNamed(b.mesh, "column") == 6 && b.mesh.parts[6].role == 2,
+              "room mesh: a part with a floor and a ceiling is split at its edges");
+        // 柱の上面は室の側から見て床、下面は天井
+        const Built c = build(s.m, Split::Crease);
+        const QVector<PartInfo> info = Model(c.mesh).parts();
+        bool top = false, bottom = false;
+        for (int p = 0; p < info.size(); ++p) {
+            const double z = c.mesh.vertices[3 * c.mesh.parts[p].triangles[0] + 2];
+            if (near(info[p].area, 0.25, 1e-5) && z == 3.5)
+                top = c.mesh.parts[p].role == 4 && info[p].facing[2] > 0.99;
+            if (near(info[p].area, 0.25, 1e-5) && z == 0.5)
+                bottom = c.mesh.parts[p].role == 1 && info[p].facing[2] < -0.99;
+        }
+        check(c.mesh.parts.size() == 12 && top && bottom,
+              "room mesh: the column's faces look out into the room");
+        const Built parts = build(s.m, Split::Part), dir = build(s.m, Split::Direction);
+        check(parts.mesh.parts.size() == 2 && parts.mesh.parts[1].name == "column"
+              && dir.mesh.parts.size() == 8,
+              "room mesh: split by part and by direction");
+        Soup two;                                   // 離れた 2 室
+        two.box(0, 1, 0, 1, 0, 1);
+        two.box(2, 4, 0, 1, 0, 1);
+        const Built t = build(two.m);
+        check(t.check.ok() && t.check.spaces == 2 && near(t.check.volume, 3, 1e-6)
+              && warnings(Model(t.mesh)).size() == 1,
+              "room mesh: two separate spaces are pointed out");
+    }
+    {   // 折れ目に沿った細い三角形を通って、壁と床が 1 つの部位にならない
+        Soup s = box;
+        s.drop(0);
+        s.drop(0);                                  // 床 2 枚を除き、すき間 0.2 mm の
+        const double a[3] = { -1, 2, 0 }, b[3] = { 6, 2, 0 }, c[3] = { 6, 7, 0 },
+                     d[3] = { -1, 7, 0 }, e[3] = { 2.5, 2.0002, 0 };   // 三角形を足す
+        s.tri(a, e, b);
+        s.tri(b, e, c);
+        s.tri(c, e, d);
+        s.tri(d, e, a);
+        const Built q = build(s.m);
+        check(q.check.ok() && q.mesh.parts.size() == 6,
+              "room mesh: a sliver along an edge does not join two faces");
+    }
+    {   // 凹んだ多角形 : L 字の床を 1 枚の面で書いた OBJ (2 つの角の並べ始めで)
+        QTemporaryDir dir;
+        // L 字 : 8 x 6 から 4 x 3 を除く。床 36 m²、周 28 m、高さ 3 m
+        static const double kL[6][2] = { {0,0}, {8,0}, {8,3}, {4,3}, {4,6}, {0,6} };
+        bool ok = true;
+        for (int start = 0; start < 6; ++start) {
+            QByteArray o;
+            for (int z = 0; z < 2; ++z)
+                for (const auto &v : kL)
+                    o += "v " + QByteArray::number(v[0]) + ' '
+                       + QByteArray::number(v[1]) + ' ' + QByteArray::number(3 * z)
+                       + '\n';
+            QByteArray floor = "f", ceil = "f";
+            for (int i = 0; i < 6; ++i) {
+                floor += ' ' + QByteArray::number((start + 6 - i) % 6 + 1);
+                ceil += ' ' + QByteArray::number((start + i) % 6 + 7);
+                const int j = (i + 1) % 6;
+                o += "f " + QByteArray::number(i + 1) + ' ' + QByteArray::number(j + 1)
+                   + ' ' + QByteArray::number(j + 7) + ' ' + QByteArray::number(i + 7)
+                   + '\n';
+            }
+            QFile f(dir.filePath("l.obj"));
+            f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+            f.write(o + floor + '\n' + ceil + '\n');
+            f.close();
+            ofd::ImportedMesh m;
+            QString err;
+            const bool read = ofd::MeshImporter::load(f.fileName(), m, &err);
+            const Built b = build(m);
+            ok = ok && read && m.numTriangles == 20 && b.check.ok()
+              && b.mesh.parts.size() == 8 && near(m.surfaceArea, 156, 1e-6)
+              && near(b.check.volume, 108, 1e-6) && near(b.check.surface, 156, 1e-6);
+        }
+        check(ok, "room mesh: an L-shaped polygon is split without overlap (S = 156)");
+    }
+
+    // ── 格子 ──
+    {
+        const Built b = build(box.m);
+        const Check &c = b.check;
+        const Grid g = fitGrid(c.lo, c.hi, 0.25);
+        check(g.n[0] == 30 && g.n[1] == 22 && g.n[2] == 14 && g.lo[0] == -1.25
+              && g.hi[2] == 3.25 && g.cells() == 30 * 22 * 14
+              && near(g.fmaxHz(), 137.2, 1e-9),
+              "room mesh grid: one cell around the room");
+        const Grid h = fitGrid(c.lo, c.hi, 0.4);     // 3 / 0.4 = 7.5 -> 8 + 2 セル
+        check(h.n[2] == 10 && near(h.lo[2], -0.4, 1e-12) && near(h.hi[2], 3.6, 1e-12),
+              "room mesh grid: the upper side is rounded up to a cell");
+        const double cell = suggestCell(c.lo, c.hi);
+        check(fitGrid(c.lo, c.hi, cell).cells() <= 4000000
+              && near(cell, 0.04, 1e-12),            // 0.025 では 700 万セルを超える
+              "room mesh grid: the suggested cell keeps 4 million cells");
+        ofd::Project q;
+        q.acoustic().roomMesh = b.mesh;
+        bool fits = true;
+        for (double d : { 0.25, 0.4, 0.07, 0.123 }) {
+            applyGrid(q, fitGrid(c.lo, c.hi, d));
+            fits = fits && gridFits(q, c)
+                && near(q.mesh(1).minSpacing(), d, 1e-9);
+        }
+        check(fits, "room mesh grid: the fitted range is accepted");
+        q.mesh(2).nodes[0] = 0.0;
+        check(!gridFits(q, c), "room mesh grid: a range on the wall is refused");
+        q.mesh(2).nodes = { 3.0, 0.0 };
+        check(!gridFits(q, c), "room mesh grid: an invalid axis is refused");
+    }
+
+    // ── 引き継ぎ ──
+    {
+        Built a = build(box.m);
+        a.mesh.parts[0].name = "audience";
+        a.mesh.parts[0].role = 2;
+        a.mesh.parts[0].hasAlpha = true;
+        a.mesh.parts[0].alpha[3] = 0.8;
+        a.mesh.parts[2].smooth = true;
+        std::swap(a.mesh.parts[2], a.mesh.parts[3]);
+        Soup moved = box;                            // 動かして裏返しても同じ三角形
+        for (int i = 0; i < moved.m.vertices.size(); i += 3)
+            moved.m.vertices[i] = -2 * moved.m.vertices[i] + 1;
+        Built b = build(moved.m);
+        check(carryOver(a.mesh, b.mesh) == 6 && b.mesh.parts[0].name == "audience"
+              && b.mesh.parts[0].role == 2 && b.mesh.parts[0].alpha[3] == 0.8
+              && b.mesh.parts[3].smooth && near(Model(b.mesh).check().volume, 210, 1e-6),
+              "room mesh: rebuilding from the moved model keeps the table");
+        Built c = build(box.m, Split::Direction);    // 床と天井だけが同じ三角形
+        check(carryOver(a.mesh, c.mesh) == 2 && c.mesh.parts.size() == 4,
+              "room mesh: only identical parts are carried over");
+    }
+
+    // ── 起動前の点検 ──
+    {
+        using ofd::preflight::acousticRunProblems;
+        ofd::Project q;
+        const Built b = build(box.m);                // X [-1, 6] Y [2, 7] Z [0, 3]
+        q.acoustic().roomMesh = b.mesh;
+        applyGrid(q, fitGrid(b.check.lo, b.check.hi, 0.5));
+        ofd::Feed f;  f.x = 0; f.y = 3; f.z = 1;
+        ofd::Probe r; r.x = 4; r.y = 5; r.z = 1.5;
+        q.feeds() = { f };
+        q.probes() = { r };
+        check(acousticRunProblems(q).isEmpty(), "room mesh: preflight accepts the box");
+        // 囲む箱の中でも室の外 : 直方体の室なら通ってしまう位置
+        q.feeds()[0].z = 3.2;
+        q.probes()[0].x = -1.2;
+        QStringList bad = acousticRunProblems(q);
+        check(bad.size() == 2 && bad[0].contains("3.2") && bad[1].contains("-1.2"),
+              "room mesh: preflight finds points between the room and the range");
+        q.feeds()[0].z = 2.9995;
+        q.probes()[0].x = -0.9995;
+        bad = acousticRunProblems(q);
+        check(bad.size() == 2 && bad[0].contains("1 mm") && bad[1].contains("1 mm"),
+              "room mesh: preflight finds points closer than 1 mm to a wall");
+        q.feeds()[0] = f;
+        q.probes()[0] = r;
+        ofd::Feed far = f;                           // 2 番目は発火しない
+        far.z = 3.2;
+        q.feeds().push_back(far);
+        check(acousticRunProblems(q).isEmpty(),
+              "room mesh: a feed that does not fire may be outside the room");
+        q.acoustic().multiSource = true;
+        check(acousticRunProblems(q).size() == 1,
+              "room mesh: with multi_source every feed is checked");
+        q.acoustic().multiSource = false;
+        q.mesh(0).nodes[0] = -1.0;
+        check(acousticRunProblems(q).size() == 1,
+              "room mesh: preflight wants one cell around the room");
+        applyGrid(q, fitGrid(b.check.lo, b.check.hi, 0.5));
+        q.acoustic().roomFills.push_back({ 1, 1, {} });
+        q.geometries().push_back(ofd::Geometry());
+        q.geometries()[0].g[1] = q.geometries()[0].g[3] = q.geometries()[0].g[5] = 1;
+        check(acousticRunProblems(q).size() == 1,
+              "room mesh: preflight refuses a mesh together with part-of-room boxes");
+        q.acoustic().roomFills.clear();
+        q.acoustic().roomMesh.parts[2].role = 7;
+        check(acousticRunProblems(q).size() == 1 && Model(q.acoustic().roomMesh)
+                  .check().status == St::BadRole,
+              "room mesh: preflight refuses an unknown role");
+        q.acoustic().roomMesh = b.mesh;
+        q.acoustic().roomMesh.parts[1].triangles[0] = 8;
+        check(Model(q.acoustic().roomMesh).check().status == St::BadIndex
+              && acousticRunProblems(q).size() == 1,
+              "room mesh: preflight refuses a missing vertex");
+        q.acoustic().roomMesh = b.mesh;
+        std::swap(q.acoustic().roomMesh.parts[1].triangles[0],
+                  q.acoustic().roomMesh.parts[1].triangles[1]);
+        check(Model(q.acoustic().roomMesh).check().status == St::Twisted
+              && Model(q.acoustic().roomMesh).parts().size() == 6
+              && acousticRunProblems(q).size() == 1,
+              "room mesh: preflight refuses a flipped triangle in the file");
+        q.acoustic().roomMesh = ofd::roommesh::Mesh();
+        check(roommesh::problems(q).isEmpty(), "room mesh: no mesh, no problems");
+    }
+
+    // ── .ofdx の往復 ──
+    QTemporaryDir dir;
+    const QString ofd = dir.filePath("room.ofd"), sc = dir.filePath("room.ofdx");
+    const auto bytes = [&sc] {
+        QFile f(sc);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    };
+    const auto room = [&bytes] {
+        return QJsonDocument::fromJson(bytes()).object()["acoustic"].toObject()
+            ["room"].toObject();
+    };
+    const auto same = [](const ofd::roommesh::Mesh &a, const ofd::roommesh::Mesh &b) {
+        bool ok = a.vertices == b.vertices && a.parts.size() == b.parts.size()
+               && a.extra == b.extra;
+        for (int p = 0; ok && p < a.parts.size(); ++p) {
+            const Part &x = a.parts[p], &y = b.parts[p];
+            ok = x.name == y.name && x.role == y.role && x.smooth == y.smooth
+              && x.hasAlpha == y.hasAlpha && x.triangles == y.triangles
+              && x.extra == y.extra;
+            for (int k = 0; ok && x.hasAlpha && k < 6; ++k)
+                ok = x.alpha[k] == y.alpha[k];
+        }
+        return ok;
+    };
+    QString err;
+    ofd::Project w;
+    check(w.save(ofd, &err), "room mesh: default saved");
+    const QByteArray base = bytes();
+    check(!base.contains("\"room\""), "room mesh: defaults write no key");
+    ofd::roommesh::Mesh m = build(box.m).mesh;
+    m.vertices[0] = -1.0 / 3;                        // 桁の多い数も同じ値で戻る
+    m.vertices[4] = 1e-7;
+    m.parts[1].name = QString::fromUtf8("天井 \"A\" \\ @@ofdx-array-0@@");
+    m.parts[1].smooth = true;
+    m.parts[2].hasAlpha = true;
+    for (int k = 0; k < 6; ++k) m.parts[2].alpha[k] = 0.1 * (k + 1);
+    m.parts[2].extra["scattering"] = 0.3;
+    m.extra["note"] = "hall";
+    w.acoustic().roomMesh = m;
+    check(w.save(ofd, &err), "room mesh: saved");
+    const QByteArray full = bytes();
+    ofd::Project r;
+    check(r.load(ofd, &err) && same(r.acoustic().roomMesh, m),
+          "room mesh: round-trips exactly, with unknown keys");
+    check(r.save(ofd, &err) && bytes() == full,
+          "room mesh: saving again gives the same bytes");
+    {   // 契約どおりの形か (平たい数の並び、0 起点、smooth は true のときだけ)
+        const QJsonObject o = room()["mesh"].toObject();
+        const QJsonArray parts = o["parts"].toArray();
+        const QJsonObject p1 = parts[1].toObject(), p2 = parts[2].toObject();
+        check(o["vertices"].toArray().size() == 24 && parts.size() == 6
+              && p1["triangles"].toArray().size() == 6 && p1["smooth"].toBool()
+              && p1["role"].toInt() == m.parts[1].role && !p2.contains("smooth")
+              && p2["alpha"].toArray().size() == 6 && !p1.contains("alpha")
+              && p2["scattering"].toDouble() == 0.3 && o["note"].toString() == "hall",
+              "room mesh: written as the solvers read it");
+        int longest = 0;
+        for (const QByteArray &l : full.split('\n')) longest = qMax(longest, int(l.size()));
+        check(full.count('\n') < base.count('\n') + 90 && longest < 200,
+              "room mesh: the numbers are packed 12 to a line");
+    }
+    w.acoustic().roomFills.push_back({ 1, 2, {} });
+    check(w.save(ofd, &err) && room().size() == 2
+          && room()["fill"].toArray().size() == 1,
+          "room mesh: shares acoustic.room with fill");
+    w.acoustic().roomFills.clear();
+    r.acoustic().roomMesh = ofd::roommesh::Mesh();
+    w.acoustic().roomMesh = ofd::roommesh::Mesh();
+    check(w.save(ofd, &err) && bytes() == base && r.save(ofd, &err) && bytes() == base,
+          "room mesh: clearing restores byte-identical output");
+    {   // null = 無し。読めない書き方は直さずに残し、起動前の点検で止める
+        const auto put = [&](const QJsonValue &mesh) {
+            QJsonObject root = QJsonDocument::fromJson(base).object();
+            QJsonObject ac = root["acoustic"].toObject();
+            ac["room"] = QJsonObject{ {"mesh", mesh} };
+            root["acoustic"] = ac;
+            QFile f(sc);
+            return f.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                && f.write(QJsonDocument(root).toJson()) > 0;
+        };
+        ofd::Project h;
+        check(put(QJsonValue::Null) && h.load(ofd, &err)
+              && h.acoustic().roomMesh.isEmpty() && h.save(ofd, &err)
+              && room().contains("mesh") && room()["mesh"].isNull(),
+              "room mesh: null means no mesh and is kept");
+        const QJsonObject part{ {"role", 4}, {"triangles", QJsonArray{ 0, 1, 2 }} };
+        const QJsonArray v{ 0, 0, 0, 1, 0, 0, 0, 1, 0 };
+        QJsonObject half = part, words = part, frac = part;
+        half["triangles"] = QJsonArray{ 0, 1 };
+        words["smooth"] = "yes";
+        frac["triangles"] = QJsonArray{ 0, 1, 1.5 };
+        int refused = 0, kept = 0;
+        const QJsonValue bad[] = {
+            QStringLiteral("hall.stl"), QJsonArray{ 1, 2, 3 },
+            QJsonObject{ {"vertices", "x"}, {"parts", QJsonArray{ part }} },
+            QJsonObject{ {"vertices", v}, {"parts", part} },
+            QJsonObject{ {"vertices", v}, {"parts", QJsonArray{ half }} },
+            QJsonObject{ {"vertices", v}, {"parts", QJsonArray{ words }} },
+            QJsonObject{ {"vertices", v}, {"parts", QJsonArray{ frac }} },
+        };
+        for (const QJsonValue &x : bad) {
+            ofd::Project g;
+            if (!put(x) || !g.load(ofd, &err)) continue;
+            const QStringList why = roommesh::problems(g);
+            refused += why.size() == 1 && Model(g.acoustic().roomMesh).check().status
+                                              == St::Unreadable;
+            kept += g.save(ofd, &err) && room()["mesh"] == x;
+        }
+        check(refused == 7 && kept == 7,
+              "room mesh: unreadable data is refused and kept as it is");
+        QJsonObject one = part;
+        one["alpha"] = QJsonArray{ 0.2, 0.4 };       // 足りないバンドは最後の値
+        check(put(QJsonObject{ {"vertices", v}, {"parts", QJsonArray{ one }} })
+              && h.load(ofd, &err) && h.acoustic().roomMesh.parts.size() == 1
+              && h.acoustic().roomMesh.parts[0].alpha[0] == 0.2
+              && h.acoustic().roomMesh.parts[0].alpha[5] == 0.4
+              && !roommesh::problems(h).isEmpty(),
+              "room mesh: a short alpha list repeats its last value");
+    }
+}
+
+// 曲がった壁・天井の室のひな形 (ADR-0019 段階 3)。容積・表面積は、内接する
+// 多角形・球帽・傾いた平面の閉形式と比べる
+static void testRoomTemplates()
+{
+    g_file = "room-template";
+    using namespace ofd::roommesh;
+    typedef Template::Kind K;
+    const double lo[3] = { -2, 3, 0.5 }, hi[3] = { 18, 15, 8.5 };     // 20 x 12 x 8
+    const double size[3] = { 20, 12, 8 };
+    const auto near = [](double a, double b, double rel) {
+        return std::abs(a - b) <= rel * std::abs(b);
+    };
+    const auto make = [&](K k, int side, double rise, double riseY = 0) {
+        Template t;
+        t.kind = k; t.side = side; t.rise = rise; t.riseY = riseY;
+        return fromTemplate(t, lo, hi);
+    };
+    // 閉じていて、箱 [lo, top] にぴったり収まり、注意が 1 つも出ない。面は外向きで、
+    // つぶれた三角形が無い
+    const auto fits = [&](const ofd::roommesh::Mesh &m, const double *top) {
+        const Model q(m);
+        bool ok = q.check().ok() && q.check().spaces == 1 && warnings(q).isEmpty();
+        for (int k = 0; k < 3; ++k)
+            ok = ok && std::abs(q.check().lo[k] - lo[k]) < 1e-6
+                 && std::abs(q.check().hi[k] - top[k]) < 1e-6;
+        double sixV = 0;
+        for (const Part &part : m.parts)
+            for (int i = 0; i + 2 < part.triangles.size(); i += 3) {
+                double a[3], b[3], c[3];
+                for (int k = 0; k < 3; ++k) {
+                    a[k] = m.vertices[3 * part.triangles[i] + k] - lo[k];
+                    b[k] = m.vertices[3 * part.triangles[i + 1] + k] - lo[k] - a[k];
+                    c[k] = m.vertices[3 * part.triangles[i + 2] + k] - lo[k] - a[k];
+                }
+                const double n[3] = { b[1] * c[2] - b[2] * c[1], b[2] * c[0] - b[0] * c[2],
+                                      b[0] * c[1] - b[1] * c[0] };
+                sixV += a[0] * n[0] + a[1] * n[1] + a[2] * n[2];
+                ok = ok && std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) > 1e-6;
+            }
+        return ok && sixV > 0;
+    };
+    const auto good = [&](const ofd::roommesh::Mesh &m) { return fits(m, hi); };
+    // 弦 w・矢高 s の弓形を n 枚に割った多角形の面積と、弧の折れ線の長さ
+    const auto bow = [](double w, double s, int n, double *len) {
+        const double r = (w * w / 4 + s * s) / (2 * s), h = 2 * std::asin(w / 2 / r);
+        *len = n * 2 * r * std::sin(h / n / 2);
+        return r * r / 2 * (n * std::sin(h / n) - std::sin(h));
+    };
+    // 印の付いた部位が 1 つで、1 枚 5 度以下。戻り値はその番号
+    const auto curved = [](const ofd::roommesh::Mesh &m, double most) {
+        int n = 0, at = -1;
+        for (int p = 0; p < m.parts.size(); ++p)
+            if (m.parts[p].smooth) { ++n; at = p; }
+        return n == 1 && Model(m).parts()[at].bend <= most ? at : -1;
+    };
+
+    // ── 円弧の後壁 : 4 方向とも、曲がった壁が室の外へふくらむ ──
+    for (int side = 0; side < 4; ++side) {
+        const int u = side < 2 ? 0 : 1;
+        const double L = size[u], W = size[1 - u], s = 1.5;
+        const ofd::roommesh::Mesh m = make(K::ArcRear, side, s);
+        const Check c = Model(m).check();
+        const int p = curved(m, 5.001);
+        check(good(m) && m.parts.size() == 6 && p >= 0 && m.parts[p].role == 3,
+              "room template arc: closed, inside the box, one curved rear wall");
+        if (p < 0) continue;
+        double len = 0;
+        const int n = m.parts[p].triangles.size() / 6;
+        const double A = (L - s) * W + bow(W, s, n, &len);
+        check(near(c.volume, A * 8, 1e-6)
+              && near(c.surface, 2 * A + 8 * (W + 2 * (L - s) + len), 1e-6),
+              "room template arc: V and S of the plan with the bow");
+        const PartInfo info = Model(m).parts()[p];
+        check(info.facing[u] * (side % 2 ? 1 : -1) > 0.9,
+              "room template arc: on the chosen side");
+        // 曲がった壁の側の隅は室の外、中央は壁の際まで室の中
+        double corner[3], mid[3];
+        for (int k = 0; k < 3; ++k) corner[k] = mid[k] = (lo[k] + hi[k]) / 2;
+        corner[u] = mid[u] = side % 2 ? lo[u] + 0.1 : hi[u] - 0.1;
+        corner[1 - u] = lo[1 - u] + 0.1;
+        const Model q(m);
+        check(!q.contains(corner[0], corner[1], corner[2])
+              && q.contains(mid[0], mid[1], mid[2]),
+              "room template arc: the corners are cut and the middle is not");
+    }
+
+    // ── かまぼこ天井 : 軸は X・Y。半円まで、壁の無い形も ──
+    for (int side : { 0, 1 })
+        for (double s : { 0.4, 3.0, 6.0 }) {
+            const double L = size[side], W = size[1 - side];
+            const ofd::roommesh::Mesh m = make(K::Vault, side, s);
+            const Check c = Model(m).check();
+            const int p = curved(m, 5.001);
+            double len = 0;
+            const int n = p < 0 ? 1 : m.parts[p].triangles.size() / 6;
+            const double A = W * (8 - s) + bow(W, s, n, &len);
+            check(good(m) && p >= 0 && m.parts[p].role == 1 && m.parts.size() == 6
+                  && near(c.volume, A * L, 1e-6)
+                  && near(c.surface, 2 * A + L * (W + 2 * (8 - s) + len), 1e-6),
+                  "room template vault: V and S of the section with the bow");
+        }
+    {   // 床から立ち上がる半円 (幅 16 m・高さ 8 m) : 側壁が無くなる
+        const double wide[3] = { 18, 19, 8.5 };
+        Template t;
+        t.kind = K::Vault;
+        t.rise = 8;
+        const ofd::roommesh::Mesh m = fromTemplate(t, lo, wide);
+        double len = 0;
+        const double A = bow(16, 8, 36, &len);
+        const Model q(m);
+        check(fits(m, wide) && m.parts.size() == 4
+              && near(q.check().volume, A * 20, 1e-6)
+              && near(q.check().surface, 2 * A + 20 * (16 + len), 1e-6),
+              "room template vault: a half cylinder standing on the floor");
+    }
+
+    // ── ドーム : 円の平面 (半径 5 m、高さ 8 m) に、高さ s の球帽 ──
+    const double round[3] = { 8, 13, 8.5 };
+    for (double s : { 0.0, 1.0, 5.0 }) {
+        Template t;
+        t.kind = K::Dome;
+        t.rise = s;
+        const ofd::roommesh::Mesh m = fromTemplate(t, lo, round);
+        const Model q(m);
+        const double r = 5, V = M_PI * r * r * (8 - s) + M_PI * s * (3 * r * r + s * s) / 6,
+                     S = 2 * M_PI * r * r + M_PI * s * s + 2 * M_PI * r * (8 - s);
+        const QVector<PartInfo> info = q.parts();
+        check(fits(m, round) && m.parts.size() == 3
+              && m.parts[1].smooth && m.parts[2].smooth == (s > 0)
+              && info[1].bend <= 5.01 && info[2].bend <= 5.01,  // 1 µm の丸めのぶん
+              "room template dome: closed, facets of 5 degrees or less");
+        check(near(q.check().volume, V, 5e-3) && q.check().volume < V
+              && near(q.check().surface, S, 5e-3) && q.check().surface < S,
+              "room template dome: V and S of a cylinder with a spherical cap");
+        // 頂の近くは室の中、同じ高さの縁は外
+        check(q.contains(3, 8, 8.4) && (s == 0) == q.contains(3 + 4.5, 8, 8.4),
+              "room template dome: highest in the middle");
+    }
+    {   // 楕円の平面 (半径 10 と 6)・半球を引き伸ばしたドームを床に置く
+        const double egg[3] = { 18, 15, 6.5 };
+        Template t;
+        t.kind = K::Dome;
+        t.rise = 6;
+        const ofd::roommesh::Mesh m = fromTemplate(t, lo, egg);
+        const Model q(m);
+        check(fits(m, egg) && m.parts.size() == 2 && q.parts()[1].bend < 5.5
+              && near(q.check().volume, 2.0 / 3 * M_PI * 10 * 6 * 6, 5e-3),
+              "room template dome: an ellipsoid over an oval plan");
+        // 細長い楕円でも、折れ角は 5 度くらいで、枚数は増えすぎない (4 : 1 の半球では、
+        // 面の向きと傾きが同時に変わる所が 6 度になる)
+        const double boat[3] = { 14, 7, 4.5 };              // 16 x 4 x 4
+        for (double s : { 0.5, 2.0 }) {
+            t.rise = s;
+            const ofd::roommesh::Mesh thin = fromTemplate(t, lo, boat);
+            const Model o(thin);
+            check(fits(thin, boat) && o.parts()[1].bend < 5.3 && o.parts()[2].bend < 6.5
+                  && o.check().triangles < 6000
+                  && near(o.check().volume, M_PI * 8 * 2 * (4 - s)
+                              + M_PI * s * (12 + s * s) / 6 * 4, 1e-2),
+                  "room template dome: a long oval keeps to 5 degrees");
+        }
+    }
+
+    // ── 2 方向に傾いた天井 ──
+    for (double dx : { 2.0, -2.0 })
+        for (double dy : { 1.0, -1.0 }) {
+            const ofd::roommesh::Mesh m = make(K::Tilted, 0, dx, dy);
+            const Model q(m);
+            const double mean = 8 - 1.5,
+                S = 240 * (1 + std::sqrt(1 + 0.01 + 1.0 / 144)) + 2 * 32 * mean;
+            const bool high = q.contains(dx > 0 ? 17.9 : -1.9, dy > 0 ? 14.9 : 3.1, 8.3),
+                       low = q.contains(dx > 0 ? -1.9 : 17.9, dy > 0 ? 3.1 : 14.9, 5.6);
+            check(good(m) && m.parts.size() == 6 && near(q.check().volume, 240 * mean, 1e-6)
+                  && near(q.check().surface, S, 1e-6) && high && !low,
+                  "room template tilted: V, S and the highest corner");
+        }
+    check(good(make(K::Tilted, 0, 0, 0)) && good(make(K::Tilted, 0, 3, 0)),
+          "room template tilted: level and tilted one way");
+
+    // ── 1 mm より低い壁・ドームは作らない (つぶれた細い面にしない) ──
+    {
+        const double egg[3] = { 18, 15, 6.5 }, half[3] = { 4, 15, 8.5 };
+        Template t;
+        t.kind = K::Dome;
+        t.rise = 5.9995;
+        const ofd::roommesh::Mesh bowl = fromTemplate(t, lo, egg);
+        t.rise = 0.0005;
+        const ofd::roommesh::Mesh drum = fromTemplate(t, lo, egg);
+        t.kind = K::ArcRear;
+        t.rise = 5.9995;
+        const ofd::roommesh::Mesh apse = fromTemplate(t, lo, half);
+        check(fits(bowl, egg) && bowl.parts.size() == 2
+              && fits(drum, egg) && drum.parts.size() == 3 && !drum.parts[2].smooth
+              && fits(apse, half) && apse.parts.size() == 4,
+              "room template: no wall or dome lower than 1 mm");
+    }
+
+    // ── 上限と、使えない値 ──
+    {
+        Template t;
+        const auto limit = [&](K k, int side) {
+            t.kind = k; t.side = side;
+            return riseLimit(t, size);
+        };
+        check(limit(K::ArcRear, 0) == 6 && limit(K::ArcRear, 1) == 6
+              && limit(K::ArcRear, 2) == 10 && limit(K::ArcRear, 3) == 10
+              && limit(K::Vault, 0) == 6 && limit(K::Vault, 1) == 8
+              && limit(K::Dome, 0) == 6 && std::abs(limit(K::Tilted, 0) - 7.2) < 1e-12,
+              "room template: up to a half circle, or the length of the room");
+    }
+    for (K k : { K::ArcRear, K::Vault, K::Dome, K::Tilted }) {
+        Template t;
+        t.kind = k;
+        const double most = riseLimit(t, size);
+        t.rise = most;
+        const bool works = good(fromTemplate(t, lo, hi));
+        bool refused = true;
+        for (double v : { most * 1.01, double(NAN), double(INFINITY) }) {
+            t.rise = v;
+            refused = refused && fromTemplate(t, lo, hi).isEmpty();
+        }
+        t.rise = k == K::Tilted ? most : -0.5;       // Tilted は負も使えるので合計で
+        t.riseY = k == K::Tilted ? 0.1 : 0.0;
+        check(works && refused && fromTemplate(t, lo, hi).isEmpty(),
+              "room template: the limit works, beyond it nothing is made");
+    }
+    check(fromTemplate(Template(), hi, lo).isEmpty(), "room template: no size, no room");
+}
+
 // ── 外部音響ソルバー起動前の入力点検 (core/AcousticPreflight) ──────────────
 // ソルバーは不正入力を非零終了で弾くが、理由がログにしか出ない。GUI が
 // 起動前に同じ条件を見て画面で直せるようにしたので、その判定規則を検証する。
@@ -7471,6 +8319,37 @@ static void testRcwaMetaCell()
                   p3.optical().rcwaShapes[0].rx_nm == 500.0 &&
                   p3.optical().rcwaShapes[0].ry_nm == 100.0,
               "rcwa-meta: rect .ofdx round-trip");
+        QFile plain(ofdxPath);
+        check(plain.open(QIODevice::ReadOnly) && !plain.readAll().contains("angle_deg"),
+              "rcwa-meta: an unturned rect writes no angle");
+        plain.close();
+
+        // 傾いた矩形: 角度は 0 でないときだけ書き、往復する
+        p.optical().rcwaShapes[0].angle_deg = -45.0;
+        const QString turned = OfdIO::serialize(p);
+        check(turned.contains("\nrcwashape = 2 rect 2.5e-07 2e-07 5e-07 1e-07 -45\n"),
+              "rcwa-meta: the angle of a turned rect is the last value");
+        Project p4, p5;
+        stack(p5);
+        check(OfdIO::parse(turned, p4, &err) && p4.extraLines().isEmpty()
+                  && p4.optical().rcwaShapes.value(0).angle_deg == -45.0
+                  && OfdIO::serialize(p4) == turned,
+              "rcwa-meta: turned rect .ofd byte round-trip");
+        check(OfdxIO::save(ofdxPath, p) && OfdxIO::load(ofdxPath, p5)
+                  && p5.optical().rcwaShapes.value(0).angle_deg == -45.0,
+              "rcwa-meta: turned rect .ofdx round-trip");
+        // 範囲はカーネルと同じ: 90° は縦横を入れ替え、それ以外は外接長方形の半幅 ≤ 周期
+        auto ok = [&](double wx, double wy, double deg, double px, double py) {
+            RcwaShape t = q;
+            t.rx_nm = wx; t.ry_nm = wy; t.angle_deg = deg;
+            return isValidRcwaShape(t, 3, px, py);
+        };
+        check(ok(400, 500, 90, 500, 400) && !ok(500, 400, 90, 500, 400)
+                  && ok(400, 500, -270, 500, 400) && ok(500, 400, 180, 500, 400)
+                  && ok(600, 100, 80, 200, 800) && !ok(600, 100, 10, 200, 800)
+                  && ok(1000, 100, 45, 400, 400) && !ok(1100, 100, 45, 400, 400)
+                  && !ok(100, 100, std::nan(""), 500, 400) && !ok(100, 0, 45, 500, 400),
+              "rcwa-meta: the range of a turned rect");
     }
     // (b) 単位セル: 柱・穴は直径 D の円 1 つ、十字は L × W と W × L の矩形
     {
@@ -8028,6 +8907,69 @@ static void testMetaDesign()
                   && metaVortexCells(vx, full, 3, 3).isEmpty(),
               "meta-design: vortex periods stay inside the aperture and propagate");
 
+        // 垂直入射でも格子の対角 (45°) の 1 周期を解き、縦横と半分ずつ平均する
+        {
+            const double u = std::sqrt(0.5);
+            MetaDesignSpec vz = vx;                  // 3 個では伝搬せず、4 個から
+            bool ok = true;
+            for (const bool lens : { true, false }) {
+                const MetaDesignSpec &m = lens ? lz : vz;
+                const auto design = lens ? metaLensCells : metaVortexCells;
+                const auto dc = design(m, full, 40, 30, true);
+                const auto ac = design(m, full, 40, 30, false);
+                ok = ok && !dc.isEmpty() && !ac.isEmpty();
+                for (const MetaSteeringCell &q : dc)
+                    ok = ok && q.azimuth_deg == 45.0 && q.sizes_nm.size() % 2 == 0
+                         && std::fabs(m.exitIndex * std::sin(q.angle_deg * pi / 180.0)
+                                      * q.sizes_nm.size() * u - m.lambda_nm / m.period_nm) < 1e-9;
+                for (const MetaSteeringCell &q : ac)
+                    ok = ok && !q.diagonal()
+                         && std::fabs(m.exitIndex * std::sin(q.angle_deg * pi / 180.0)
+                                      * q.sizes_nm.size() - m.lambda_nm / m.period_nm) < 1e-9;
+                // 縁を覆う側から始まる (レンズ) / 縁を覆う側で終わる (渦光)
+                const double edge = lens ? metaLensEdgeSin(m)
+                                         : m.charge * m.lambda_nm
+                                               / (pi * m.exitIndex * m.aperture_um * 1e3);
+                if (!dc.isEmpty()) {
+                    const double s0 = std::sin(dc.first().angle_deg * pi / 180.0);
+                    ok = ok && (lens ? s0 >= edge * (1.0 - 1e-9) : s0 <= edge * (1.0 + 1e-9));
+                }
+                // 透過が角度だけで決まるなら、対角を足しても平均は同じ。対角だけが低ければ
+                // 半分だけ下がる
+                auto line = [&](const QVector<MetaSteeringCell> &c, double drop) {
+                    QVector<double> t;
+                    for (const MetaSteeringCell &q : c)
+                        t << (1.0 - (q.diagonal() ? drop : 0.5)
+                                        * std::sin(q.angle_deg * pi / 180.0));
+                    return metaAveragedEfficiency(m, 1.0, c, t);
+                };
+                const double a = line(ac, 0.5), same = line(ac + dc, 0.5), less = line(ac + dc, 1.0);
+                const double solo = line(dc, 1.0);
+                ok = ok && std::fabs(same - a) < 2e-3 && less < a - 0.01;
+                if (lens) ok = ok && std::fabs(less - 0.5 * (a + solo)) < 1e-12;
+            }
+            check(ok, "meta-design: the diagonal periods at normal incidence carry half the weight");
+            // 解いた範囲の外の割合: 縁の 1 周期が 10p の渦光で、縦横は 3〜8p、対角は 6〜10 個
+            // (4.24〜7.07p) を解いたとき
+            MetaDesignSpec g = vx;
+            g.charge = 1;
+            g.aperture_um = 10.0 * g.period_nm * 1e-3 / pi;
+            auto cell = [](int n, double az) {
+                MetaSteeringCell q;
+                q.sizes_nm = QVector<double>(n, 200.0);
+                q.azimuth_deg = az;
+                return q;
+            };
+            const QVector<MetaSteeringCell> ax = { cell(8, 0), cell(3, 0) };
+            const MetaObliqueCheck g1 = metaVortexGaps(g, ax);
+            const MetaObliqueCheck g2 = metaVortexGaps(g, ax + QVector<MetaSteeringCell>{
+                                                              cell(10, 45), cell(6, 45) });
+            check(std::fabs(g1.gentle - 0.36) < 1e-9 && g1.steep == 0.0
+                      && std::fabs(g1.center - 0.09) < 1e-9 && std::fabs(g2.gentle - 0.43) < 1e-9
+                      && std::fabs(g2.steep - 0.045) < 1e-9 && std::fabs(g2.center - 0.09) < 1e-9,
+                  "meta-design: the unsolved share of a vortex counts both kinds of direction");
+        }
+
         // 斜め入射でのレンズと渦光の検証: 構造が曲げる向きごとに解く
         {
             MetaDesignSpec ol = lz;                  // λ/p = 2.25、n = 1.5
@@ -8321,12 +9263,42 @@ static void testMetaDesign()
         OpticalOpts disk = d;
         sq.rect = false;
         disk.rcwaShapes = { sq };
+        // 十字・縞・矩形は 45° 傾けた矩形になる。楕円だけは傾けて書けない
+        OpticalOpts oval = disk;
+        oval.rcwaShapes[0].ellipse = true;
+        oval.rcwaShapes[0].ry_nm = 60.0;
         check(applyRcwaMetaSupercell(odd, 2, { 100.0, 100.0, 100.0 }, true) == 1
-                  && applyRcwaMetaSupercell(cross, 2, { 100.0, 100.0 }, true) == 1
-                  && applyRcwaMetaSupercell(line, 2, z, true) == 3
-                  && applyRcwaMetaSupercell(box, 2, z, true) == 3
+                  && applyRcwaMetaSupercell(oval, 2, z, true) == 3
+                  && applyRcwaMetaSupercell(cross, 2, { 200.0, 300.0 }, true) == 0
+                  && applyRcwaMetaSupercell(line, 2, z, true) == 0
+                  && applyRcwaMetaSupercell(box, 2, z, true) == 0
                   && applyRcwaMetaSupercell(disk, 2, z, true) == 0 && disk.rcwaShapes.size() == 8,
-              "meta-design: only round structures can be placed along the diagonal");
+              "meta-design: everything but ellipses can be placed along the diagonal");
+        bool tilt = cross.rcwaShapes.size() == 4 && line.rcwaShapes.size() == 8
+                    && box.rcwaShapes.size() == 8 && isValidRcwaOptions(cross)
+                    && isValidRcwaOptions(line) && isValidRcwaOptions(box);
+        for (const OpticalOpts *t : { &cross, &line, &box })
+            for (const RcwaShape &sh : t->rcwaShapes)
+                tilt = tilt && sh.angle_deg == (sh.rect ? -45.0 : 0.0);
+        check(tilt && cross.rcwaShapes[0].rx_nm == 200.0 && cross.rcwaShapes[0].ry_nm == 100.0
+                  && cross.rcwaShapes[2].rx_nm == 300.0 && line.rcwaShapes[4].rx_nm == 200.0
+                  && line.rcwaShapes[4].ry_nm == 400.0,
+              "meta-design: rectangles are turned with the lattice");
+        // 他の層の斜めの長い矩形は軸に平行になる。1 周期 (4h × 2h、2 個なら 2h × 2h) に切る
+        for (const double deg : { 45.0, -45.0 })
+            for (const int n : { 2, 4 }) {
+                OpticalOpts bar = d;
+                RcwaShape b;
+                b.layer = 3; b.rect = true;
+                b.rx_nm = 1000.0; b.ry_nm = 100.0; b.angle_deg = deg;
+                bar.rcwaShapes = { b };
+                const double most = (deg > 0 ? n : 2) * h;
+                check(applyRcwaMetaSupercell(bar, 2, z.mid(0, n), true) == 0
+                          && isValidRcwaOptions(bar)
+                          && nearlyEq(bar.rcwaShapes.last().rx_nm, std::min(1000.0, most))
+                          && bar.rcwaShapes.last().ry_nm == 100.0,
+                      "meta-design: a long diagonal bar is cut to one period");
+            }
     }
 
     // GDS: 往復しても円の面積と位置が保たれる
@@ -14243,7 +15215,8 @@ static void testOrcwaIntegration()
 
         // 対角に並べた 1 周期 (2 個 = 市松) を −45° 回した入射面で解いた値は、2p × 2p の
         // 正方形の周期を元の入射面で解いた値と一致する
-        {
+        // (円の柱と、傾いた矩形で書く十字)
+        for (const bool cross : { false, true }) {
             double got[2][2] = {};
             for (const bool turned : { false, true }) {
                 Project c;
@@ -14252,31 +15225,39 @@ static void testOrcwaIntegration()
                 o.rcwaRaster = 32;
                 o.rcwaTheta_deg = 20.0;
                 o.rcwaPhi_deg = turned ? 30.0 - 45.0 : 30.0;
-                bool ok = applyRcwaMetaSupercell(o, 2, { 140.0, 220.0 }, turned) == 0;
+                if (cross) {
+                    o.metaShape = 2;
+                    o.metaCrossW_nm = 90.0;
+                }
+                bool ok = applyRcwaMetaSupercell(o, 2, { cross ? 150.0 : 140.0,
+                                                         cross ? 280.0 : 220.0 }, turned) == 0;
                 if (!turned) {
                     QVector<RcwaShape> more;
-                    for (int k = 0; k < 2; ++k) {
+                    const int each = cross ? 2 : 1;            // 構造 1 個の形状の数
+                    for (int k = 0; k < 2 * each; ++k) {
                         RcwaShape h = o.rcwaShapes[k];
-                        h.cx_nm = (1.5 - k) * 350.0;
+                        h.cx_nm = (1.5 - k / each) * 350.0;
                         h.cy_nm += 350.0;
                         more << h;
                     }
                     o.rcwaShapes += more;
                     o.rcwaPeriodY = o.rcwaPeriodX;
                     o.rcwaNy = o.rcwaNx;
-                    ok = ok && o.rcwaShapes.size() == 4;
+                    ok = ok && o.rcwaShapes.size() == 4 * each;
                 }
                 check(ok, "orcwa: the diagonal cell is applied");
-                const QString at = runCase(c, turned ? "diag_turned" : "diag_square", nullptr);
+                const QString at = runCase(c, QStringLiteral("diag_%1%2").arg(turned).arg(cross), nullptr);
                 for (const rcwa::OrderPoint &op :
                      rcwa::readOrders(at + QStringLiteral("/rcwa_orders.csv")).points)
                     if (op.m == -1 && op.n == (turned ? 0 : -1)) got[turned][op.te] = op.t;
             }
-            std::printf("  diagonal bend at 20/30 deg: TE %.5f %.5f, TM %.5f %.5f\n",
-                        got[0][1], got[1][1], got[0][0], got[1][0]);
+            std::printf("  diagonal bend at 20/30 deg (%s): TE %.5f %.5f, TM %.5f %.5f\n",
+                        cross ? "cross" : "pillar", got[0][1], got[1][1], got[0][0], got[1][0]);
+            // 角のある十字は次数に対する収束が遅い。次数を 3 → 8 にすると差は 8 % → 2 % に縮む
+            const double tol = cross ? 0.10 : 0.05;
             check(got[0][0] > 0.01 && got[0][1] > 0.01
-                      && std::fabs(got[0][0] - got[1][0]) < 0.05 * got[0][0]
-                      && std::fabs(got[0][1] - got[1][1]) < 0.05 * got[0][1],
+                      && std::fabs(got[0][0] - got[1][0]) < tol * got[0][0]
+                      && std::fabs(got[0][1] - got[1][1]) < tol * got[0][1],
                   "orcwa: the diagonal cell equals the square cell of the same pattern");
         }
 
@@ -33098,6 +34079,8 @@ int main(int argc, char *argv[])
     testRirSampleRateNotes();
     testAcousticPreflight();
     testRoomFill();
+    testRoomMesh();
+    testRoomTemplates();
     testSolverMetadata();
     testHybridRir();
     testOnnActivation();

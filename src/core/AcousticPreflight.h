@@ -36,6 +36,9 @@ namespace preflight {
 //      (.ofdx acoustic.feeds — ADR-0014)
 //   8. 室の一部 (.ofdx acoustic.room.fill — ADR-0017) の指定が不正、または
 //      音源・受音点がその中 (= 室の外) にある
+//   9. 三角形メッシュの室 (.ofdx acoustic.room.mesh — ADR-0019) が使えない形、
+//      メッシュ範囲が室より 1 セル以上広くない、または音源・受音点が室の外
+//      (core/RoomMesh の problems)。面どうしの交差はソルバーが調べる
 QStringList acousticRunProblems(const Project &p);
 
 // セル総数の上限 (OpenAcoustics の ac_setup / ga_setup と同じ値)

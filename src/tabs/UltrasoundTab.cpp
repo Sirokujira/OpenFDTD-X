@@ -369,7 +369,7 @@ UltrasoundTab::UltrasoundTab(Project *project, QWidget *parent)
     medNote->setStyleSheet("font-size:11px; color:palette(mid);");
     sd->vbox()->addWidget(medNote);
     // 選択した媒質を Project の材料 (ρ, c) へ反映する導線
-    m_matTarget = new QComboBox(sd);
+    m_matTarget = tabhelp::contentsCombo(sd);
     m_applyMedium = new QPushButton(I18n::tr("us_apply_btn"), sd);
     auto *applyRow = new QHBoxLayout();
     applyRow->addWidget(m_matTarget);

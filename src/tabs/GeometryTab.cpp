@@ -12,6 +12,7 @@
 #include "../widgets/SectionBox.h"
 #include "../widgets/UnitNav.h"
 #include "../I18n.h"
+#include "RoomMeshSection.h"
 #include "TabHelpers.h"
 
 #include <QButtonGroup>
@@ -709,11 +710,13 @@ const Tr kTr[] = {
       "直方体でない室を作る。ソルバ領域 (直方体) の余りを三角柱で埋め、「室の"
       "一部」に指定する (ADR-0017)。作った geometry は普通の行なので後から直せる。"
       "作り直すと、前にここで作った分だけを入れ替える。ソルバ領域の大きさを"
-      "変えたら作り直すこと。",
+      "変えたら作り直すこと。曲がった壁やドームは、下の「室をモデルから作る」のひな形で"
+      "作れる。",
       "Builds a room that is not a box: the excess of the solver region is "
       "filled with triangular prisms marked as part of the room (ADR-0017). "
       "They are ordinary geometry rows you can edit. Building again replaces "
-      "only the ones made here. Rebuild after changing the solver region." },
+      "only the ones made here. Rebuild after changing the solver region. For "
+      "curved walls and domes use the templates in Room from a model below." },
     { "geoc_rs_shape", "形", "Shape" },
     { "geoc_rs_fan", "扇形 (平面)", "Fan (plan)" },
     { "geoc_rs_gable", "切妻 (天井)", "Gable (ceiling)" },
@@ -737,6 +740,11 @@ const Tr kTr[] = {
     { "geoc_rs_bad",
       "⚠ 寸法が範囲外です (0 より大きく %1 m より小さく)。何も変えていません",
       "⚠ The size is out of range (above 0, below %1 m). Nothing was changed" },
+    { "geoc_rs_mesh",
+      "⚠ 三角形メッシュの室があり、同時には使えません。下の「室をモデルから作る」の"
+      "「メッシュの室をやめる」を押してから作ってください。何も変えていません",
+      "⚠ There is a mesh room, which cannot be combined with this. Press “Remove the "
+      "mesh room” under Room from a model below, then try again. Nothing was changed" },
     { "geoc_rs_cleared", "✓ ここで作った室の一部を %1 個消しました",
       "✓ Removed %1 room part(s) made here" },
     { "geoc_xf_section", "ユニット編集 / Unit transform", "Unit transform" },
@@ -1203,6 +1211,11 @@ GeometryTab::GeometryTab(Project *project, QWidget *parent)
     v->addWidget(buildPlacementSection());
     v->addWidget(buildHealingSection());
     v->addWidget(buildMaterialMapSection());
+    m_roomMesh = new RoomMeshSection(
+        m_p, [this](int *skipped) { return roomSource(skipped); }, body);
+    connect(m_roomMesh, &RoomMeshSection::partSelected,
+            this, &GeometryTab::roomPartSelected);
+    v->addWidget(m_roomMesh);
     v->addWidget(buildPreviewSection());
     v->addWidget(buildImportedSection());
     // ボクセル化〜ボクセル統計は Yee 格子 (FDTD) 前提のため、ドメインに
@@ -1277,6 +1290,8 @@ void GeometryTab::updateDomainVisibility()
     const bool useVoxel = (d != Domain::Underwater);
     if (m_voxSection)      m_voxSection->setVisible(useVoxel);
     if (m_voxStatsSection) m_voxStatsSection->setVisible(useVoxel);
+    // 室をモデルから作る : 使うのは室内音響のソルバーだけ
+    if (m_roomMesh) m_roomMesh->setVisible(d == Domain::Acoustic);
 
     // 分解度Δ の補足 (λ/22 の評価点) はドメインの代表波長/周波数で切替
     if (m_voxDeltaHint) {
@@ -1539,6 +1554,10 @@ QWidget *GeometryTab::buildRoomShapeSection()
     connect(m_roomAxis, &QComboBox::currentIndexChanged, this,
             [this](int) { updateRoomShapeUi(); });
     connect(make, &QPushButton::clicked, this, [this] {
+        if (!m_p->acoustic().roomMesh.isEmpty()) {
+            m_roomInfo->setText(I18n::tr("geoc_rs_mesh"));
+            return;
+        }
         double lo[3], hi[3];
         roomExtent(*m_p, lo, hi);
         const roomfill::Spec sp = roomSpec(m_roomShape, m_roomAxis, m_roomFlip,
@@ -1564,6 +1583,28 @@ QWidget *GeometryTab::buildRoomShapeSection()
     });
     suggest();
     return s;
+}
+
+ImportedMesh GeometryTab::roomSource(int *skipped) const
+{
+    if (!m_hasMesh) return ImportedMesh();
+    if (!perPartMode() || !m_lastMesh.hasGroups()) return m_lastMesh;
+    ImportedMesh out;
+    QVector<int> to(m_lastMesh.groupNames.size(), -1);
+    for (int g = 0; g < to.size(); ++g) {
+        if (partMaterial(g) == 0) { ++*skipped; continue; }
+        to[g] = out.groupNames.size();
+        out.groupNames << m_lastMesh.groupNames[g];
+    }
+    for (int t = 0; t < m_lastMesh.numTriangles; ++t) {
+        const int g = to.value(m_lastMesh.triGroup[t], -1);
+        if (g < 0) continue;
+        for (int i = 0; i < 9; ++i)
+            out.vertices.push_back(m_lastMesh.vertices[9 * t + i]);
+        out.triGroup.push_back(g);
+        ++out.numTriangles;
+    }
+    return out;
 }
 
 // 形ごとに、軸・向き・寸法の意味を言い換える

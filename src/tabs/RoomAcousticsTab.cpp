@@ -9,6 +9,7 @@
 #include "../core/OperaHalls.h"
 #include "../core/Project.h"
 #include "../core/RoomFill.h"
+#include "../core/RoomMesh.h"
 #include "../widgets/MiniPlot.h"
 #include "../widgets/SectionBox.h"
 #include "../I18n.h"
@@ -2086,8 +2087,8 @@ QWidget *RoomAcousticsTab::buildReverbPage()
         recomputeAll();
         m_p->touch();
     });
-    // 計算モデル (メッシュ範囲 − 室の一部) の値を入れる。入力欄の範囲外の値は
-    // 黙って丸められるので、入れずに理由を出す
+    // 計算モデル (メッシュ範囲 − 室の一部、または三角形メッシュの室) の値を
+    // 入れる。入力欄の範囲外の値は黙って丸められるので、入れずに理由を出す
     connect(fromModel, &QPushButton::clicked, this, [this, modelMsg] {
         const auto show = [modelMsg](const QString &text, bool ok) {
             modelMsg->setText(text);
@@ -2095,12 +2096,24 @@ QWidget *RoomAcousticsTab::buildReverbPage()
                                        : "font-size:11px; color:#C0392B;");
             modelMsg->setVisible(true);
         };
-        const roomfill::Measure m = roomfill::measure(*m_p);
-        if (m.status == roomfill::Measure::Status::NoMesh)
-            return show(I18n::tr("ra_from_model_nomesh"), false);
-        if (m.status == roomfill::Measure::Status::BadPart)
-            return show(I18n::tr("ra_from_model_badpart").arg(m.geometry), false);
-        if (!m.ok()) return show(I18n::tr("ra_from_model_noroom"), false);
+        roomfill::Measure m;
+        if (!m_p->acoustic().roomMesh.isEmpty()) {
+            const roommesh::Check c =
+                roommesh::Model(m_p->acoustic().roomMesh).check();
+            if (!c.ok())
+                return show(I18n::tr("ra_from_model_badmesh")
+                                .arg(roommesh::describe(c)), false);
+            for (int k = 0; k < 3; ++k) m.size[k] = c.hi[k] - c.lo[k];
+            m.volume = c.volume;
+            m.surface = c.surface;
+        } else {
+            m = roomfill::measure(*m_p);
+            if (m.status == roomfill::Measure::Status::NoMesh)
+                return show(I18n::tr("ra_from_model_nomesh"), false);
+            if (m.status == roomfill::Measure::Status::BadPart)
+                return show(I18n::tr("ra_from_model_badpart").arg(m.geometry), false);
+            if (!m.ok()) return show(I18n::tr("ra_from_model_noroom"), false);
+        }
         const QDoubleSpinBox *box[] = { m_roomL, m_roomW, m_roomH, m_volume,
                                         m_surface };
         const double val[] = { m.size[0], m.size[1], m.size[2], m.volume,

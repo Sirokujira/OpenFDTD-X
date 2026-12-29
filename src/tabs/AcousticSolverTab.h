@@ -83,6 +83,7 @@ private:
 
     Project        *m_p;
     AcousticRunner *m_runner = nullptr;
+    QString         m_runSolver;           // 直前に起動したソルバー (理由の表示用)
     bool            m_updating = false;
 
     QComboBox    *m_backend = nullptr;

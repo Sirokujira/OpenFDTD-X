@@ -345,7 +345,8 @@ src/
     ├── GeneralTab    全般 (solver/abc/pbc/frequency)
     ├── MeshTab       メッシュ (xmesh/ymesh/zmesh)
     ├── MaterialTab   物性値・集中定数 (material/load)
-    ├── GeometryTab   物体形状 (geometry + STL取込)
+    ├── GeometryTab   物体形状 (geometry + STL取込)。音響では、取り込んだモデルか
+    │                 ひな形 (円弧の後壁・ドームなど) を室にできる (ADR-0019)
     ├── SourceTab     波源・観測点 (feed/planewave/point)
     ├── Post1Tab      ポスト処理(1) 周波数特性
     ├── Post2Tab      ポスト処理(2) 遠方界・近傍界
