@@ -3,6 +3,7 @@
 // 実際の xmesh/ymesh/zmesh から選択平面のグリッド線を描く。5本ごとに
 // 太線 (モックと同じ強調)。物体形状ユニットは点線の矩形で重ね描きする。
 #pragma once
+#include <QString>
 #include <QWidget>
 
 namespace ofd {
@@ -17,6 +18,7 @@ public:
 
     void setPlane(int plane) { m_plane = plane; update(); }
     int  plane() const { return m_plane; }
+    QString title() const;      // 見出し (平面と、軸ごとの分割数・セル数)
 
 protected:
     void paintEvent(QPaintEvent *) override;

@@ -753,6 +753,10 @@ struct AcousticOpts {
         // 3 次・4 次の 1 本の経路に含む鏡面反射の上限
         // (acoustic.ga.diffraction_reflections)
         bool   hasDiffractionRefl = false; int diffractionRefl = 2; // 0..5
+        // 三角形メッシュの室 (ADR-0019) の稜線でも回折する
+        // (acoustic.ga.diffraction_room_edges。既定 false)。diffraction が
+        // true のときだけ効く
+        bool   hasDiffractionRoom = false; bool diffractionRoom = false;
     };
     GaParams ga;
 
@@ -1132,6 +1136,18 @@ struct TransmissionLineOpts {
     bool    z0ReIm = false;    // 複素 Z₀ を出す
 };
 
+// ── 公差タブのばらつき要因の上書き (.ofdx "tolerance.sources") ──────────────
+// 公差タブの要因表は、ドメインごとの既定値 (ToleranceTab 内の表) から作る。
+// 利用者が編集した行だけをここに持ち、表を作り直すときに既定値へ重ねる。
+// 1 行も編集していなければ空のままで、.ofdx にはキー自体を書かない。
+struct ToleranceSource {
+    QString domain;            // "em" / "optical" / "acoustic" / "underwater"
+    QString key;               // 要因の識別子 (I18n キー。表示名とは別)
+    bool    enabled = true;
+    double  center = 0.0;
+    double  spread = 0.0;      // σ / 半幅 / 尺度 (分布による)
+};
+
 // ── メッシュ細分化領域 (.ofdx "geometry.refine_regions") ────────────────────
 // GeometryTab「細分化領域」表の 1 行。局所的に格子を細かく (あるいは粗く)
 // したい直方体領域の *定義* で、利用者が入力するデータそのもの。
@@ -1460,6 +1476,7 @@ public:
     TransmissionLineOpts &tline()    { return m_tline; }
     Tidy3dOpts         &tidy3d()      { return m_tidy3d; }
     QVector<RefineRegion> &refineRegions() { return m_refineRegions; }
+    QVector<ToleranceSource> &toleranceSources() { return m_toleranceSources; }
     QVector<CircuitPortRow> &circuitPorts() { return m_circuitPorts; }
     CircuitOpts &circuit() { return m_circuit; }
     CircuitBoard &circuitBoard() { return m_circuitBoard; }
@@ -1487,6 +1504,7 @@ public:
     const TransmissionLineOpts &tline() const { return m_tline; }
     const Tidy3dOpts        &tidy3d()     const { return m_tidy3d; }
     const QVector<RefineRegion> &refineRegions() const { return m_refineRegions; }
+    const QVector<ToleranceSource> &toleranceSources() const { return m_toleranceSources; }
     const QVector<CircuitPortRow> &circuitPorts() const { return m_circuitPorts; }
     const CircuitOpts &circuit() const { return m_circuit; }
     const CircuitBoard &circuitBoard() const { return m_circuitBoard; }
@@ -1569,6 +1587,7 @@ private:
     TransmissionLineOpts m_tline;
     Tidy3dOpts         m_tidy3d;
     QVector<RefineRegion> m_refineRegions;   // 既定は空 (.ofdx へ書かない)
+    QVector<ToleranceSource> m_toleranceSources;   // 既定は空 (.ofdx へ書かない)
     // 既定行のままなら .ofdx へキーを書かない (旧ファイルとバイト一致)
     QVector<CircuitPortRow> m_circuitPorts = defaultCircuitPorts();
     CircuitOpts m_circuit;

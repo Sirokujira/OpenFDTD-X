@@ -335,7 +335,7 @@ src/
 │   ├── SectionBox.{h,cpp}     見出し付きグループボックス
 │   ├── MiniPlot.{h,cpp}       共用XYミニプロット (分散曲線/RT60/NC/エコーグラム)
 │   ├── UnitNav.{h,cpp}        ユニット番号ナビ (◀ n/総数 ▶)
-│   ├── Viewport3D.{h,cpp}     QPainter 製 3Dワイヤフレームビュー (OpenGL不要)。
+│   ├── Viewport3D.{h,cpp}     QPainter 製 3D ビュー (OpenGL不要)。
 │   │                          結果 HDF5 の断面を 3D 空間の実位置へ重ねられる
 │   ├── PlotPanel.{h,cpp}      波源波形プレビュー + 収束履歴プロット
 │   ├── LogConsole.{h,cpp}     等幅ログペイン
@@ -390,8 +390,8 @@ src/
 4. **tidy3d は光FDTD専用のクラウドバックエンド** — 独立した物理ドメインではなく
    光ドメインのタブとして配置。クラウド送信ボタンは光ドメイン選択時のみ有効。
 
-5. **ビューポートは OpenGL 非依存** — `Viewport3D` は `QPainter` の正射影
-   ワイヤフレーム。ヘッドレス/リモート環境でも動作する。
+5. **ビューポートは OpenGL 非依存** — `Viewport3D` は `QPainter` の正射影で
+   描く。ヘッドレス/リモート環境でも動作する。
 
 ## デザインリファレンス
 元の HTML/CSS/JS モック (`claude.ai/design` バンドル) と各画面が対応する。

@@ -17,6 +17,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QString>
+#include <QStringList>
 
 namespace ofd {
 
@@ -56,6 +57,8 @@ public:
     QString workingDir() const { return m_cfg.workingDir; }
     // 直前の実行が、メッシュの室を読まないソルバーだったために失敗したか
     bool roomMeshIgnored() const { return m_roomMeshIgnored; }
+    // 直前の実行が solver.log に書いた注意 ("warning:" の行)。正常終了のときだけ
+    QStringList warnings() const { return m_warnings; }
 
     // ソルバーを解決して起動する。失敗は logLine + finished(false) で通知。
     void start(const AcousticRunConfig &cfg);
@@ -103,6 +106,7 @@ private:
     QProcess         *m_proc = nullptr;
     AcousticRunConfig m_cfg;
     bool              m_roomMeshIgnored = false;
+    QStringList       m_warnings;
 };
 
 } // namespace ofd

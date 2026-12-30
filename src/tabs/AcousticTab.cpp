@@ -138,11 +138,13 @@ const bool s_i18n = [] {
               "▸ 受音点は .ofdx に保存され、行数が「受音点数」と連動します。"
               "位置は「x, y, z」[m] で編集してください "
               "(数値以外を入力した行は保存値に戻ります)。"
-              "受音点をソルバーへ渡す処理は未実装です。",
+              "外部音響ソルバー (FDTD / 幾何音響) は .ofdx の受音点をそのまま読み、"
+              "受音点ごとの RIR を書き出します。",
               "▸ Receivers are stored in the .ofdx sidecar and the row count "
               "tracks \"# receivers\". Edit a position as \"x, y, z\" [m] "
               "(a row that fails to parse reverts to the stored value). "
-              "Passing receivers to a solver is not implemented yet.");
+              "The external acoustic solvers (FDTD / geometric) read these "
+              "receivers from the .ofdx and write one RIR per receiver.");
     // 周波数帯域 / Band
     I18n::reg("ac2_band_section", "周波数帯域", "Band");
     I18n::reg("ac2_third_octave", "1/3オクターブ", "1/3 octave");

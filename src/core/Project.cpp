@@ -401,6 +401,8 @@ void Project::clear()
     m_tidy3d = Tidy3dOpts{};
     // 細分化領域は既定で無し (利用者が GeometryTab で定義する)
     m_refineRegions.clear();
+    // 公差の要因表の編集も持ち越さない
+    m_toleranceSources.clear();
     // ポート定義 / フォトニックネットリストは既定行に戻す
     m_circuitPorts = defaultCircuitPorts();
     m_photonicNet = defaultPhotonicNetlist();

@@ -33,9 +33,10 @@ const bool s_i18n = [] {
     I18n::reg("ant_title", "アンテナ特性 (OpenFDTD §2.13)",
               "Antenna characteristics (OpenFDTD §2.13)");
     I18n::reg("ant_hint",
-              "アンテナ解析専用の評価指標 (計算は未実装 — 出力項目の選択のみ)。",
-              "Antenna-specific figures of merit (computation not implemented — "
-              "this page only selects output items).");
+              "アンテナ解析専用の評価指標。直近の計算結果 (給電点表と遠方界) から"
+              "求めます。",
+              "Antenna-specific figures of merit, computed from the latest run "
+              "(the feed table and the far field).");
 
     // 入力特性 / Input characteristics
     I18n::reg("ant_input", "入力特性", "Input characteristics");
@@ -260,7 +261,7 @@ AntennaCharTab::AntennaCharTab(Project *project, QWidget *parent)
     auto *csvBtn = new QPushButton("📄 antenna_report.csv", sOut);
     auto *h5Btn  = new QPushButton("📊 antenna_pattern.h5", sOut);
     auto *necBtn = new QPushButton("📐 .nec / .ffe", sOut);
-    // CSV は実装済み (ofd の実行結果を読んで書く)。HDF5 / NEC は未実装。
+    // CSV と HDF5 (USE_HDF5 ビルド) は ofd の実行結果を読んで書く。NEC・FFE は未実装。
     connect(csvBtn, &QPushButton::clicked, this, &AntennaCharTab::exportCsv);
     // HDF5 は任意依存 (USE_HDF5)。無効ビルドでは「書式の仕様が無い」のでは
     // なく「このビルドに HDF5 が入っていない」ので、理由もそう書き分ける。

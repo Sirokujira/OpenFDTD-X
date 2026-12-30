@@ -43,6 +43,9 @@ private:
     // 精度 → Δx → Courant 限界 Δt (domain は Domain を int にしたもの —
     // このヘッダは Project.h を include しないため)
     void updateDtNote(int domain, int acc);
+    // 精度スライダ (λ/N) → 粗すぎる区間だけメッシュを細かくする (確認つき)。
+    // λ はプロジェクトの最高周波数と材料の最大屈折率から出す
+    void applyAccuracyToMesh();
     // ドメイン → 基準波長・周波数表示/時間単位/項目の出し分け
     void updateEstimates();     // Project → セル数/メモリ/Δt/ステップ数/面別 BC 表
 
@@ -51,6 +54,8 @@ private:
 
     // ドメイン出し分け用 (音響系では FDTD 固有項目を隠す)
     QLabel      *m_hint;        // 冒頭ヒント (ドメイン別に文言切替)
+    QWidget     *m_meshApplyRow = nullptr;   // 「この精度でメッシュを細かくする」(EM/光のみ)
+    QLabel      *m_meshApplyNote = nullptr;  // 直近の適用結果
     QFormLayout *m_meshForm;    // メッシュ設定セクションのフォーム
     QFormLayout *m_timeForm;    // シミュレーション時間セクションのフォーム
     QHBoxLayout *m_dtRow;       // Δt (CFL) 行

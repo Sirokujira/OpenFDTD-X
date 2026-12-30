@@ -15,7 +15,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QStandardItemModel>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <cmath>
@@ -34,16 +33,15 @@ const bool s_i18n = [] {
               "歩留まりを評価する画面。\n"
               "【実計算】入力ばらつきそのものの確率分布 (下の表の分布・中心・σ "
               "から解析的に計算。表を編集すると即座に反映されます)\n"
-              "【未計算】性能 (FoM) の分布と歩留まり — 各サンプルについて"
-              "ソルバーを走らせる必要があり、モンテカルロは未実装です。",
+              "【実行で計算】性能 (FoM) の分布と歩留まり — 「モンテカルロ」の"
+              "実行で各サンプルについてソルバーを走らせて求めます。",
               "Samples manufacturing and environmental variation by Monte Carlo "
               "and evaluates the performance distribution and yield.\n"
               "[computed] the probability distribution of the input variation "
               "itself (analytic, from the distribution / center / σ in the "
               "table below — edits apply immediately)\n"
-              "[not computed] the performance (FoM) distribution and the yield: "
-              "these need a solver run per sample and Monte Carlo is not "
-              "implemented.");
+              "[computed by a run] the performance (FoM) distribution and the "
+              "yield: the Monte Carlo run solves each sample with the solver.");
 
     I18n::reg("tol_sources", "ばらつき要因", "Variation sources");
     I18n::reg("tol_c_item", "項目", "Item");
@@ -81,8 +79,14 @@ const bool s_i18n = [] {
               "(波源と frequency1 が要ります)",
               "Fewer than two samples yielded the FoM (feed reflection) "
               "— a feed and frequency1 are required");
-    I18n::reg("tol_sobol_na", "Sobol' 列は未実装",
-              "Sobol' sequences are not implemented");
+    I18n::reg("tol_sobol_na", "Sobol' 列で扱える変数は %1 個までです (適用中 %2 個)",
+              "Sobol' sequences handle up to %1 variables (%2 applied)");
+    I18n::reg("tol_sobol_tip",
+              "低食い違い列 (seed 固定のデジタルシフト付き)。"
+              "サンプル数を 2 の累乗にすると各変数の分布を等分に覆います。",
+              "Low-discrepancy sequence (with a "
+              "fixed-seed digital shift). A power-of-two sample count covers "
+              "each variable's distribution in equal strata.");
     I18n::reg("tol_yield_fmt", "歩留まり %1 % (%2 / %3 サンプル)",
               "Yield %1 % (%2 of %3 samples)");
     I18n::reg("tol_stats_fmt",
@@ -97,13 +101,17 @@ const bool s_i18n = [] {
               "中心と σ / 半幅は編集できます (数値のみ。不正な入力は元の値へ"
               "戻します)。σ は正規分布では標準偏差、一様分布では半幅 a、"
               "レイリー分布では尺度パラメータです。この表は下の分布表示に"
-              "使われますが、プロジェクトへの保存とソルバー連携は未実装です。",
+              "使われ、比誘電率の行はモンテカルロで材料 1 の εr の変動として"
+              "ソルバーへ渡ります (ほかの行はソルバーへ当てる先がありません)。"
+              "編集した行はプロジェクト (.ofdx) に保存されます。",
               "Center and σ / half-width are editable (numbers only; invalid "
               "input reverts). σ is the standard deviation for a normal "
               "distribution, the half-width a for a uniform one, and the scale "
               "parameter for a Rayleigh one. The table feeds the distribution "
-              "plot below; saving it to the project and using it in the solver "
-              "are not implemented.");
+              "plot below, and the permittivity row reaches the solver in the "
+              "Monte Carlo run as a variation of material 1's εr (the other "
+              "rows have nothing in the solver to act on). Edited rows are saved "
+              "with the project (.ofdx).");
 
     // 分布名
     I18n::reg("tol_d_normal", "正規", "Normal");
@@ -147,10 +155,10 @@ const bool s_i18n = [] {
     I18n::reg("tol_criteria", "合格条件", "Pass criteria");
     I18n::reg("tol_results", "入力ばらつきの分布 / 結果",
               "Input variation distribution / results");
-    // モンテカルロは未実装なので「完了」も歩留まりも偽装しない
+    // 実行するまで「完了」も歩留まりも偽装しない
     I18n::reg("tol_lastrun", "最終ラン: 未実行", "Last run: not run yet");
-    I18n::reg("tol_yield_na", "歩留まり: 未計算 (モンテカルロ未実装)",
-              "Yield: not computed (Monte Carlo not implemented)");
+    I18n::reg("tol_yield_na", "歩留まり: 未計算 (モンテカルロ未実行)",
+              "Yield: not computed (Monte Carlo not run)");
     I18n::reg("tol_var", "表示する変数", "Variable to plot");
     I18n::reg("tol_var_none", "(連続分布の有効な変数がありません)",
               "(no enabled variable with a continuous distribution)");
@@ -166,15 +174,15 @@ const bool s_i18n = [] {
               "上のグラフは選択した「入力変数」の確率密度 (解析形) です。"
               "被覆確率は正規分布の ±3σ (99.73%) に揃えてあり、一様分布・"
               "レイリー分布でも同じ確率を含む区間を示します。"
-              "性能 (FoM) の分布・歩留まり・感度は表示していません — "
-              "モンテカルロ (各サンプルでソルバーを実行) が未実装のためです。",
+              "モンテカルロを実行すると、図は性能 (FoM) の分布に替わり、"
+              "歩留まりと統計が出ます。感度分析は未実装です。",
               "The plot above is the analytic probability density of the "
               "selected INPUT variable. The coverage probability is matched to "
               "±3σ of a normal distribution (99.73%), so uniform and Rayleigh "
               "variables show the interval holding the same probability. The "
-              "performance (FoM) distribution, yield and sensitivity are NOT "
-              "shown because Monte Carlo (a solver run per sample) is not "
-              "implemented.");
+              "Monte Carlo run replaces the plot with the performance (FoM) "
+              "distribution and shows the yield and statistics. Sensitivity "
+              "analysis is not implemented.");
     I18n::reg("tol_report", "📤 統計レポート (PDF)", "📤 Statistics report (PDF)");
     I18n::reg("tol_sensitivity", "📊 Sensitivity 解析", "📊 Sensitivity analysis");
     I18n::reg("tol_robust", "🎯 ロバスト最適化", "🎯 Robust optimization");
@@ -334,7 +342,7 @@ ToleranceTab::ToleranceTab(Project *project, QWidget *parent)
     connect(m_sources, &QTableWidget::itemChanged,
             this, &ToleranceTab::onSourceEdited);
     sSrc->vbox()->addWidget(m_sources);
-    // 表は分布表示に使われる。保存・ソルバー連携が無いことは注記で明示する
+    // 表は分布表示とモンテカルロ (比誘電率の行のみ) に使われ、編集は .ofdx に保存する
     sSrc->vbox()->addWidget(noteLabel(I18n::tr("tol_src_note"), sSrc));
     v->addWidget(sSrc);
 
@@ -347,12 +355,7 @@ ToleranceTab::ToleranceTab(Project *project, QWidget *parent)
     m_sampling->addItem(I18n::tr("tol_random"));
     m_sampling->addItem(I18n::tr("tol_lhs"));
     m_sampling->addItem(I18n::tr("tol_sobol"));
-    // Sobol' 列は未実装 — 選ばせない (選べるのに効かない状態を作らない)
-    if (auto *sm = qobject_cast<QStandardItemModel *>(m_sampling->model()))
-        if (auto *it = sm->item(2)) {
-            it->setFlags(it->flags() & ~Qt::ItemIsEnabled);
-            it->setToolTip(I18n::tr("tol_sobol_na"));
-        }
+    m_sampling->setItemData(2, I18n::tr("tol_sobol_tip"), Qt::ToolTipRole);
     m_sampling->setCurrentIndex(1);          // 既定 "lhs"
     sMc->form()->addRow(I18n::tr("tol_method"), m_sampling);
     // 実行 — 1 サンプル = ソルバー 1 回。何サンプル走るのか、どの要因が
@@ -404,7 +407,7 @@ ToleranceTab::ToleranceTab(Project *project, QWidget *parent)
             this, &ToleranceTab::updateDistribution);
 
     auto *yRow = new QHBoxLayout();
-    // 歩留まりは未計算 (モンテカルロ未実装) — 数値を出さない
+    // 歩留まりはモンテカルロを実行するまで未計算 — 数値を出さない
     m_yield = makeBadge(I18n::tr("tol_yield_na"), "", sRes);
     m_yield->setWordWrap(false);   // バッジは 1 行で内容幅に合わせる
     yRow->addWidget(m_yield);
@@ -441,6 +444,8 @@ ToleranceTab::ToleranceTab(Project *project, QWidget *parent)
     setFrameShape(QFrame::NoFrame);
 
     connect(project, &Project::domainChanged, this, &ToleranceTab::rebuildDomain);
+    // 開いたファイルの要因表の編集 (.ofdx "tolerance") を反映する
+    connect(project, &Project::loaded, this, &ToleranceTab::rebuildDomain);
     rebuildDomain();
     updateMcUi();
 }
@@ -468,6 +473,7 @@ void ToleranceTab::rebuildDomain()
     for (int i = 0; i < n; ++i) {
         VarRow r;
         r.enabled      = defs[i].ck;
+        r.key          = QString::fromUtf8(defs[i].nameKey);
         r.name         = I18n::tr(defs[i].nameKey);
         r.unit         = defs[i].unit ? QString::fromUtf8(defs[i].unit)
                                       : I18n::tr(defs[i].unitKey);
@@ -475,6 +481,14 @@ void ToleranceTab::rebuildDomain()
         r.var.center   = defs[i].center;
         r.var.spread   = defs[i].spread;
         r.applied      = defs[i].applied;
+        // 保存されている編集を既定値へ重ねる (σ は正のときだけ — 不正値で
+        // 分布を壊さない)
+        for (const ToleranceSource &t : m_p->toleranceSources()) {
+            if (t.domain != domainKey(d) || t.key != r.key) continue;
+            r.enabled = t.enabled;
+            if (std::isfinite(t.center)) r.var.center = t.center;
+            if (std::isfinite(t.spread) && t.spread > 0.0) r.var.spread = t.spread;
+        }
         m_vars.append(r);
     }
     fillSourceTable();
@@ -556,9 +570,17 @@ void ToleranceTab::startMonteCarlo()
     if (!ok || n < 2) { m_mcStatus->setText(I18n::tr("tol_mc_need")); return; }
     n = qMin(n, kMcMaxSamples);
 
-    const montecarlo::Method method =
-        (m_sampling->currentIndex() == 0) ? montecarlo::Method::Random
-                                          : montecarlo::Method::Latin;
+    const int mi = m_sampling->currentIndex();
+    const montecarlo::Method method = mi == 0 ? montecarlo::Method::Random
+                                    : mi == 2 ? montecarlo::Method::Sobol
+                                              : montecarlo::Method::Latin;
+    if (method == montecarlo::Method::Sobol
+        && vars.size() > std::size_t(montecarlo::kSobolMaxDims)) {
+        m_mcStatus->setText(I18n::tr("tol_sobol_na")
+                                .arg(montecarlo::kSobolMaxDims)
+                                .arg(int(vars.size())));
+        return;
+    }
     // seed は固定 — 同じ設定で同じ結果が出ないと解析として使えない
     const std::vector<double> flat =
         montecarlo::sample(vars, n, method, 20260807ULL);
@@ -716,6 +738,7 @@ void ToleranceTab::onSourceEdited(QTableWidgetItem *item)
 
     if (item->column() == ColCheck) {
         row.enabled = (item->checkState() == Qt::Checked);
+        storeSource(row);
         refreshVarChoices();
         updateDistribution();
         return;
@@ -734,7 +757,31 @@ void ToleranceTab::onSourceEdited(QTableWidgetItem *item)
     m_updating = true;
     item->setText(num(isSpread ? row.var.spread : row.var.center));
     m_updating = false;
+    storeSource(row);
     updateDistribution();
+}
+
+// 編集した行を Project へ書く (同じドメイン・要因の行があれば置き換える)。
+// .ofdx の "tolerance.sources" として保存される。
+void ToleranceTab::storeSource(const VarRow &row)
+{
+    const QString dom = domainKey(m_p->activeDomain());
+    QVector<ToleranceSource> &rows = m_p->toleranceSources();
+    ToleranceSource *hit = nullptr;
+    for (ToleranceSource &t : rows)
+        if (t.domain == dom && t.key == row.key) hit = &t;
+    if (!hit) {
+        rows.push_back(ToleranceSource());
+        hit = &rows.last();
+        hit->domain = dom;
+        hit->key = row.key;
+    }
+    const bool same = hit->enabled == row.enabled && hit->center == row.var.center
+                   && hit->spread == row.var.spread;
+    hit->enabled = row.enabled;
+    hit->center = row.var.center;
+    hit->spread = row.var.spread;
+    if (!same) m_p->touch();
 }
 
 // 有効かつ連続分布の変数だけを選択コンボへ入れる

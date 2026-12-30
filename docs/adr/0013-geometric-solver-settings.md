@@ -118,3 +118,17 @@ OpenAcoustics に平行な稜線の 3 次・4 次の回折が入る (ADR-0018)�
 - 3 次・4 次の 1 本の経路に含む鏡面反射の上限 `diffraction_reflections` (0〜5、
   既定 2) を足した。次数が 3 以上のときだけ有効。
 - 3・4 は対応したソルバーが要る。古いソルバーは範囲外として理由を出して止まる。
+
+## 追記 (2026-12-29): `diffraction_room_edges` を 14 項目目に
+
+OpenAcoustics に、三角形メッシュの室 (ADR-0019) の稜線での回折が入る
+(`acoustic.ga.diffraction_room_edges`、bool、既定 false)。対象は、室の側の角が 180 度を
+超える辺 (L 字の角、バルコニーや舞台の縁)。GTD の閉形式、影の境界の連続性、相反性、
+同じ形を障害物で置いた室との一致 (傾けた室で 3 次まで) で検証してある (検証 (R))。
+
+- GaParams に `hasDiffractionRoom` / `diffractionRoom` を足し、「室の角でも回折する」の
+  チェックを置く (稜線の回折がオンのときだけ有効)。既定のままならキーを書かない。
+  selftest `ga-ofdx:` に 3 判定を足した。
+- 既定にしないのは、メッシュの室と `diffraction` を使う既存の入力の結果を変えないため。
+- このキーを知らない古いソルバーは黙って無視する。対応したソルバーは metadata に
+  `diffraction_room_edges` (稜線の数) を書く。

@@ -8,6 +8,7 @@
 #pragma once
 #include <QScrollArea>
 
+#include "../acoustics/core/HybridRir.h"
 #include "../kernel/AcousticRunner.h"
 
 class QCheckBox;
@@ -77,7 +78,12 @@ private:
     void stopSolver();
     // ハイブリッド RIR 合成 (低域 FDTD + 高域 幾何音響)。ファイル 2 本を
     // acoustics::buildHybridRir へ渡し、結果を WAV へ書き出す。
-    void buildHybrid();
+    // 計算は秒単位なので別スレッド。assign = 終わったら可聴化の RIR に設定する。
+    void buildHybrid(bool assign = false);
+    void finishHybrid(const QString &outPath, bool assign,
+                      const acoustics::AcousticResult<acoustics::AudioBuffer> &mix,
+                      const acoustics::HybridRirInfo &info,
+                      const QStringList &notes);
     // 入力の揃い具合に応じて合成ボタンの有効/無効と理由 (ツールチップ) を更新
     void updateHybridUi();
 
@@ -109,6 +115,7 @@ private:
     QCheckBox      *m_gaDiffr = nullptr;     // 1 次エッジ回折 (acoustic.ga.diffraction)
     QSpinBox       *m_gaDiffrOrder = nullptr; // 回折の次数 (acoustic.ga.diffraction_order)
     QSpinBox       *m_gaDiffrRefl = nullptr;  // 3 次・4 次の反射の上限 (…diffraction_reflections)
+    QCheckBox      *m_gaDiffrRoom = nullptr; // メッシュの室の稜線でも (…diffraction_room_edges)
     QCheckBox      *m_gaDiffrGap = nullptr;  // 別々の障害物の間も (…diffraction_between_obstacles)
     QDoubleSpinBox *m_gaTemp = nullptr, *m_gaHumid = nullptr, *m_gaPress = nullptr;
     QCheckBox      *m_gaRadiusAuto = nullptr, *m_gaDurAuto = nullptr;
@@ -137,6 +144,9 @@ private:
     // 段が進行中は rirReady を可聴化へ流さない (中間 RIR を最終結果として
     // 扱わないため — 最後の合成結果だけを設定する)。
     int m_hybridPhase = 0;
+    bool m_hyBusy = false;           // 合成を計算中 (別スレッド)
+    int  m_loadCount = 0;            // 開いたプロジェクトの通し番号 (合成中の切替の検出)
+    int  m_hyWarnings = 0;           // 一括実行の 2 本が出した注意の数
 };
 
 } // namespace ofd

@@ -250,11 +250,13 @@ const bool s_i18n = [] {
     ofd::I18n::reg("h5_movie_note",
                    "▸ FPS・解像度・コーデックは ffmpeg へ渡ります "
                    "(FPS 未入力なら再生速度から決まります)。解像度「元のまま」"
-                   "は拡大しません。図中への凡例・形状の焼き込みは未実装です。",
+                   "は拡大しません。色の目盛と形状の輪郭は上のチェックで書き出す画像に"
+                   "焼き込めます (形状は断面の座標を持つ時系列のときだけ)。",
                    "▸ The FPS, resolution and codec are passed to ffmpeg (an "
                    "empty FPS falls back to the playback speed). \"Native\" "
-                   "resolution does not rescale. Burning the colour bar or the "
-                   "geometry into the frames is not implemented.");
+                   "resolution does not rescale. The checks above burn the colour "
+                   "scale and the geometry outlines into the exported frames (the "
+                   "geometry only for a time series with slice coordinates).");
     ofd::I18n::reg("h5_movie", "動画設定", "Movie settings");
     ofd::I18n::reg("h5_resolution", "解像度", "Resolution");
     ofd::I18n::reg("h5_codec", "コーデック", "Codec");

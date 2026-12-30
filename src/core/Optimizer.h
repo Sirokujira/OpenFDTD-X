@@ -1,5 +1,5 @@
-// Optimizer.h — 微分を使わない箱制約付き最適化 (PSO / 実数値 GA)。
-// Qt 非依存 / C++17。OptimizeTab の「PSO」「GA」手法の実体。
+// Optimizer.h — 微分を使わない箱制約付き最適化 (PSO / 実数値 GA / ベイズ最適化)。
+// Qt 非依存 / C++17。OptimizeTab の「PSO」「GA」「ベイズ」手法の実体。
 //
 // ── なぜ ask / tell なのか ─────────────────────────────────────────────────
 //
@@ -30,6 +30,20 @@
 // 最良個体は必ず次世代へ残す (エリート保存) ので、最良値は世代を追って
 // 悪くならない。
 //
+// **ベイズ最適化** — ガウス過程 (GP) の代理モデル + 期待改善量 (EI)
+// (D. R. Jones, M. Schonlau & W. J. Welch, J. Global Optim. 13, 455 (1998);
+//  C. E. Rasmussen & C. K. I. Williams, "Gaussian Processes for Machine
+//  Learning", MIT Press (2006) の式 (2.25)(2.26)(2.30))。
+//   - 1 世代目はラテン超方格の初期点 (population 点)。2 世代目以降は
+//     population 点ずつ提案する (1 世代 = 一括で回すバッチ)。
+//   - 変数は [0,1] へ、評価値は平均 0・分散 1 へ正規化し、等方 RBF カーネル
+//     k = exp(−|u−u'|²/(2ℓ²)) + σn²δ を使う。ℓ は対数周辺尤度が最大になる値を
+//     格子 (0.03〜3) から選ぶ。
+//   - バッチの 2 点目以降は「kriging believer」— 選んだ点に予測平均を仮の
+//     観測値として足し (コレスキー因子を 1 行延ばすだけ)、次の点を選ぶ。
+//   - EI の最大化は候補点 (一様乱数 + 最良点の近傍) の中から選ぶ。
+//   - 代理モデルに使う点は評価値の良い順に最大 200 点 (計算量 O(N³) を抑える)。
+//
 // ── 評価できなかった点 ─────────────────────────────────────────────────────
 //
 // カーネルが落ちた・FoM が取れない点は **NaN** で `tell()` する。NaN は
@@ -44,7 +58,6 @@
 // ── 扱わないもの (絶対規則 5) ──────────────────────────────────────────────
 //
 // - 勾配 (随伴法) — カーネルが感度を返さないので実装できない。
-// - 代理モデル (ベイズ最適化) — GP の実装が要る。
 // - 多目的 (Pareto フロント) — ここは単一目的。
 // - 箱以外の制約 (等式・不等式) — ペナルティの設計が問題ごとに違うので、
 //   呼び出し側が目的関数に織り込む形にしてある。
@@ -57,7 +70,7 @@
 namespace ofd {
 namespace optim {
 
-enum class Method { ParticleSwarm = 0, Genetic = 1 };
+enum class Method { ParticleSwarm = 0, Genetic = 1, Bayesian = 2 };
 
 // 1 個の設計変数 (箱制約)
 struct Variable {
@@ -114,6 +127,8 @@ private:
     void seedPopulation();
     void stepPso(const std::vector<double> &values);
     void stepGa(const std::vector<double> &values);
+    void stepBayes();
+    void latinHypercube(int count, bool useInit);   // m_pending へ
     double rnd();                       // [0,1)
     double clampVar(int j, double v) const;
 
@@ -126,6 +141,8 @@ private:
     std::vector<std::vector<double>> m_pbest;     // PSO の個体最良
     std::vector<double>              m_pbestVal;
     std::vector<double>              m_curVal;    // GA: 現世代の評価値
+    std::vector<std::vector<double>> m_hx;        // ベイズ: 評価済みの点 (元の単位)
+    std::vector<double>              m_hy;        // ベイズ: その評価値 (有限のみ)
 
     std::vector<double> m_best;
     double   m_bestValue = 0.0;

@@ -299,11 +299,13 @@ const Tr kTr[] = {
       "▸ No model imported — once a mesh is loaded this table is filled with "
       "counts computed from the actual mesh." },
     { "geoc_heal_note",
-      "▸ 検出数はこの表で実計算した値です。自動修復 (縫合・法線統一・"
-      "デシメーション) は未実装のため、修正はモデリング側で行ってください。",
-      "▸ The counts above are computed here from the mesh. Auto-repair "
-      "(sewing, normal unification, decimation) is not implemented — fix the "
-      "model in your CAD/mesh tool." },
+      "▸ 検出数はこの表で実計算した値です。下の「自動修復実行」は頂点の溶接・"
+      "縮退三角形の除去・法線の統一を行います。穴埋めとデシメーションは"
+      "未実装なので、それはモデリング側で直してください。",
+      "▸ The counts above are computed here from the mesh. \"Run auto-heal\" "
+      "below welds vertices, removes degenerate triangles and unifies normals. "
+      "Hole filling and decimation are not implemented — fix those in your "
+      "CAD/mesh tool." },
     { "geoc_heal_skip",
       "▸ 三角形数が %1 を超えるため検査を省略しました "
       "(GUI の応答性確保のため)。",
@@ -696,13 +698,13 @@ const Tr kTr[] = {
     { "geoc_rr_new_name", "領域%1", "region%1" },
     { "geoc_rr_nomesh", "— (格子未定義)", "— (no mesh)" },
     { "geoc_rr_note",
-      "▸ 領域の定義は .ofdx に保存されます。細分化の実行は未実装のため格子は"
-      "変わりません — 「セル増」は現在の基本格子から数えた見積り "
+      "▸ 領域の定義は .ofdx に保存されます。格子は「自動細分化」を押したとき"
+      "だけ変わります — 「セル増」は現在の基本格子から数えた見積り "
       "(領域内セル数 × (r³−1)) で、r > 1 で細かく・r < 1 で粗くなります。",
-      "▸ The region definitions are saved to .ofdx. Refinement itself is not "
-      "implemented, so the grid is unchanged — \"ΔCells\" is an estimate "
-      "counted on the current base grid (cells inside × (r³−1)); r > 1 "
-      "refines, r < 1 coarsens." },
+      "▸ The region definitions are saved to .ofdx. The grid changes only when "
+      "you press \"Auto-refine\" — \"ΔCells\" is an estimate counted on the "
+      "current base grid (cells inside × (r³−1)); r > 1 refines, r < 1 "
+      "coarsens." },
 
     // ── ユニット編集 / Unit transform (tabs.jsx:409-494) ────────────────────
     { "geoc_rs_section", "室の形 (音響) / Room shape", "Room shape (acoustics)" },
@@ -810,8 +812,10 @@ const Tr kTr[] = {
     { "geoc_vox_bygroup",
       "%1: 部品ごとにボクセル化しました — %2 (合計 %L3 セル / %L4 ブロック)",
       "%1: voxelized per part - %2 (%L3 cells / %L4 bricks in total)" },
-    { "geoc_uw_refine", "細分化の設定 (細分化エンジンが未実装のため)",
-      "the refinement settings (the refinement engine is not implemented)" },
+    { "geoc_uw_refine",
+      "この節の細分化の設定 (自動細分化は下の「細分化領域」の表の比率だけを使います)",
+      "the refinement settings in this section (auto-refine uses only the "
+      "ratios in the refined-region table)" },
 };
 
 const bool s_i18n = [] {
@@ -2235,7 +2239,7 @@ QWidget *GeometryTab::buildRefineSection()
     cr->addStretch(1);
     s->vbox()->addLayout(cr);
 
-    // 細分化はエンジン未実装 — 設定はどこにも反映されない
+    // 自動細分化は領域表の比率だけを使う — この節の設定はどこにも反映されない
     s->vbox()->addWidget(tabhelp::unwiredNote(s, I18n::tr("geoc_uw_refine")));
 
     // サブグリッド / AMR はカーネル側の対応が要る — 理由を添えて無効化する
@@ -2264,8 +2268,8 @@ QWidget *GeometryTab::buildRefineSection()
 // ── 細分化領域 / Refined regions ───────────────────────────────────────────
 // Project::refineRegions() (.ofdx へ永続化) を編集する表。領域の定義自体は
 // 利用者の入力データなので実データとして持ち、「セル増」は現在の基本格子
-// (xmesh/ymesh/zmesh) から数えた見積りを表示する。細分化の実行そのものは
-// 未実装で、格子・.ofd の出力は一切変わらない (注記で明示)。
+// (xmesh/ymesh/zmesh) から数えた見積りを表示する。格子が変わるのは
+// 「自動細分化」(runRefine) を押したときだけ。
 // ── 自動細分化: 細分化領域の表 → 実際の格子 ──────────────────────────────
 void GeometryTab::runRefine()
 {

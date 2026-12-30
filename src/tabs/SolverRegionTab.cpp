@@ -1,12 +1,16 @@
 // SolverRegionTab.cpp
 #include "SolverRegionTab.h"
 #include "../core/FdtdVerification.h"
+#include "../core/MeshRefine.h"
 #include "../core/Project.h"
 #include "../widgets/SectionBox.h"
 #include "../I18n.h"
 #include "TabHelpers.h"
 
 #include <QApplication>
+
+#include <algorithm>
+#include <cmath>
 #include <QBrush>
 #include <QCheckBox>
 #include <QColor>
@@ -18,6 +22,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QSlider>
 #include <QSpinBox>
 #include <QTableWidget>
@@ -146,24 +152,60 @@ const bool s_i18n = [] {
     I18n::reg("sreg_dt_mesh",
               "いまのメッシュの最小間隔は %1 (3 軸の最小) で、実際の Δt は "
               "%2 です — こちらは軸ごとの間隔すべてから決まるので、"
-              "立方セルの式とは一致しません。スライダはメッシュを作り直さない"
-              "ので、目安として並べています。",
+              "立方セルの式とは一致しません。スライダを動かすだけではメッシュは"
+              "変わらない (下のボタンで細かくできます) ので、目安として並べています。",
               "The current mesh has a minimum spacing of %1 (smallest of the "
               "three axes) and its actual time step is %2 -- that one comes "
               "from all three axis spacings, so it does not match the "
-              "cubic-cell formula. The slider does not rebuild the mesh; the "
-              "two are shown side by side for comparison.");
+              "cubic-cell formula. Moving the slider alone does not change the "
+              "mesh (the button below refines it), so the two are shown side by "
+              "side for comparison.");
     I18n::reg("sreg_dt_nomesh",
               "メッシュがまだ無いので、実際の Δt とは比べられません。",
               "There is no mesh yet, so this cannot be compared with the "
               "actual time step.");
     I18n::reg("sreg_uw_dt",
-              "メッシュ精度スライダからメッシュを作り直すこと "
-              "(局所細分化のキーが .ofd に無いため — 含意する Δx と Δt は"
-              "下に出します)",
-              "rebuilding the mesh from the accuracy slider (the .ofd format "
-              "has no local-refinement key; the implied cell size and time "
-              "step are shown below)");
+              "メッシュを粗くすること (精度スライダは粗すぎる区間を細かくする"
+              "だけで、利用者が細かくした区間は残します)",
+              "coarsening the mesh (the accuracy slider only refines segments "
+              "that are too coarse, and keeps segments you refined yourself)");
+    I18n::reg("sreg_mesh_apply", "▶ この精度でメッシュを細かくする",
+              "▶ Refine the mesh to this accuracy");
+    I18n::reg("sreg_mesh_apply_tip",
+              "プロジェクトの最高周波数 (frequency1 / frequency2) と、材料の最大の "
+              "√(εr·μr) から媒質中の最短波長 λ を出し、セル幅が λ/N を超える区間"
+              "だけ分割数を増やします。節点は動かさず、粗くはしません。",
+              "Takes the shortest wavelength in the media from the project's "
+              "highest frequency (frequency1 / frequency2) and the largest "
+              "√(εr·μr) of the materials, and increases the divisions only of "
+              "segments whose cells are wider than λ/N. Nodes do not move and "
+              "nothing is coarsened.");
+    I18n::reg("sreg_mesh_apply_title", "メッシュを細かくする", "Refine the mesh");
+    I18n::reg("sreg_mesh_apply_nomesh",
+              "メッシュ (xmesh / ymesh / zmesh) がまだ無いか、周波数が正でないので"
+              "細かくできません。",
+              "The mesh (xmesh / ymesh / zmesh) is missing or the frequency is not "
+              "positive, so nothing can be refined.");
+    I18n::reg("sreg_mesh_apply_fine",
+              "どの区間もセル幅 %1 以下です (λ = %2 を %3 分割) — 変更はありません。",
+              "Every segment already has cells of %1 or less (λ = %2 in %3 "
+              "divisions) — nothing changes.");
+    I18n::reg("sreg_mesh_apply_confirm",
+              "セル幅が %1 (λ = %2 を %3 分割、%4・最大屈折率 %5) を超える区間を"
+              "細かくします。\n\n"
+              "  セル数   %6 → %7  (%8 倍)\n"
+              "  隣接セル比 (最大) %9\n\n"
+              "元の格子には戻せません (保存前ならファイルを開き直せます)。"
+              "続けますか?",
+              "Segments with cells wider than %1 (λ = %2 in %3 divisions, %4, "
+              "largest refractive index %5) will be refined.\n\n"
+              "  cells      %6 -> %7  (x%8)\n"
+              "  neighbour ratio (max) %9\n\n"
+              "This cannot be undone (reopen the file if you have not saved). "
+              "Continue?");
+    I18n::reg("sreg_mesh_apply_done",
+              "メッシュを細かくしました: セル数 %1 → %2 (セル幅 %3 以下)",
+              "Mesh refined: %1 -> %2 cells (cells of %3 or less)");
     I18n::reg("sreg_uw_dt_ok",
               "Δt (CFL 係数)・シミュレーション時間・自動シャットオフ "
               "— 上のチェックが ON のとき .ofd の timestep / solver へ書かれます",
@@ -268,6 +310,20 @@ SolverRegionTab::SolverRegionTab(Project *project, QWidget *parent)
     m_meshHint = new QLabel(sm);
     m_meshHint->setWordWrap(true);
     sm->form()->addRow(m_meshHint);
+
+    // 精度スライダ → 実際のメッシュ (粗すぎる区間だけ細かくする)
+    m_meshApplyRow = new QWidget(sm);
+    auto *mar = new QHBoxLayout(m_meshApplyRow);
+    mar->setContentsMargins(0, 0, 0, 0);
+    auto *meshApply = new QPushButton(I18n::tr("sreg_mesh_apply"), m_meshApplyRow);
+    meshApply->setToolTip(I18n::tr("sreg_mesh_apply_tip"));
+    connect(meshApply, &QPushButton::clicked, this,
+            &SolverRegionTab::applyAccuracyToMesh);
+    mar->addWidget(meshApply);
+    m_meshApplyNote = new QLabel(m_meshApplyRow);
+    m_meshApplyNote->setStyleSheet("font-size:11px; color:palette(mid);");
+    mar->addWidget(m_meshApplyNote, 1);
+    sm->form()->addRow(m_meshApplyRow);
 
     // セル数/メモリは Project の実メッシュからの推定 (updateEstimates が更新)
     m_cells = new QLabel(sm);
@@ -539,9 +595,9 @@ void SolverRegionTab::updateMeshDerived()
 
 // ── メッシュ精度 → Δx → Courant 限界 Δt ───────────────────────────────────
 // スライダは「1 波長を何分割するか」を選ぶ操作なので、Δx が決まれば
-// Courant 限界 Δt も決まる (core/FdtdVerification)。**メッシュ自体は作り直さ
-// ない**ので、いまのメッシュから出る Δt を並べて出し、どちらの数字なのかが
-// 分かるようにする。
+// Courant 限界 Δt も決まる (core/FdtdVerification)。メッシュはボタン
+// (applyAccuracyToMesh) を押したときだけ変わるので、いまのメッシュから出る Δt を
+// 並べて出し、どちらの数字なのかが分かるようにする。
 void SolverRegionTab::updateDtNote(int domain, int acc)
 {
     const Domain d = static_cast<Domain>(domain);
@@ -583,6 +639,71 @@ void SolverRegionTab::updateDtNote(int domain, int acc)
                                fmtTime(cfl * dtLim), cmp));
 }
 
+// ── 精度スライダ → メッシュ ─────────────────────────────────────────────────
+// λ_min = c0 / (f_max · n_max)、Δx = λ_min / N。n_max は材料の √(εr·μr) の最大
+// (分散性材料は高周波側の ε∞ を使う)。真空 (n = 1) より小さくはしない。
+void SolverRegionTab::applyAccuracyToMesh()
+{
+    const double c0 = 2.99792458e8;
+    const GeneralOpts &g = m_p->general();
+    double fmax = 0.0;
+    if (g.hasF1) fmax = std::max(fmax, std::max(g.f1min, g.f1max));
+    if (g.hasF2) fmax = std::max(fmax, std::max(g.f2min, g.f2max));
+    double n2 = 1.0;
+    for (const Material &m : m_p->materials()) {
+        const double er = (m.type == 2) ? m.einf : m.epsr;
+        const double v = er * m.amur;
+        if (std::isfinite(v) && v > n2) n2 = v;
+    }
+    const double nmax = std::sqrt(n2);
+    const int div = kLambdaDiv[qBound(1, m_meshAcc->value(), 8) - 1];
+    const double lambda = (fmax > 0.0) ? c0 / (fmax * nmax) : 0.0;
+    const double dx = verify::targetCellSize(c0 / nmax, fmax, div);
+
+    MeshRefineResult res[3];
+    bool ok = dx > 0.0;
+    for (int a = 0; a < 3 && ok; ++a) {
+        res[a] = refineToMaxSpacing(m_p->mesh(a), dx);
+        ok = res[a].valid;
+    }
+    if (!ok) {
+        QMessageBox::information(this, I18n::tr("sreg_mesh_apply_title"),
+                                 I18n::tr("sreg_mesh_apply_nomesh"));
+        return;
+    }
+    qint64 before = 1, after = 1;
+    double step = 1.0;
+    for (int a = 0; a < 3; ++a) {
+        before *= res[a].cellsBefore;
+        after  *= res[a].cellsAfter;
+        step = std::max(step, res[a].maxStepRatio);
+    }
+    const QLocale loc;
+    if (after == before) {
+        m_meshApplyNote->setText(I18n::tr("sreg_mesh_apply_fine")
+                                     .arg(fmtLen(dx), fmtLen(lambda))
+                                     .arg(div));
+        return;
+    }
+    const QString freqTxt = QStringLiteral("%1 GHz").arg(fmax / 1e9, 0, 'g', 4);
+    const QString msg = I18n::tr("sreg_mesh_apply_confirm")
+        .arg(fmtLen(dx), fmtLen(lambda))
+        .arg(div)
+        .arg(freqTxt, QString::number(nmax, 'g', 4),
+             loc.toString(before), loc.toString(after),
+             QString::number(double(after) / double(before), 'f', 1),
+             QString::number(step, 'f', 2));
+    if (QMessageBox::question(this, I18n::tr("sreg_mesh_apply_title"), msg,
+                              QMessageBox::Ok | QMessageBox::Cancel,
+                              QMessageBox::Cancel) != QMessageBox::Ok)
+        return;
+    for (int a = 0; a < 3; ++a) m_p->mesh(a) = res[a].axis;
+    m_p->touch();
+    m_meshApplyNote->setText(I18n::tr("sreg_mesh_apply_done")
+                                 .arg(loc.toString(before), loc.toString(after),
+                                      fmtLen(dx)));
+}
+
 void SolverRegionTab::updateDomainDeps()
 {
     const Domain d = m_p->activeDomain();
@@ -615,6 +736,7 @@ void SolverRegionTab::updateDomainDeps()
     m_hint->setText(I18n::tr(em ? "sreg_hint" : "sreg_hint_ac"));
     m_meshForm->setRowVisible(m_meshRefine, em);   // Conformal/Yu-Mittra
     m_meshForm->setRowVisible(m_subpixel, em);     // サブピクセル平均
+    m_meshForm->setRowVisible(m_meshApplyRow, em); // 精度 → メッシュ (電磁波長で決める)
     m_timeForm->setRowVisible(m_dtRow, em);        // Δt (CFL) + 安定バッジ
     m_timeForm->setRowVisible(m_cflRow, em);       // CFL 係数
     m_bcBox->setVisible(em);                       // PML/PEC 境界条件セクション

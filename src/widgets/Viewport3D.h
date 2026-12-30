@@ -1,5 +1,5 @@
 // Viewport3D.h — central 3D view of the project (mesh region, geometry
-// units, feeds, probes). QPainter-based orthographic wireframe so that no
+// units, feeds, probes). QPainter-based orthographic drawing so that no
 // OpenGL context is required (works in headless / remote sessions too).
 //
 // Mouse: left-drag = orbit, middle-drag = pan, wheel = zoom, double = fit.
@@ -7,6 +7,7 @@
 //         その位置にジオメトリ / 給電点 / 観測点を追加する。
 #pragma once
 #include <QByteArray>
+#include <QColor>
 #include <QImage>
 #include <QString>
 #include <QVector>
@@ -24,6 +25,7 @@ class QDropEvent;
 namespace ofd {
 
 class Project;
+struct Geometry;
 
 // ── コンポーネントのドラッグ&ドロップ契約 (ComponentsTab → Viewport3D) ─────
 // アプリ内専用の独自 MIME タイプでカテゴリと名前を運ぶ。ドロップ側の
@@ -71,8 +73,6 @@ public:
     // 正面に見る向き) へ倒す — 解が y = 0 の 1 枚の面なので、斜めから見ると
     // 線にしか見えないため。既に水中音響なら視点は触らない。
     void setDomain(Domain d);
-    void setSolidMode(bool solid) { m_solid = solid; update(); }
-    bool solidMode() const { return m_solid; }
 
     void setViewStyle(ViewStyle s);
     ViewStyle viewStyle() const { return m_viewStyle; }
@@ -193,6 +193,10 @@ private:
 
     void drawWireBox(QPainter &p, const double a[3], const double b[3],
                      const QPen &pen) const;
+    // 三角柱・角錐台・円錐台 (8 パラメータの形状)。fill が無効な色なら塗らない。
+    // 名前を置く画面位置を返す
+    QPointF drawLoft(QPainter &p, const Geometry &g, const QPen &pen,
+                     const QColor &fill) const;
     void drawDropPreview(QPainter &p);   // ドラッグ中の配置プレビュー
     void drawDropMessage(QPainter &p);   // ドロップ結果 / 拒否理由の一時表示
     // ドラッグ位置 → プレビュー状態を更新。配置可能なら true。
@@ -229,7 +233,6 @@ private:
     struct RoomView;                      // 描いている室 (形が同じ間は使い回す)
     std::unique_ptr<RoomView> m_room;
     int      m_roomPart = -1;
-    bool     m_solid = false;
     bool     m_showGrid = true;
     bool     m_showBoundary = false;
     bool     m_dark = false;

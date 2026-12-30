@@ -652,10 +652,12 @@ void ScatteringTab::refreshRcsResult()
     double radius = 0.0;
     bool isSphere = false;
     for (const Geometry &g : m_p->geometries()) {
-        const double hx = 0.5 * std::fabs(g.g[1] - g.g[0]);
-        const double hy = 0.5 * std::fabs(g.g[3] - g.g[2]);
-        const double hz = 0.5 * std::fabs(g.g[5] - g.g[4]);
-        const double h = std::max(hx, std::max(hy, hz));
+        double h = 0.0;
+        for (int a = 0; a < 3; ++a) {
+            double lo, hi;
+            g.bounds(a, &lo, &hi);
+            h = std::max(h, 0.5 * (hi - lo));
+        }
         if (h > radius) { radius = h; isSphere = (g.shape == 2); }
     }
     // Mie は「その他散乱量」の Mie にチェックがあり、かつ形状が球のときだけ。

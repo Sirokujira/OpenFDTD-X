@@ -110,4 +110,36 @@ MeshRefineResult refineAxis(const MeshAxis &axis,
     return out;
 }
 
+MeshRefineResult refineToMaxSpacing(const MeshAxis &axis, double maxSpacing)
+{
+    MeshRefineResult out;
+    if (!axis.isValid() || !(maxSpacing > 0.0) || !std::isfinite(maxSpacing))
+        return out;
+    out.valid = true;
+    out.axis = axis;
+    out.cellsBefore = axis.totalCells();
+    out.minSpacingBefore = axis.minSpacing();
+    for (int i = 0; i < axis.divs.size(); ++i) {
+        const double len = axis.nodes[i + 1] - axis.nodes[i];
+        // 丸め誤差でちょうど割り切れる区間が 1 つ増えないよう、相対 1e-9 を引く
+        const double need = std::ceil(len / maxSpacing * (1.0 - 1e-9));
+        const int d = int(std::min(need, 1.0e9));
+        if (d > out.axis.divs[i]) {
+            out.axis.divs[i] = d;
+            ++out.spansApplied;
+        }
+    }
+    out.cellsAfter = out.axis.totalCells();
+    out.minSpacingAfter = out.axis.minSpacing();
+    double step = 1.0;
+    const MeshAxis &r = out.axis;
+    for (int i = 0; i + 1 < r.divs.size(); ++i) {
+        const double a = (r.nodes[i + 1] - r.nodes[i]) / r.divs[i];
+        const double b = (r.nodes[i + 2] - r.nodes[i + 1]) / r.divs[i + 1];
+        if (a > 0.0 && b > 0.0) step = std::max(step, std::max(a / b, b / a));
+    }
+    out.maxStepRatio = step;
+    return out;
+}
+
 } // namespace ofd

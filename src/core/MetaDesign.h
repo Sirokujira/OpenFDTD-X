@@ -153,18 +153,19 @@ MetaSteeringCell designSteeringCell(const MetaDesignSpec &s, const MetaPhaseLibr
 // diagonal = 格子の対角に並べる (長さ N·p/√2、幅 √2·p の長方形に、1 個おきに半周期
 // ずれた N 個が入る)。N は偶数。矩形 (十字、他の層の縞も) は −45° 傾けて書く。
 // 楕円だけは傾けて書けないので 3 を返す。
-// 2D 格子の固有値問題の大きさ 2(2Nx+1)(2Ny+1)。計算時間はほぼ 3 乗で増え、実測で
-// 518 が約 30 秒、2000 は 30 分程度になる。
-constexpr int kMetaMaxCellMatrix = 2000;
+// 2D 格子の固有値問題の大きさ 2(2Nx+1)(2Ny+1)。計算時間はほぼ 3 乗で増え、
+// kMetaCheckRate の機械で 3100 が 30 分程度になる。既定の次数 (11) の構造 3 個 = 3082 が入る。
+constexpr int kMetaMaxCellMatrix = 3100;
 int rcwaMatrixSize(const OpticalOpts &o);
 // 単位セルの設定 o を横に n 個並べたときの大きさ (applyRcwaMetaSupercell の後の値)
 int rcwaMetaCellMatrix(const OpticalOpts &o, int n, bool diagonal = false);
 // 大きさが limit 以下に収まる最大の n (0 = 1 個でも超える)
 int rcwaMetaMaxCells(const OpticalOpts &o, int limit, bool diagonal = false);
-// 計算時間の見積り。時間 = rate × 大きさ³ とする。kMetaCheckRate は 4 コア機での
-// 実測で、大きさが kMetaRateMinMatrix 以上の計算が終わったらその機械の値に置き換える。
+// 計算時間の見積り。時間 = rate × 大きさ³ とする。kMetaCheckRate は 4 コア機の
+// 実測 2.5e-8〜3.3e-8 (大きさ 338〜3082、LAPACK と Eigen の両経路) の約 2 倍で、遅い PC の分の
+// 余裕を見てある。大きさが kMetaRateMinMatrix 以上の計算が終わったらその機械の値に置き換える。
 // 小さい計算は 3 乗に乗らない準備の時間が大半で、そこから見積もると 4 倍外れた。
-constexpr double kMetaCheckRate = 1.7e-7;      // [s]
+constexpr double kMetaCheckRate = 6e-8;        // [s]
 constexpr int    kMetaRateMinMatrix = 300;
 // 縦横に同じ次数を使うとき、構造 n 個の 1 周期が limit 以下に収まる最大の次数
 int rcwaMetaMaxHarmonics(int n, int limit);
@@ -172,8 +173,8 @@ int rcwaMetaMaxHarmonics(int n, int limit);
 // ならないので、1 スレッドの実行を並べる。threads = 利用者の設定、cores = 論理コア数。
 // メモリは 1 本あたり約 40 + 3.7e-4·大きさ² MB (実測) で、合計 4 GB までに抑える。
 int metaParallelRuns(int matrix, int threads, int cores);
-// 並べたときに 1 点が遅くなる割合 (4 コアで 4 本の実測 1.4〜1.6)
-constexpr double kMetaParallelLoss = 1.5;
+// 並べたときに 1 点が遅くなる割合 (4 コアで 4 本の実測 1.0〜1.35)
+constexpr double kMetaParallelLoss = 1.3;
 // 同時に解く計算の残り時間 [s]。ages = 計算中の各点の経過、queued = 未着手の点数、
 // each = 1 点の時間
 double metaSweepRemaining(QVector<double> ages, int queued, double each);

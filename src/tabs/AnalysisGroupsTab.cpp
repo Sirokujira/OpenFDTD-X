@@ -52,12 +52,13 @@ const bool s_i18n = [] {
     ofd::I18n::reg("ag_list_note",
                    "登録済みグループはプロジェクトの解析グループ定義です "
                    "(.ofdx に保存)。名前・モニター・出力の各セルは編集できます。"
-                   "スクリプト実行は未実装のため、この定義は記録であり計算には"
-                   "渡されません。",
+                   "選択した行のスクリプトは「▶ 実行」で走らせられます (.ofd の"
+                   "パスとグループ名を引数に渡します)。",
                    "The registered groups are this project's analysis-group "
                    "definitions (saved in .ofdx). Name / monitors / output cells "
-                   "are editable. Script execution is not implemented, so these "
-                   "definitions are a record only and are not fed to any solver.");
+                   "are editable. The script of the selected row runs with \"▶ "
+                   "Run\" (the .ofd path and the group name are passed as "
+                   "arguments).");
     ofd::I18n::reg("ag_mon_empty",
                    "モニターが未定義です (モニタータブで追加してください)",
                    "No monitors defined yet (add them in the Monitors tab)");

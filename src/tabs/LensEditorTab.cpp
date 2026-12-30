@@ -118,13 +118,14 @@ const bool s_i18n = [] {
               "Hybrid (not implemented)");
     I18n::reg("lde_merit_section","Merit Function (FoM)", "Merit Function (FoM)");
     I18n::reg("lde_merit_hint",
-              "最適化評価関数の定義 (目標・重みは編集可能。最適化そのものは未実装)。"
+              "最適化評価関数の定義 (目標・重みは編集可能。下の「最適化実行」で減衰最小二乗に掛けます)。"
               "「値」列は面テーブルから計算する — 近軸オペランド "
               "(EFFL / PIMH / ISFN) は y-nu 追跡、収差オペランド "
               "(SPHA / COMA / ASTI / DIST) は 3 次収差 (ザイデル和) による。"
               "5 次以上の収差は含まないので、大口径・広角では実光線追跡との差が出る。",
-              "Merit-function definition (target and weight are editable; the "
-              "optimizer itself is not implemented). The value column is computed "
+              "Merit-function definition (target and weight are editable; \"Run "
+              "optimization\" below applies damped least squares). The value "
+              "column is computed "
               "from the surface table: the paraxial operands (EFFL / PIMH / ISFN) "
               "from the y-nu trace, the aberration operands (SPHA / COMA / ASTI / "
               "DIST) from the third-order (Seidel) sums. Fifth- and higher-order "
@@ -145,8 +146,9 @@ const bool s_i18n = [] {
     I18n::reg("lde_b_paraxial",  "近軸 y-nu 追跡 (面テーブルから計算)",
               "Paraxial y-nu trace of the surface table");
     I18n::reg("lde_b_needreal",
-              "実光線追跡 (収差計算) が必要 — 未実装",
-              "Requires real ray tracing (aberration calculation) — not implemented");
+              "値なし — 面テーブルの近軸追跡が成り立っていないか、この演算子は未対応",
+              "No value — the paraxial trace of the surface table failed, or this "
+              "operand is not supported");
     I18n::reg("lde_b_nofield",
               "視野半角が 0 なので恒等的に 0 — 視野を入れると値が出ます",
               "Identically zero because the half-field angle is zero — enter a "

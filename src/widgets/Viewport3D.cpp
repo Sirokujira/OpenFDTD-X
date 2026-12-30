@@ -383,7 +383,6 @@ void Viewport3D::setViewStyle(ViewStyle s)
 {
     if (m_viewStyle == s) return;
     m_viewStyle = s;
-    m_solid = (s != ViewStyle::Wireframe);
     update();
 }
 
@@ -847,35 +846,34 @@ void Viewport3D::paintEvent(QPaintEvent *)
 
     // geometry units
     int unit = 0;
+    // 塗るかどうかは表示形式だけで決める (別の変数に持つと、選択欄と描画がずれる)
+    const bool solid = m_viewStyle != ViewStyle::Wireframe;
     for (const Geometry &g : m_project->geometries()) {
         ++unit;
         QColor col = accent;
-        col.setAlpha(m_solid ? 110 : 230);
+        col.setAlpha(solid ? 110 : 230);
         const QPen pen(col.lighter(120), 1.4);
 
         // all 6-parameter shapes are drawn from their bounding box; the
         // ellipsoid/cylinder shapes additionally show an inscribed outline
-        double a[3] = { g.g[0], g.g[2], g.g[4] };
-        double b[3] = { g.g[1], g.g[3], g.g[5] };
+        const double a[3] = { g.g[0], g.g[2], g.g[4] };
+        const double b[3] = { g.g[1], g.g[3], g.g[5] };
+        QPointF label = projectPoint(b[0], b[1], b[2]);
         if (Geometry::paramCount(g.shape) == 8) {
-            // 8-param shapes: use min/max of the coordinate list as a hull
-            a[0] = std::min({g.g[0], g.g[1]}); b[0] = std::max({g.g[0], g.g[1]});
-            a[1] = std::min({g.g[2], g.g[3]}); b[1] = std::max({g.g[2], g.g[3]});
-            a[2] = std::min({g.g[4], g.g[5], g.g[6], g.g[7]});
-            b[2] = std::max({g.g[4], g.g[5], g.g[6], g.g[7]});
+            label = drawLoft(p, g, pen, solid ? col : QColor());
+        } else {
+            if (solid) {
+                // shade the top face
+                QPainterPath path;
+                path.moveTo(projectPoint(a[0], a[1], b[2]));
+                path.lineTo(projectPoint(b[0], a[1], b[2]));
+                path.lineTo(projectPoint(b[0], b[1], b[2]));
+                path.lineTo(projectPoint(a[0], b[1], b[2]));
+                path.closeSubpath();
+                p.fillPath(path, col);
+            }
+            drawBox(a, b, pen);
         }
-
-        if (m_solid) {
-            // shade the top face
-            QPainterPath path;
-            path.moveTo(projectPoint(a[0], a[1], b[2]));
-            path.lineTo(projectPoint(b[0], a[1], b[2]));
-            path.lineTo(projectPoint(b[0], b[1], b[2]));
-            path.lineTo(projectPoint(a[0], b[1], b[2]));
-            path.closeSubpath();
-            p.fillPath(path, col);
-        }
-        drawBox(a, b, pen);
 
         if (g.shape == 2 || (g.shape >= 11 && g.shape <= 13)) {
             // inscribed ellipse outline on the mid plane
@@ -898,7 +896,7 @@ void Viewport3D::paintEvent(QPaintEvent *)
         }
 
         p.setPen(QColor(255,255,255,140));
-        p.drawText(projectPoint(b[0], b[1], b[2]) + QPointF(3,-3),
+        p.drawText(label + QPointF(3,-3),
                    g.name.isEmpty() ? QStringLiteral("#%1").arg(unit) : g.name);
     }
 
@@ -1463,6 +1461,101 @@ void Viewport3D::drawWireBox(QPainter &p, const double a[3], const double b[3],
                                   {0,4},{1,5},{2,6},{3,7} };
     p.setPen(pen);
     for (auto &ed : e) p.drawLine(v[ed[0]], v[ed[1]]);
+}
+
+// 三角柱・角錐台・円錐台。軸の両端 (g[0], g[1]) の断面を、同じ番号の頂点どうしで
+// つないだ形として描く。g[] の並びは Geometry::coordIndices と同じで、錐台の
+// g[4], g[5] は g[0] 側、g[6], g[7] は g[1] 側の断面の全幅 (第 1 軸, 第 2 軸)。
+QPointF Viewport3D::drawLoft(QPainter &p, const Geometry &g, const QPen &pen,
+                             const QColor &fill) const
+{
+    constexpr int kRound = 36;                      // 楕円の分割 (4 の倍数)
+    const int  own = g.shape % 10 - 1, u = (own + 1) % 3, w = (own + 2) % 3;
+    const bool prism = g.shape < 40, cone = g.shape > 50;
+    const int  n = prism ? 3 : cone ? kRound : 4;
+
+    double  v[2][kRound][3];                        // [端][頂点][x, y, z]
+    QPointF s[2][kRound];                           // その画面座標
+    QPointF label;
+    double  best = -1e308;
+    for (int e = 0; e < 2; ++e) {
+        for (int i = 0; i < n; ++i) {
+            double *q = v[e][i];
+            q[own] = g.g[e];
+            if (prism) {
+                q[u] = g.g[2 + i];
+                q[w] = g.g[5 + i];
+            } else {                                // 楕円の上の点か、矩形の 4 隅
+                const double t = 2 * M_PI * i / n;
+                const double cu = cone ? std::cos(t) : (i == 1 || i == 2) ? 1 : -1;
+                const double cw = cone ? std::sin(t) : (i >= 2) ? 1 : -1;
+                q[u] = g.g[2] + cu * g.g[4 + 2 * e] / 2;
+                q[w] = g.g[3] + cw * g.g[5 + 2 * e] / 2;
+            }
+            s[e][i] = projectPoint(q[0], q[1], q[2]);
+            // 名前は、直方体と同じく x・y・z の大きい側の頂点に置く
+            if (q[0] + q[1] + q[2] > best) {
+                best = q[0] + q[1] + q[2];
+                label = s[e][i];
+            }
+        }
+    }
+
+    if (fill.isValid()) {
+        // 直方体で上面だけを塗るのにならい、外向きの法線が上を向く面を塗る。
+        // 1 つの輪郭にまとめ、画面での回る向きをそろえておくと、面どうしが
+        // 重なっても濃くならず、境目に筋も出ない
+        QPainterPath path;
+        path.setFillRule(Qt::WindingFill);
+        const auto add = [&path](QPolygonF f) {
+            double area = 0;
+            for (int i = 1; i + 1 < f.size(); ++i) {
+                const QPointF a = f[i] - f[0], b = f[i + 1] - f[0];
+                area += a.x() * b.y() - a.y() * b.x();
+            }
+            if (area < 0) std::reverse(f.begin(), f.end());
+            path.addPolygon(f);
+            path.closeSubpath();
+        };
+        if (own == 2) {                             // 上の端
+            QPolygonF top;
+            for (int i = 0; i < n; ++i) top << s[g.g[1] > g.g[0] ? 1 : 0][i];
+            add(top);
+        }
+        // 断面の頂点の回る向き (錐台は上で並べたとおり、三角柱は入力しだい)
+        double turn = g.g[1] - g.g[0];
+        if (prism)
+            turn *= (g.g[3] - g.g[2]) * (g.g[7] - g.g[5])
+                  - (g.g[4] - g.g[2]) * (g.g[6] - g.g[5]);
+        for (int i = 0; i < n; ++i) {
+            const int j = (i + 1) % n;
+            // 側面の法線の z 成分 = 対角線の外積 (片方の端が点でも求まる)。縦の面では
+            // 0 だが、積和演算 (FMA) を使うビルドでは丸めの分だけ 0 からずれるので、
+            // 対角線の長さに比べて無視できる値は 0 とみなす
+            const double *a = v[0][i], *b = v[0][j], *c = v[1][j], *d = v[1][i];
+            const double x1 = c[0] - a[0], y1 = c[1] - a[1];
+            const double x2 = d[0] - b[0], y2 = d[1] - b[1];
+            const double nz = x1 * y2 - y1 * x2;
+            const double tiny = 1e-9 * std::hypot(x1, y1) * std::hypot(x2, y2);
+            if (std::fabs(nz) > tiny && nz * turn > 0)
+                add(QPolygonF{ s[0][i], s[0][j], s[1][j], s[1][i] });
+        }
+        p.fillPath(path, fill);
+    }
+
+    p.setPen(pen);
+    for (int e = 0; e < 2; ++e) {
+        if (cone) {
+            QPolygonF ring;
+            for (int i = 0; i <= n; ++i) ring << s[e][i % n];
+            p.drawPolyline(ring);
+        } else {
+            for (int i = 0; i < n; ++i) p.drawLine(s[e][i], s[e][(i + 1) % n]);
+        }
+    }
+    for (int i = 0; i < n; i += cone ? n / 4 : 1)   // 稜線 (円錐台は母線 4 本)
+        p.drawLine(s[0][i], s[1][i]);
+    return label;
 }
 
 // ドラッグ位置 → 配置先の再計算。配置できるときだけ true。

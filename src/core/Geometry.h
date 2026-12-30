@@ -10,6 +10,8 @@
 // 重なった領域は後のユニットが優先 (ユニット番号 = リスト順)。
 #pragma once
 #include <QString>
+#include <algorithm>
+#include <cmath>
 
 namespace ofd {
 
@@ -70,6 +72,27 @@ struct Geometry {
             }
         }
         return 0;
+    }
+
+    // 軸 axis (0=x, 1=y, 2=z) 方向の外接範囲 (*lo <= *hi)。8 個のパラメータの
+    // 形状は g[] の並びが軸と一致しないので、範囲が要る所は g[] を直接読まずに
+    // これを使う。錐台の g[4], g[5] は g[0] 側、g[6], g[7] は g[1] 側の断面の
+    // 全幅 (第1軸, 第2軸) なので、広い方の端で決まる。
+    void bounds(int axis, double *lo, double *hi) const {
+        int idx[3] = {0, 0, 0};
+        const int n = coordIndices(shape, axis, idx);
+        *lo = *hi = g[idx[0]];
+        for (int i = 1; i < n; ++i) {
+            *lo = std::min(*lo, g[idx[i]]);
+            *hi = std::max(*hi, g[idx[i]]);
+        }
+        if (n == 1) {                        // 錐台の断面の軸 (中心だけを持つ)
+            const int w = idx[0] + 2;        // 中心 g[2] → 幅 g[4], g[6]
+            const double half =
+                std::max(std::fabs(g[w]), std::fabs(g[w + 2])) / 2;
+            *lo -= half;
+            *hi += half;
+        }
     }
 };
 

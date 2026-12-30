@@ -178,6 +178,7 @@ void AcousticRunner::start(const AcousticRunConfig &cfg)
         return;
     }
 
+    m_warnings.clear();
     const QString solver = resolveSolver(m_cfg);
     if (solver.isEmpty()) {
         fail(QStringLiteral("acoustic solver not found (searched: explicit "
@@ -291,6 +292,22 @@ void AcousticRunner::onFinished(int exitCode, QProcess::ExitStatus status)
                                 "metadata.json) and computed the box around it — "
                                 "the result is not used"));
             return;
+        }
+    }
+
+    // ソルバーは入力の読み替えや対象外の事項を solver.log にだけ書く (標準出力には
+    // 出ない)。無音の結果なども含むので、画面のログへ写す
+    QFile log(wd.absoluteFilePath(QStringLiteral("solver.log")));
+    if (log.open(QIODevice::ReadOnly)) {
+        static const QRegularExpression warnRe(
+            QStringLiteral("^(\\w+: )?warning:"));
+        const QStringList lines =
+            QString::fromUtf8(log.readAll()).split(QLatin1Char('\n'));
+        for (const QString &raw : lines) {
+            const QString line = raw.trimmed();
+            if (!warnRe.match(line).hasMatch()) continue;
+            m_warnings << line;
+            emit logLine(line);
         }
     }
 

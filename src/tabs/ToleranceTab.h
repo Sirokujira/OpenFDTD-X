@@ -56,6 +56,7 @@ private:
     // ばらつき要因 1 行 (ローカル状態)。単位系は unit 列の表示に従う。
     struct VarRow {
         bool    enabled = true;
+        QString key;               // 要因の識別子 (保存用。表示名は name)
         QString name;
         QString unit;
         tolstat::Variable var;     // 分布 / 中心 / σ・半幅
@@ -67,6 +68,7 @@ private:
     void updateMcUi();
     void fillSourceTable();        // m_vars → 表
     void refreshVarChoices();      // 有効かつ連続な変数を選択コンボへ
+    void storeSource(const VarRow &row);   // 編集した行を Project へ (.ofdx に保存される)
 
     Project      *m_p;
     bool          m_updating = false;   // 表の再構築中は編集シグナルを無視する

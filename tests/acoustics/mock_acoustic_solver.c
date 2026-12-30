@@ -16,7 +16,9 @@
  *                   環境変数 OFDX_MOCK_OLD_SOLVER があれば書かない (古い
  *                   ソルバーのふり)。
  *   metrics.json  — {"note":"mock"}
- *   solver.log    — 実行ログ (末尾 "mock solver: done")
+ *   solver.log    — 実行ログ (末尾 "mock solver: done")。利用者に知らせる注意は
+ *                   "warning:" で始まる行に書く (GUI が画面のログへ写す)。
+ *                   環境変数 OFDX_MOCK_WARNING があれば 1 行書く。
  * 進捗は stdout に "progress a/b" 形式で出力する (AcousticRunner が解析)。
  */
 #include <math.h>
@@ -240,10 +242,14 @@ int main(int argc, char **argv) {
     /* (d) solver.log (必須) */
     if (join_path(path, sizeof(path), dir, "solver.log") != 0 ||
         write_text_file(path,
-                        "mock acoustic solver log\n"
-                        "grid: n/a (synthetic RIR, no field solve)\n"
-                        "rir: 48000 Hz, 16 bit PCM mono, RT nominal 0.8 s\n"
-                        "mock solver: done\n") != 0) {
+                        getenv("OFDX_MOCK_WARNING")
+                            ? "mock acoustic solver log\n"
+                              "warning: mock: something the user should know\n"
+                              "mock solver: done\n"
+                            : "mock acoustic solver log\n"
+                              "grid: n/a (synthetic RIR, no field solve)\n"
+                              "rir: 48000 Hz, 16 bit PCM mono, RT nominal 0.8 s\n"
+                              "mock solver: done\n") != 0) {
         fprintf(stderr, "mock solver: cannot write solver.log in %s\n", dir);
         return 1;
     }

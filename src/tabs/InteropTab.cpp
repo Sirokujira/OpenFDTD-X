@@ -156,12 +156,14 @@ const bool s_i18n = [] {
         "\nOnly the first column (S_n1) was computed in this file, so the "
         "other elements are not written as columns.");
     ofd::I18n::reg("iop_bridge_note",
-        "▸ 対応列は目標仕様 — 実装済みは Touchstone (.s*p) / tidy3d .json / "
-        "Bellhop .env / STL のみ (他は未実装)。取込/書出は本体内蔵のパーサ・"
-        "ライタで処理し、対象ツールのインストールは不要です。",
-        "▸ The Support column shows the target spec — only Touchstone (.s*p), "
-        "tidy3d .json, Bellhop .env and STL are implemented so far (the rest is "
-        "not implemented). Import/export uses built-in parsers and writers; no "
+        "▸ 対応列は目標仕様です。この画面から実行できるのは Touchstone (.s*p) の"
+        "取込だけで、ほかの行はボタンのツールチップに理由を書いています (別の"
+        "タブで実装済みの書式はその場所を示します)。取込/書出は本体内蔵の"
+        "パーサ・ライタで処理し、対象ツールのインストールは不要です。",
+        "▸ The Support column shows the target spec. Only the Touchstone (.s*p) "
+        "import runs from this screen; the button tooltip of every other row "
+        "gives the reason (and points to the tab for formats implemented "
+        "elsewhere). Import/export uses built-in parsers and writers; no "
         "installation of the target tool is required.");
 
     ofd::I18n::reg("iop_batch_title", "一括変換", "Batch conversion");

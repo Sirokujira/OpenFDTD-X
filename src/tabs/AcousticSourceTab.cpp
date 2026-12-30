@@ -609,12 +609,12 @@ const bool s_i18n = [] {
     I18n::reg("asrc_aural_section", "可聴化", "Auralization");
     I18n::reg("asrc_aural_hint",
               "シミュレーション結果のIRF (Impulse Response) と入力WAVを畳み込み、"
-              "その空間で聴いた音を再現。<br/>畳み込み処理は可聴化タブで実行 "
-              "(このページは設定のみ・未実装)。",
+              "その空間で聴いた音を再現。<br/>ここで選ぶ入力 WAV が可聴化の音源に"
+              "なり、畳み込み処理は可聴化タブで実行します。",
               "Convolves the simulated IRF (impulse response) with the input WAV "
-              "to reproduce the sound heard in that space.<br/>Convolution runs "
-              "in the Auralization tab (this page is settings only — not "
-              "implemented).");
+              "to reproduce the sound heard in that space.<br/>The input WAV chosen "
+              "here becomes the auralization source; the convolution itself runs "
+              "in the Auralization tab.");
     I18n::reg("asrc_conv_section", "畳み込み設定", "Convolution");
     I18n::reg("asrc_input_wav", "入力WAV", "Input WAV");
     I18n::reg("asrc_recv_irf", "受音点 (IRF)", "Receiver (IRF)");

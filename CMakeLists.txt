@@ -191,6 +191,8 @@ set(CORE_SOURCES
     # 改善案の効果の計算実体で、selftest から合成則の恒等式と照合する
     src/core/FlankingTransmission.cpp
     src/core/FlankingTransmission.h
+    src/core/ImpactSound.cpp
+    src/core/ImpactSound.h
 
     # 伝送線路の準 TEM 解析 (閉形式の Z0 / eps_eff / γ / S パラメータ) —
     # Qt 非依存。TransmissionLineTab の計算実体で、selftest から厳密解
@@ -1027,6 +1029,20 @@ if(BUILD_TESTS)
     )
     add_test(NAME roomac.fitzroy COMMAND ofdx_test_fitzroy)
 
+    # 三角柱・錐台の外接範囲と、それを使う表示・形状変換
+    qt_add_executable(ofdx_test_shape_bounds tests/test_shape_bounds.cpp)
+    target_include_directories(ofdx_test_shape_bounds PRIVATE src)
+    target_link_libraries(ofdx_test_shape_bounds PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_shape_bounds PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME gui.shape_bounds COMMAND ofdx_test_shape_bounds)
+    if(UNIX)
+        set_tests_properties(gui.shape_bounds PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
     # EMC / 屋外騒音 / 遮音設計の計算書 (タブを実際に動かして書き出す)
     qt_add_executable(ofdx_test_tab_report tests/test_tab_report.cpp)
     target_include_directories(ofdx_test_tab_report PRIVATE src)
@@ -1052,6 +1068,34 @@ if(BUILD_TESTS)
     add_test(NAME gui.tab_teardown COMMAND ofdx_test_tab_teardown)
     if(UNIX)
         set_tests_properties(gui.tab_teardown PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # 3D 表示の選択欄に出ている形式と、実際の描画が、起動直後から合うこと
+    qt_add_executable(ofdx_test_viewport_style tests/test_viewport_style.cpp)
+    target_include_directories(ofdx_test_viewport_style PRIVATE src)
+    target_link_libraries(ofdx_test_viewport_style PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_viewport_style PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME gui.viewport_style COMMAND ofdx_test_viewport_style)
+    if(UNIX)
+        set_tests_properties(gui.viewport_style PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # 3D 表示の三角柱・角錐台・円錐台が、計算と同じ位置・大きさで描かれること
+    qt_add_executable(ofdx_test_viewport_shapes tests/test_viewport_shapes.cpp)
+    target_include_directories(ofdx_test_viewport_shapes PRIVATE src)
+    target_link_libraries(ofdx_test_viewport_shapes PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_viewport_shapes PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME gui.viewport_shapes COMMAND ofdx_test_viewport_shapes)
+    if(UNIX)
+        set_tests_properties(gui.viewport_shapes PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 
@@ -1085,6 +1129,20 @@ if(BUILD_TESTS)
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 
+    # 遮音タブ「床衝撃音」の素床 Ln,w の予測 (core/ImpactSound — EN 12354-2 附属書 B)
+    qt_add_executable(ofdx_test_impact_sound tests/test_impact_sound.cpp)
+    target_include_directories(ofdx_test_impact_sound PRIVATE src)
+    target_link_libraries(ofdx_test_impact_sound PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_impact_sound PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME acoustics.impact_sound COMMAND ofdx_test_impact_sound)
+    if(UNIX)
+        set_tests_properties(acoustics.impact_sound PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
     # SPICE の実行 (等価回路の挿入。PATH に ngspice があれば実行まで)
     qt_add_executable(ofdx_test_spice_deck tests/test_spice_deck.cpp)
     target_include_directories(ofdx_test_spice_deck PRIVATE src)
@@ -1099,6 +1157,20 @@ if(BUILD_TESTS)
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 
+    # ソルバー設定タブの「この精度でメッシュを細かくする」(core/MeshRefine の refineToMaxSpacing)
+    qt_add_executable(ofdx_test_solver_mesh_accuracy tests/test_solver_mesh_accuracy.cpp)
+    target_include_directories(ofdx_test_solver_mesh_accuracy PRIVATE src)
+    target_link_libraries(ofdx_test_solver_mesh_accuracy PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_solver_mesh_accuracy PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME gui.solver_mesh_accuracy COMMAND ofdx_test_solver_mesh_accuracy)
+    if(UNIX)
+        set_tests_properties(gui.solver_mesh_accuracy PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
     # 結合線路のクロストーク (core/CoupledLines)
     qt_add_executable(ofdx_test_coupled_lines tests/test_coupled_lines.cpp)
     target_include_directories(ofdx_test_coupled_lines PRIVATE src)
@@ -1110,6 +1182,20 @@ if(BUILD_TESTS)
     add_test(NAME circuit.coupled_lines COMMAND ofdx_test_coupled_lines)
     if(UNIX)
         set_tests_properties(circuit.coupled_lines PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # 公差タブの要因表の編集を .ofdx に保存する (Project::toleranceSources)
+    qt_add_executable(ofdx_test_tolerance_save tests/test_tolerance_save.cpp)
+    target_include_directories(ofdx_test_tolerance_save PRIVATE src)
+    target_link_libraries(ofdx_test_tolerance_save PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_tolerance_save PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME gui.tolerance_save COMMAND ofdx_test_tolerance_save)
+    if(UNIX)
+        set_tests_properties(gui.tolerance_save PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 
@@ -1152,6 +1238,20 @@ if(BUILD_TESTS)
     add_test(NAME import.pcb_peec COMMAND ofdx_test_pcb_peec)
     if(UNIX)
         set_tests_properties(import.pcb_peec PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # 屋外騒音タブの伝搬項 A_atm / A_gr / C_met (acoustics/core/EnvironmentalNoise — ISO 9613-2)
+    qt_add_executable(ofdx_test_outdoor_noise tests/test_outdoor_noise.cpp)
+    target_include_directories(ofdx_test_outdoor_noise PRIVATE src)
+    target_link_libraries(ofdx_test_outdoor_noise PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_outdoor_noise PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME acoustics.outdoor_noise COMMAND ofdx_test_outdoor_noise)
+    if(UNIX)
+        set_tests_properties(acoustics.outdoor_noise PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 
@@ -1207,6 +1307,20 @@ if(BUILD_TESTS)
         add_test(NAME cad.step2mesh COMMAND ofdx_test_step2mesh
             $<TARGET_FILE:ofdx_step2mesh> $<TARGET_FILE:ofdx_make_cad_samples>
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cad)
+    endif()
+
+    # 最適化タブの「ベイズ」手法 (core/Optimizer の Method::Bayesian)
+    qt_add_executable(ofdx_test_optimize_bayes tests/test_optimize_bayes.cpp)
+    target_include_directories(ofdx_test_optimize_bayes PRIVATE src)
+    target_link_libraries(ofdx_test_optimize_bayes PRIVATE ofdx_gui)
+    set_target_properties(ofdx_test_optimize_bayes PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE    OFF
+    )
+    add_test(NAME gui.optimize_bayes COMMAND ofdx_test_optimize_bayes)
+    if(UNIX)
+        set_tests_properties(gui.optimize_bayes PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 
     # Runner の MPI 統合テスト (実カーネルを mpiexec 経由で起動する)。

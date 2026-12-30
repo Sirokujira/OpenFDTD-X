@@ -19,6 +19,12 @@
 //   [2] JCGM 100:2008 (GUM) §4.3.7 — 一様分布の標準偏差 a/√3。
 //   [3] Johnson, Kotz, Balakrishnan, "Continuous Univariate Distributions",
 //       Vol. 1, 2nd ed., Wiley (1994), Ch. 18 — Rayleigh の分位点。
+//   [4] I. M. Sobol', "On the distribution of points in a cube and the
+//       approximate evaluation of integrals", USSR Comput. Math. Math. Phys.
+//       7(4), 86-112 (1967) / S. Joe, F. Y. Kuo, "Constructing Sobol' sequences
+//       with better two-dimensional projections", SIAM J. Sci. Comput. 30,
+//       2635-2654 (2008) — Sobol' 列と、方向数の初期値の選び方 (2D 射影の t 値)。
+//       初期値の表は公開表を写さず、同じ考え方で自前に探索した (MonteCarlo.cpp)。
 #ifndef OFD_CORE_MONTECARLO_H
 #define OFD_CORE_MONTECARLO_H
 
@@ -30,8 +36,11 @@
 namespace ofd {
 namespace montecarlo {
 
-// サンプリング法。Sobol' 列は未実装 — 選ばせない (絶対規則 5)。
-enum class Method { Random, Latin };
+// サンプリング法。Sobol は低食い違い列 [4] (変数は kSobolMaxDims 個まで)。
+enum class Method { Random, Latin, Sobol };
+
+// Sobol' 列で扱える変数の数 (方向数の表の次元数)。超えると sample() は空を返す。
+constexpr int kSobolMaxDims = 16;
 
 // 分位関数 Q(p) (0 < p < 1)。分布ごとの逆 CDF。
 // 連続分布でなければ center を返す (標本が動かない = ばらつき無し)。
@@ -41,6 +50,9 @@ double quantile(const tolstat::Variable &v, double p);
 // vars が空、または n < 1 なら空を返す。
 // Method::Latin は各変数について [0,1) を n 等分し、各層から 1 点を取って
 // 層順を変数ごとに独立に並べ替える [1]。n が小さくても分布を覆える。
+// Method::Sobol は Sobol' 列 (Gray 符号順) に seed から作るデジタルシフト (変数
+// ごとの 32 ビット XOR) を掛け、各点を区間の中央 (+0.5/2^32) に置く。シフトは
+// 「2^k 点で各変数の [0,1) の 2^k 等分に 1 点ずつ」の性質を保ち、0 ちょうどを避ける。
 std::vector<double> sample(const std::vector<tolstat::Variable> &vars,
                            int n, Method method, std::uint64_t seed);
 

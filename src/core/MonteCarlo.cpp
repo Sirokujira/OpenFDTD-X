@@ -13,6 +13,61 @@ namespace {
 
 const double kPi = 3.14159265358979323846;
 
+// ── Sobol' 列の方向数 ─────────────────────────────────────────────────────
+// 次元 1 は van der Corput 列 (m_k = 1)。次元 2〜16 は GF(2) 上の原始多項式
+// x^s + a_1 x^{s−1} + … + a_{s−1} x + 1 (a = a_1..a_{s−1} のビット、次数順・a 昇順の
+// 先頭 15 本 — 数学的事実の列挙) と、初期値 m_1..m_s (奇数、m_k < 2^k) の組。
+// 初期値はこのリポジトリで探索して決めた (外部の表は写していない): 次元を 1 つずつ
+// 足し、既に決めた全次元との 2D 射影の t 値 (2^1〜2^12 点、GF(2) の階数で判定) の和が
+// 最小になる組を、全候補から辞書順の先勝ちで選んだ貪欲法 (tools/sobol/sobol_directions.cpp
+// で作り直せる)。結果の質は公開表
+// (Joe-Kuo 2008) と同程度: 2^10 点で全 120 組の t 値の最大 4 (公開表 5)、和 234 (233)。
+struct SobolDim { int s; unsigned a; unsigned m[6]; };
+const SobolDim kSobolDims[kSobolMaxDims - 1] = {
+    { 1, 0,  { 1 } },                          // d = 2
+    { 2, 1,  { 1, 1 } },
+    { 3, 1,  { 1, 1, 7 } },
+    { 3, 2,  { 1, 3, 3 } },
+    { 4, 1,  { 1, 1, 3, 11 } },
+    { 4, 4,  { 1, 3, 5, 13 } },
+    { 5, 2,  { 1, 3, 3, 9, 17 } },
+    { 5, 4,  { 1, 3, 5, 3, 25 } },
+    { 5, 7,  { 1, 1, 1, 13, 15 } },
+    { 5, 11, { 1, 1, 1, 3, 7 } },
+    { 5, 13, { 1, 3, 5, 1, 27 } },
+    { 5, 14, { 1, 3, 1, 1, 9 } },
+    { 6, 1,  { 1, 3, 1, 1, 3, 5 } },
+    { 6, 13, { 1, 3, 5, 13, 21, 55 } },
+    { 6, 16, { 1, 1, 5, 13, 11, 11 } },        // d = 16
+};
+
+constexpr int kSobolBits = 32;
+
+// 次元 j (0 始まり) の方向数 V_1..V_32 (2^32 倍した整数)。
+// k ≤ s は V_k = m_k·2^(32−k)、k > s は原始多項式の漸化式
+// V_k = V_{k−s} ⊕ (V_{k−s} >> s) ⊕ ⊕_{l=1}^{s−1} a_l·V_{k−l}
+// (a_l は a の上位から l 番目のビット) — Bratley-Fox / Joe-Kuo の定義。
+std::vector<std::uint32_t> sobolDirections(int j)
+{
+    std::vector<std::uint32_t> v(kSobolBits + 1, 0u);   // v[1..32]
+    if (j == 0) {
+        for (int k = 1; k <= kSobolBits; ++k) v[k] = 1u << (kSobolBits - k);
+        return v;
+    }
+    const SobolDim &d = kSobolDims[j - 1];
+    for (int k = 1; k <= kSobolBits; ++k) {
+        if (k <= d.s) {
+            v[k] = std::uint32_t(d.m[k - 1]) << (kSobolBits - k);
+        } else {
+            std::uint32_t x = v[k - d.s] ^ (v[k - d.s] >> d.s);
+            for (int l = 1; l <= d.s - 1; ++l)
+                if ((d.a >> (d.s - 1 - l)) & 1u) x ^= v[k - l];
+            v[k] = x;
+        }
+    }
+    return v;
+}
+
 // 標準正規の分位関数。Acklam の有理近似 (|誤差| < 1.15e-9)。
 // std:: に逆誤差関数が無いため自前で持つ (外部ライブラリを増やさない)。
 double normalQuantile(double p)
@@ -115,6 +170,26 @@ std::vector<double> sample(const std::vector<tolstat::Variable> &vars,
             for (int i = 0; i < n; ++i) {
                 const double p = (double(order[std::size_t(i)]) + u01(rng))
                                  / double(n);
+                out[std::size_t(i) * m + j] = quantile(vars[j], p);
+            }
+        }
+    } else if (method == Method::Sobol) {
+        // 表の次元数を超える変数は扱えない (黙って別の列で埋めない)
+        if (m > std::size_t(kSobolMaxDims)) return {};
+        for (std::size_t j = 0; j < m; ++j) {
+            const std::vector<std::uint32_t> v = sobolDirections(int(j));
+            // デジタルシフト (seed から変数ごとに 32 ビット)。2^k 点の層の性質を保つ
+            const std::uint32_t shift = std::uint32_t(rng() >> 32);
+            std::uint32_t x = 0u;   // Gray 符号順: X_0 = 0、X_i = X_{i−1} ⊕ V_c
+            for (int i = 0; i < n; ++i) {
+                if (i > 0) {
+                    // c = (i−1) の最下位の 0 ビットの位置 (1 始まり)
+                    unsigned c = 1;
+                    for (unsigned t = unsigned(i - 1); t & 1u; t >>= 1) ++c;
+                    if (c > unsigned(kSobolBits)) c = kSobolBits;   // 2^32 点を超えない
+                    x ^= v[c];
+                }
+                const double p = (double(x ^ shift) + 0.5) / 4294967296.0;
                 out[std::size_t(i) * m + j] = quantile(vars[j], p);
             }
         }

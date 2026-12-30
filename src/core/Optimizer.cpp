@@ -1,4 +1,4 @@
-// Optimizer.cpp — PSO / 実数値 GA (詳細は .h)
+// Optimizer.cpp — PSO / 実数値 GA / ベイズ最適化 (詳細は .h)
 #include "Optimizer.h"
 
 #include <algorithm>
@@ -20,6 +20,112 @@ inline uint64_t splitmix64(uint64_t &x)
 }
 
 inline bool isNan(double v) { return std::isnan(v); }
+
+const double kPi = 3.14159265358979323846;
+
+// ── ベイズ最適化の部品: GP (等方 RBF) ─────────────────────────────────────
+// 下三角のコレスキー因子を 1 次元配列 (行優先・N×N) で持つ。
+struct Gp {
+    int d = 0;                              // 変数の数
+    double ell = 0.3;                       // 長さ尺度 (正規化座標)
+    double noise = 1e-6;                    // σn² (正規化した評価値に対して)
+    std::vector<std::vector<double>> u;     // 学習点 [0,1]^d
+    std::vector<double> y;                  // 正規化した評価値 (最小化の向き)
+    std::vector<double> L;                  // コレスキー因子 (N×N)
+    std::vector<double> alpha;              // K⁻¹ y
+
+    int n() const { return static_cast<int>(y.size()); }
+    double k(const std::vector<double> &a, const std::vector<double> &b) const {
+        double s = 0.0;
+        for (int j = 0; j < d; ++j) { const double t = a[j] - b[j]; s += t * t; }
+        return std::exp(-0.5 * s / (ell * ell));
+    }
+    // K = L Lᵀ を作る。失敗 (正定値でない) なら false
+    bool factor() {
+        const int N = n();
+        L.assign(static_cast<size_t>(N) * N, 0.0);
+        for (int i = 0; i < N; ++i)
+            for (int j = 0; j <= i; ++j) {
+                double s = k(u[i], u[j]) + (i == j ? noise : 0.0);
+                for (int m = 0; m < j; ++m) s -= L[i * N + m] * L[j * N + m];
+                if (i == j) {
+                    if (!(s > 0.0)) return false;
+                    L[i * N + i] = std::sqrt(s);
+                } else {
+                    L[i * N + j] = s / L[j * N + j];
+                }
+            }
+        solveAlpha();
+        return true;
+    }
+    // L z = b (前進代入)
+    void forward(const std::vector<double> &b, std::vector<double> &z) const {
+        const int N = n();
+        z.assign(static_cast<size_t>(N), 0.0);
+        for (int i = 0; i < N; ++i) {
+            double s = b[i];
+            for (int m = 0; m < i; ++m) s -= L[i * N + m] * z[m];
+            z[i] = s / L[i * N + i];
+        }
+    }
+    void solveAlpha() {
+        const int N = n();
+        std::vector<double> z;
+        forward(y, z);
+        alpha.assign(static_cast<size_t>(N), 0.0);
+        for (int i = N - 1; i >= 0; --i) {       // Lᵀ α = z (後退代入)
+            double s = z[i];
+            for (int m = i + 1; m < N; ++m) s -= L[m * N + i] * alpha[m];
+            alpha[i] = s / L[i * N + i];
+        }
+    }
+    // 対数周辺尤度 (定数項を除く): −½ yᵀα − Σ log L_ii
+    double logMarginal() const {
+        double s = 0.0;
+        for (int i = 0; i < n(); ++i) s += y[i] * alpha[i];
+        double ld = 0.0;
+        for (int i = 0; i < n(); ++i) ld += std::log(L[i * n() + i]);
+        return -0.5 * s - ld;
+    }
+    // 予測平均と分散 (分散は下限 1e-12)
+    void predict(const std::vector<double> &x, double *mean, double *var) const {
+        const int N = n();
+        std::vector<double> ks(static_cast<size_t>(N));
+        double m = 0.0;
+        for (int i = 0; i < N; ++i) { ks[i] = k(x, u[i]); m += ks[i] * alpha[i]; }
+        std::vector<double> v;
+        forward(ks, v);
+        double vv = 1.0;
+        for (double t : v) vv -= t * t;
+        *mean = m;
+        *var = std::max(vv, 1e-12);
+    }
+    // 1 点足す (コレスキー因子を 1 行延ばす)。失敗したら false
+    bool append(const std::vector<double> &x, double yv) {
+        const int N = n();
+        std::vector<double> ks(static_cast<size_t>(N));
+        for (int i = 0; i < N; ++i) ks[i] = k(x, u[i]);
+        std::vector<double> l;
+        forward(ks, l);
+        double dd = 1.0 + noise;
+        for (double t : l) dd -= t * t;
+        if (!(dd > 0.0)) return false;
+        std::vector<double> L2(static_cast<size_t>(N + 1) * (N + 1), 0.0);
+        for (int i = 0; i < N; ++i)
+            for (int j = 0; j <= i; ++j) L2[i * (N + 1) + j] = L[i * N + j];
+        for (int j = 0; j < N; ++j) L2[N * (N + 1) + j] = l[j];
+        L2[N * (N + 1) + N] = std::sqrt(dd);
+        L.swap(L2);
+        u.push_back(x);
+        y.push_back(yv);
+        solveAlpha();
+        return true;
+    }
+};
+
+// 標準正規分布の密度と分布関数
+inline double normPdf(double z) { return std::exp(-0.5 * z * z) / std::sqrt(2.0 * kPi); }
+inline double normCdf(double z) { return 0.5 * std::erfc(-z / std::sqrt(2.0)); }
 
 } // namespace
 
@@ -56,8 +162,34 @@ bool Optimizer::better(double a, double b) const
     return m_opt.maximize ? (a > b) : (a < b);
 }
 
+// ラテン超方格: 各変数の範囲を count 等分し、各区画から 1 点ずつ (変数ごとに
+// 区画の順番を並べ替える)。useInit なら 1 点目を初期値にする。
+void Optimizer::latinHypercube(int count, bool useInit)
+{
+    const int n = static_cast<int>(m_vars.size());
+    m_pending.assign(static_cast<size_t>(count), std::vector<double>(n, 0.0));
+    for (int j = 0; j < n; ++j) {
+        std::vector<int> perm(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) perm[i] = i;
+        for (int i = count - 1; i > 0; --i) {           // Fisher–Yates
+            const int r = static_cast<int>(rnd() * (i + 1)) % (i + 1);
+            std::swap(perm[i], perm[r]);
+        }
+        const Variable &b = m_vars[static_cast<size_t>(j)];
+        for (int i = 0; i < count; ++i)
+            m_pending[i][j] = b.lo + (b.hi - b.lo) * (perm[i] + rnd()) / count;
+    }
+    if (useInit)
+        for (int j = 0; j < n; ++j)
+            if (m_vars[j].hasInit) m_pending[0][j] = clampVar(j, m_vars[j].init);
+}
+
 void Optimizer::seedPopulation()
 {
+    if (m_opt.method == Method::Bayesian) {
+        latinHypercube(m_opt.population, true);
+        return;
+    }
     const int n = static_cast<int>(m_vars.size());
     const int P = m_opt.population;
     m_pending.assign(static_cast<size_t>(P), std::vector<double>(n, 0.0));
@@ -88,6 +220,10 @@ void Optimizer::tell(const std::vector<double> &values)
     for (size_t i = 0; i < values.size(); ++i) {
         if (isNan(values[i])) continue;
         ++m_evaluations;
+        if (m_opt.method == Method::Bayesian) {
+            m_hx.push_back(m_pending[i]);
+            m_hy.push_back(values[i]);
+        }
         if (!m_hasBest || better(values[i], m_bestValue)) {
             m_best = m_pending[i];
             m_bestValue = values[i];
@@ -99,7 +235,8 @@ void Optimizer::tell(const std::vector<double> &values)
     if (done()) { m_pending.clear(); return; }
 
     if (m_opt.method == Method::ParticleSwarm) stepPso(values);
-    else                                       stepGa(values);
+    else if (m_opt.method == Method::Genetic)  stepGa(values);
+    else                                       stepBayes();
 }
 
 // ── PSO (Clerc–Kennedy の収縮係数) ─────────────────────────────────────────
@@ -203,6 +340,122 @@ void Optimizer::stepGa(const std::vector<double> &values)
         if (static_cast<int>(next.size()) < P) next.push_back(c2);
     }
 
+    m_pending.swap(next);
+}
+
+// ── ベイズ最適化 (GP + EI、kriging believer でバッチ) ──────────────────────
+void Optimizer::stepBayes()
+{
+    const int n = static_cast<int>(m_vars.size());
+    const int P = m_opt.population;
+    // 有効な点が 2 つ未満なら代理モデルが作れない → ラテン超方格をもう一度
+    if (m_hy.size() < 2) { latinHypercube(P, false); return; }
+
+    // 学習に使う点: 評価値の良い順に最大 kMaxTrain 点
+    const size_t kMaxTrain = 200;
+    std::vector<size_t> idx(m_hy.size());
+    for (size_t i = 0; i < idx.size(); ++i) idx[i] = i;
+    std::stable_sort(idx.begin(), idx.end(), [&](size_t a, size_t b) {
+        return better(m_hy[a], m_hy[b]);
+    });
+    if (idx.size() > kMaxTrain) idx.resize(kMaxTrain);
+
+    Gp gp;
+    gp.d = n;
+    double mu = 0.0, s2 = 0.0;
+    for (size_t i : idx) mu += m_hy[i];
+    mu /= idx.size();
+    for (size_t i : idx) s2 += (m_hy[i] - mu) * (m_hy[i] - mu);
+    double sd = std::sqrt(s2 / idx.size());
+    if (!(sd > 0.0)) sd = 1.0;
+    const double sign = m_opt.maximize ? -1.0 : 1.0;   // 内部は最小化
+    for (size_t i : idx) {
+        std::vector<double> u(static_cast<size_t>(n));
+        for (int j = 0; j < n; ++j) {
+            const Variable &b = m_vars[j];
+            u[j] = (m_hx[i][j] - b.lo) / (b.hi - b.lo);
+        }
+        gp.u.push_back(u);
+        gp.y.push_back(sign * (m_hy[i] - mu) / sd);
+    }
+
+    // 長さ尺度は対数周辺尤度の最大で選ぶ (格子)。因子分解できなければ
+    // ノイズ項を 10 倍ずつ増やす (同じ点が重なったときなど)
+    static const double kEll[] = { 0.03, 0.05, 0.08, 0.12, 0.18, 0.27,
+                                   0.4, 0.6, 0.9, 1.4, 2.0, 3.0 };
+    double bestLml = -std::numeric_limits<double>::infinity();
+    double bestEll = 0.3, bestNoise = 1e-6;
+    for (double ell : kEll) {
+        gp.ell = ell;
+        for (double noise = 1e-6; noise <= 1e-2; noise *= 10.0) {
+            gp.noise = noise;
+            if (!gp.factor()) continue;
+            const double lml = gp.logMarginal();
+            if (lml > bestLml) { bestLml = lml; bestEll = ell; bestNoise = noise; }
+            break;
+        }
+    }
+    gp.ell = bestEll;
+    gp.noise = bestNoise;
+    if (!std::isfinite(bestLml) || !gp.factor()) { latinHypercube(P, false); return; }
+
+    double fbest = gp.y[0];
+    for (double v : gp.y) fbest = std::min(fbest, v);
+    const std::vector<double> ubest = gp.u[0];   // 良い順に並べたので先頭が最良
+    const int nCand = 512 + 64 * n;
+    const int nLocal = 64 * n;
+    const double xi = 0.01;                       // 探索寄りの余裕 (正規化単位)
+
+    std::vector<std::vector<double>> next;
+    next.reserve(static_cast<size_t>(P));
+    std::vector<double> c(static_cast<size_t>(n));
+    for (int k = 0; k < P; ++k) {
+        double bestEi = -1.0;
+        std::vector<double> pick(static_cast<size_t>(n));
+        for (int t = 0; t < nCand + nLocal; ++t) {
+            for (int j = 0; j < n; ++j) {
+                if (t < nCand) {
+                    c[j] = rnd();
+                } else {
+                    // 最良点の近傍 (幅 0.05 の正規乱数を Box–Muller で)
+                    const double r1 = std::max(rnd(), 1e-300), r2 = rnd();
+                    const double g = std::sqrt(-2.0 * std::log(r1))
+                                   * std::cos(2.0 * kPi * r2);
+                    c[j] = std::min(1.0, std::max(0.0, ubest[j] + 0.05 * g));
+                }
+            }
+            double m = 0.0, v = 0.0;
+            gp.predict(c, &m, &v);
+            const double s = std::sqrt(v);
+            const double z = (fbest - m - xi) / s;
+            const double ei = (fbest - m - xi) * normCdf(z) + s * normPdf(z);
+            if (ei > bestEi) { bestEi = ei; pick = c; }
+        }
+        // 元の単位へ戻して提案に加える
+        std::vector<double> x(static_cast<size_t>(n));
+        for (int j = 0; j < n; ++j) {
+            const Variable &b = m_vars[j];
+            x[j] = clampVar(j, b.lo + pick[j] * (b.hi - b.lo));
+        }
+        next.push_back(x);
+        // kriging believer: 予測平均を仮の観測値として足し、次の点を選ぶ
+        if (k + 1 < P) {
+            double m = 0.0, v = 0.0;
+            gp.predict(pick, &m, &v);
+            if (!gp.append(pick, m)) {
+                // 足せない (既にある点とほぼ重なる) — 残りは一様乱数で埋める
+                while (static_cast<int>(next.size()) < P) {
+                    std::vector<double> r(static_cast<size_t>(n));
+                    for (int j = 0; j < n; ++j) {
+                        const Variable &b = m_vars[j];
+                        r[j] = b.lo + (b.hi - b.lo) * rnd();
+                    }
+                    next.push_back(r);
+                }
+                break;
+            }
+        }
+    }
     m_pending.swap(next);
 }
 

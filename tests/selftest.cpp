@@ -110,6 +110,7 @@
 #include "core/MeshRefine.h"
 #include "io/GdsGeometry.h"
 #include "core/FlankingTransmission.h"
+#include "core/ImpactSound.h"
 #include "core/ReceiverNoise.h"
 #include "core/TransmissionLine.h"
 #include "core/DensityField.h"
@@ -2889,6 +2890,98 @@ static void testProjectTemplates()
                 inSupport = false;
         check(inSupport, "mc: column 0 stays inside the uniform support");
 
+        // ⑤' Sobol' 列。[0,1] の一様変数なら標本 = 列の値 p そのもの
+        {
+            Variable u01; u01.dist = Dist::Uniform; u01.center = 0.5; u01.spread = 0.5;
+            const int dims = kSobolMaxDims;
+            const int k = 8, n2 = 1 << k;
+            const std::vector<Variable> vs(size_t(dims), u01);
+            const std::vector<double> sb = sample(vs, n2, Method::Sobol, 2026);
+            check(int(sb.size()) == n2 * dims, "mc: sobol sample count");
+            // 標本 → 32 ビット整数 X (p = (X + 0.5)/2^32)
+            auto bits = [&](int i, int j) {
+                return std::uint32_t(std::llround(sb[size_t(i) * dims + j] * 4294967296.0 - 0.5));
+            };
+            bool open01 = true;
+            for (const double x : sb) if (!(x > 0.0 && x < 1.0)) open01 = false;
+            check(open01, "mc: sobol points avoid 0 and 1 exactly");
+            // デジタルシフトは X_i ⊕ X_0 で消える → 教科書の先頭の点と比べる
+            auto unshifted = [&](int i, int j) {
+                return double(bits(i, j) ^ bits(0, j)) / 4294967296.0;
+            };
+            const double d1[] = { 0.5, 0.75, 0.25, 0.375, 0.875, 0.625, 0.125 };
+            const double d2[] = { 0.5, 0.25, 0.75, 0.375, 0.875, 0.125, 0.625 };
+            // 次元 16: V1 = 1/2、V2 = 1/4、V3 = 5/8 (m = 1, 1, 5) → 0.5, 0.75, 0.25, 0.875
+            const double d16[] = { 0.5, 0.75, 0.25, 0.875 };
+            bool first = true;
+            for (int i = 0; i < 7; ++i)
+                first = first && unshifted(i + 1, 0) == d1[i] && unshifted(i + 1, 1) == d2[i];
+            for (int i = 0; i < 4; ++i) first = first && unshifted(i + 1, 15) == d16[i];
+            check(first, "mc: sobol first points of dims 1, 2 and 16 match the sequence");
+            // 2^k 点で、どの変数も [0,1) の 2^k 等分に 1 点ずつ
+            bool strat = true;
+            for (int j = 0; j < dims; ++j) {
+                std::vector<int> h(size_t(n2), 0);
+                for (int i = 0; i < n2; ++i) h[bits(i, j) >> (32 - k)]++;
+                for (const int c : h) if (c != 1) strat = false;
+            }
+            check(strat, "mc: 2^k sobol points fill every 1/2^k stratum of every variable once");
+            // 次元 1・2 は (0,2) 列: 2^a × 2^(k−a) のどの箱にも 1 点ずつ (方向数の漸化式の検査)
+            bool net = true;
+            for (int a = 0; a <= k; ++a) {
+                std::vector<int> h(size_t(n2), 0);
+                for (int i = 0; i < n2; ++i) {
+                    const std::uint32_t bx = a ? bits(i, 0) >> (32 - a) : 0u;
+                    const std::uint32_t by = (k - a) ? bits(i, 1) >> (32 - (k - a)) : 0u;
+                    h[(bx << (k - a)) | by]++;
+                }
+                for (const int c : h) if (c != 1) net = false;
+            }
+            check(net, "mc: sobol dims 1 and 2 put one point in every elementary box");
+            // 方向数の表の質: 2^10 点で、どの 2 変数の組も t ≤ 4 の (t, 10, 2) ネット
+            // (2^a × 2^(10−t−a) のどの箱にも 2^t 点)。表を作ったときの値 (最大 4) の番人
+            {
+                const int k10 = 10, n10 = 1 << k10;
+                const std::vector<double> s10 = sample(vs, n10, Method::Sobol, 2026);
+                auto b10 = [&](int i, int j) {
+                    return std::uint32_t(std::llround(s10[size_t(i) * dims + j] * 4294967296.0 - 0.5));
+                };
+                int worstT = 0;
+                for (int j1 = 0; j1 < dims; ++j1)
+                    for (int j2 = j1 + 1; j2 < dims; ++j2) {
+                        int t = 0;
+                        for (; t <= k10; ++t) {
+                            bool okT = true;
+                            const int q = k10 - t;
+                            for (int a = 0; a <= q && okT; ++a) {
+                                std::vector<int> h(size_t(1) << q, 0);
+                                for (int i = 0; i < n10; ++i) {
+                                    const std::uint32_t bx = a ? b10(i, j1) >> (32 - a) : 0u;
+                                    const std::uint32_t by = (q - a) ? b10(i, j2) >> (32 - (q - a)) : 0u;
+                                    h[(bx << (q - a)) | by]++;
+                                }
+                                for (const int c : h) if (c != (1 << t)) { okT = false; break; }
+                            }
+                            if (okT) break;
+                        }
+                        worstT = std::max(worstT, t);
+                    }
+                check(worstT <= 4, "mc: every pair of sobol dims is a (t,10,2)-net with t <= 4");
+            }
+            check(sample(vs, 64, Method::Sobol, 5) == sample(vs, 64, Method::Sobol, 5)
+                      && sample(vs, 64, Method::Sobol, 5) != sample(vs, 64, Method::Sobol, 6),
+                  "mc: sobol is deterministic per seed and the seed moves the shift");
+            const std::vector<Variable> tooMany(size_t(dims + 1), u01);
+            check(sample(tooMany, 8, Method::Sobol, 1).empty(),
+                  "mc: more variables than the direction table gives no sample");
+            // 正規分布でも有限 (0 ちょうどを分位関数へ渡さない)
+            const std::vector<double> sn = sample({ nv }, 1024, Method::Sobol, 1);
+            bool finite = true;
+            for (const double x : sn) if (!std::isfinite(x)) finite = false;
+            check(finite && std::fabs(summarize(sn).mean - nv.center) < 0.01 * std::max(1.0, std::fabs(nv.spread)),
+                  "mc: sobol normal samples are finite and centred");
+        }
+
         // ⑥ 結果統計 — 失敗サンプル (NaN) は母数から外れる
         const double nan = std::numeric_limits<double>::quiet_NaN();
         const std::vector<double> fom = { 1.0, 2.0, 3.0, 4.0, 5.0, nan };
@@ -4590,6 +4683,20 @@ static void testAudioEditEngine()
                   && dh8.acoustic().ga.hasDiffractionRefl
                   && dh8.acoustic().ga.diffractionRefl == 1,
                   "ga-ofdx: diffraction order 4 and its reflection limit round-trip");
+            // メッシュの室の稜線の回折 : 既定 false では書かない
+            check(!ga8().contains("diffraction_room_edges")
+                  && !dh8.acoustic().ga.hasDiffractionRoom
+                  && !dh8.acoustic().ga.diffractionRoom,
+                  "ga-ofdx: diffraction at room edges defaults to off (no key)");
+            dh8.acoustic().ga.hasDiffractionRoom = true;
+            dh8.acoustic().ga.diffractionRoom = true;
+            check(dh8.save(p8, &e8)
+                  && ga8().value("diffraction_room_edges").toBool(false),
+                  "ga-ofdx: diffraction at room edges is written under acoustic.ga");
+            ofd::Project dr8;
+            check(dr8.load(p8, &e8) && dr8.acoustic().ga.hasDiffractionRoom
+                  && dr8.acoustic().ga.diffractionRoom,
+                  "ga-ofdx: diffraction at room edges round-trips");
             df8.acoustic().ga = ofd::AcousticOpts::GaParams{};
             check(df8.save(p8, &e8) && bytes8() == base8,
                   "ga-ofdx: clearing diffraction restores byte-identical output");
@@ -9123,9 +9230,9 @@ static void testMetaDesign()
         }
 
         OpticalOpts heavy;
-        heavy.rcwaNx = 159;
+        heavy.rcwaNx = 239;
         heavy.rcwaNy = 3;
-        check(rcwaMatrixSize(heavy) == 2 * 319 * 7 && rcwaMatrixSize(heavy) > kMetaMaxCellMatrix,
+        check(rcwaMatrixSize(heavy) == 2 * 479 * 7 && rcwaMatrixSize(heavy) > kMetaMaxCellMatrix,
               "meta-design: a very long supercell counts as too heavy to verify");
         // 検証の大きさと残り時間の見積り
         OpticalOpts unit;
@@ -9141,7 +9248,7 @@ static void testMetaDesign()
               "meta-design: FMM uses its own number of harmonics");
         check(rcwaMetaMaxHarmonics(3, 2 * 49 * 17) == 8
                   && rcwaMetaMaxHarmonics(3, 2 * 49 * 17 - 1) == 7
-                  && rcwaMetaMaxHarmonics(3, kMetaMaxCellMatrix) == 8
+                  && rcwaMetaMaxHarmonics(3, kMetaMaxCellMatrix) == 11
                   && rcwaMetaMaxHarmonics(3, 10) == 0,
               "meta-design: the largest number of harmonics that can still be checked");
         check(metaParallelRuns(300, 4, 8) == 4 && metaParallelRuns(300, 8, 2) == 2
@@ -17409,6 +17516,130 @@ static void testEnvironmentalNoise()
         check(!en::predictLevel(m, -1.0, 1.2).valid,
               "outdoor: a non-positive receiver distance is not computable");
     }
+
+    // ── 空気吸収 α (ISO 9613-1) を ISO 9613-2 表 2 と突き合わせる ──────────
+    // 表は正確な中心周波数 1000·10^(k/10) での値を小数 1 桁 (大きい値は整数) に
+    // 丸めたもの → 丸め幅 (0.06 dB/km または 0.5%) で一致を見る
+    {
+        struct Row { double tC, rh; double a[8]; };
+        static const Row kTable2[6] = {
+            { 10, 70, { 0.1, 0.4, 1.0, 1.9, 3.7,  9.7, 32.8, 117 } },
+            { 20, 70, { 0.1, 0.3, 1.1, 2.8, 5.0,  9.0, 22.9, 76.6 } },
+            { 30, 70, { 0.1, 0.3, 1.0, 3.1, 7.4, 12.7, 23.1, 59.3 } },
+            { 15, 20, { 0.3, 0.6, 1.2, 2.7, 8.2, 28.2, 88.8, 202 } },
+            { 15, 50, { 0.1, 0.5, 1.2, 2.2, 4.2, 10.8, 36.2, 129 } },
+            { 15, 80, { 0.1, 0.3, 1.1, 2.4, 4.1,  8.3, 23.7, 82.8 } },
+        };
+        bool allOk = true;
+        for (const Row &row : kTable2)
+            for (int k = 0; k < 8; ++k) {
+                const double f = 1000.0 * std::pow(10.0, (3.0 * k - 12.0) / 10.0);
+                const double a = 1000.0 * en::airAbsorptionDbPerM(f, row.tC, row.rh);
+                // 15 ℃・80%・1 kHz は 4.151 で丸めの境目 (表は 4.1) → 0.06 まで許す
+                const double tol = std::max(0.06, 0.005 * row.a[k]);
+                if (!(std::fabs(a - row.a[k]) <= tol)) {
+                    allOk = false;
+                    std::printf("  alpha %g C %g%% %g Hz: %g vs %g dB/km\n",
+                                row.tC, row.rh, f, a, row.a[k]);
+                }
+            }
+        check(allOk, "outdoor: ISO 9613-1 alpha reproduces ISO 9613-2 table 2 "
+                     "(6 conditions x 8 octaves)");
+        // 手計算 (PowerShell で同じ式): 500 Hz・20 ℃・70% で 2.7910897620 dB/km
+        check(std::fabs(en::airAbsorptionDbPerM(500, 20, 70) - 2.7910897620496478e-3) < 1e-12,
+              "outdoor: alpha(500 Hz, 20 C, 70%) by hand");
+        check(en::airAbsorptionDbPerM(0, 20, 70) == 0.0
+                  && en::airAbsorptionDbPerM(500, 20, 0) == 0.0
+                  && en::airAbsorptionDbPerM(500, 20, 70, 0) == 0.0,
+              "outdoor: alpha is 0 for non-positive frequency, humidity or pressure");
+    }
+
+    // ── 地面効果 (簡易法) と気象補正 ────────────────────────────────────────
+    {
+        // h_m = (0.5 + 1.2)/2 = 0.85 m、d = 100 m: 4.8 − (1.7/100)(17 + 3) = 4.46
+        check(std::fabs(en::groundAttenuationSimple(100, 0.5, 1.2) - 4.46) < 1e-12,
+              "outdoor: A_gr = 4.8 - (2hm/d)(17 + 300/d) at 100 m");
+        check(en::groundAttenuationSimple(5, 0.5, 1.2) == 0.0
+                  && en::groundAttenuationSimple(0, 0.5, 1.2) == 0.0,
+              "outdoor: A_gr is clipped at 0 near the source");
+        check(std::fabs(en::groundAttenuationSimple(1e7, 0.5, 1.2) - 4.8) < 1e-4,
+              "outdoor: A_gr tends to 4.8 dB far away");
+        // d_p = 100 > 10(h_s + h_r) = 17: C_0·(1 − 17/100) = 2·0.83
+        check(std::fabs(en::meteorologicalCorrection(100, 0.5, 1.2, 2.0) - 1.66) < 1e-12,
+              "outdoor: C_met = C0 (1 - 10(hs + hr)/dp)");
+        check(en::meteorologicalCorrection(17, 0.5, 1.2, 2.0) == 0.0
+                  && en::meteorologicalCorrection(10, 0.5, 1.2, 2.0) == 0.0,
+              "outdoor: C_met is 0 within dp <= 10(hs + hr)");
+    }
+
+    // ── 植栽・住宅群 (ISO 9613-2 附属書 A) ──────────────────────────────────
+    {
+        // 表 A.1: 10〜20 m は固定値 (500 Hz で 1 dB)、20〜200 m は dB/m (500 Hz で 0.05)
+        check(en::foliageAttenuation(9.9, 500) == 0.0
+                  && en::foliageAttenuation(15, 500) == 1.0
+                  && en::foliageAttenuation(15, 63) == 0.0
+                  && en::foliageAttenuation(15, 8000) == 3.0,
+              "outdoor: foliage 10-20 m uses the fixed table values");
+        check(std::fabs(en::foliageAttenuation(100, 500) - 5.0) < 1e-12
+                  && std::fabs(en::foliageAttenuation(300, 500) - 10.0) < 1e-12
+                  && std::fabs(en::foliageAttenuation(300, 8000) - 24.0) < 1e-12,
+              "outdoor: foliage 20-200 m is dB/m x d_f, capped at 200 m");
+        // 評価周波数は最も近いオクターブ帯へ: 1000 Hz → 1 kHz (0.06)、2000 Hz → 2 kHz (0.08)
+        check(std::fabs(en::foliageAttenuation(100, 1000) - 6.0) < 1e-12
+                  && std::fabs(en::foliageAttenuation(100, 2000) - 8.0) < 1e-12
+                  && std::fabs(en::foliageAttenuation(100, 20) - 2.0) < 1e-12,
+              "outdoor: foliage picks the nearest octave band");
+        check(std::fabs(en::housingAttenuation(0.3, 50) - 1.5) < 1e-12
+                  && en::housingAttenuation(0.5, 500) == 10.0
+                  && en::housingAttenuation(0, 50) == 0.0,
+              "outdoor: A_hous = 0.1 B d_b, capped at 10 dB");
+        en::SiteModel m;
+        m.refLevelDb = 80.0;
+        m.refDistM = 10.0;
+        m.miscEnabled = true;
+        m.foliageM = 100;
+        m.housingDensity = 0.3;
+        m.housingM = 50;
+        const en::PredictionResult r = en::predictLevel(m, 100.0, 1.2);
+        check(std::fabs(r.aMiscDb - 6.5) < 1e-12 && std::fabs(r.levelDb - (60.0 - 6.5)) < 1e-9,
+              "outdoor: A_misc (foliage + housing) enters the prediction as entered");
+    }
+
+    // ── 予測へ組み込む (基準距離との差として計上) ─────────────────────────
+    {
+        en::SiteModel m;
+        m.refLevelDb = 80.0;
+        m.refDistM   = 10.0;
+        m.srcHeightM = 0.5;
+        const double base = en::predictLevel(m, 100.0, 1.2).levelDb;
+        check(std::fabs(base - 60.0) < 1e-9,
+              "outdoor: new terms are off by default (L = 80 - 20)");
+        m.atmEnabled = m.groundEnabled = m.metEnabled = true;
+        m.c0Db = 2.0;
+        const en::PredictionResult r = en::predictLevel(m, 100.0, 1.2);
+        // A_atm = α·(100 − 10)、A_gr(10 m) = 0 なので 4.46、C_met(10 m) = 0 なので 1.66
+        const double aAtm = 90.0 * 2.7910897620496478e-3;
+        check(std::fabs(r.aAtmDb - aAtm) < 1e-9 && std::fabs(r.aGrDb - 4.46) < 1e-9
+                  && std::fabs(r.cMetDb - 1.66) < 1e-9
+                  && std::fabs(r.levelDb - (60.0 - aAtm - 4.46 - 1.66)) < 1e-9,
+              "outdoor: L = Lref - A_div - A_atm - A_gr - C_met relative to the reference");
+        // 基準距離では新しい項はすべて 0 (L_ref に含まれている)
+        const en::PredictionResult r0 = en::predictLevel(m, 10.0, 1.2);
+        check(std::fabs(r0.levelDb - 80.0) < 1e-9,
+              "outdoor: at the reference distance the level is the reference level");
+        // 距離に対して単調 → 等レベル距離の二分探索が使える
+        const double d55 = en::distanceForLevel(m, 55.0, 1.2, 0.5, 5000.0);
+        check(d55 > 0.0 && std::fabs(en::predictLevel(m, d55, 1.2).levelDb - 55.0) < 1e-6,
+              "outdoor: the 55 dB distance is found with all terms on");
+        // 障壁の陰では A_bar = D_z − A_gr (二重計上しない)
+        m.barrierEnabled = true;
+        m.barDistM = 5.0;
+        m.barHeightM = 3.0;
+        const en::PredictionResult rb = en::predictLevel(m, 100.0, 1.2);
+        check(rb.barrier.shadow
+                  && std::fabs(rb.aBarDb - std::max(0.0, rb.barrier.attenDb - 4.46)) < 1e-9,
+              "outdoor: behind a barrier A_bar = D_z - A_gr (ISO 9613-2 7.4)");
+    }
 }
 
 // ── 集束超音波の軸上音場 (src/acoustics/core/FocusedField) ──────────────────
@@ -21880,6 +22111,80 @@ static void testAnalysisGroups()
     }
 }
 
+// ── 公差タブの要因表の編集 (.ofdx "tolerance.sources") ──────────────────────
+static void testToleranceSources()
+{
+    g_file = "tolerance-sources";
+
+    // 1) 既定は空 — .ofd も .ofdx もキーを書かない (従来の出力のまま)
+    {
+        Project p;
+        check(p.toleranceSources().isEmpty(), "tolsrc: default list is empty");
+        const QString base = OfdIO::serialize(p);
+        ToleranceSource t;
+        t.domain = "em"; t.key = "tol_i_epsr"; t.center = 0.1; t.spread = 0.2;
+        p.toleranceSources().push_back(t);
+        check(OfdIO::serialize(p) == base, "tolsrc: edits keep .ofd output byte-identical");
+
+        QTemporaryFile empty;
+        empty.setFileTemplate(QDir::tempPath() + "/ofdx_tol_empty_XXXXXX.ofdx");
+        if (empty.open()) {
+            Project q;
+            check(OfdxIO::save(empty.fileName(), q), "tolsrc empty ofdx save");
+            QFile jf(empty.fileName());
+            check(jf.open(QIODevice::ReadOnly), "tolsrc empty ofdx reopen");
+            const QJsonObject root = QJsonDocument::fromJson(jf.readAll()).object();
+            check(!root.contains("tolerance"), "tolsrc: no tolerance key when nothing is edited");
+        }
+    }
+    // 2) ラウンドトリップ
+    {
+        Project p1;
+        ToleranceSource a;
+        a.domain = "em"; a.key = "tol_i_epsr"; a.enabled = true; a.center = 0.02; a.spread = 0.07;
+        ToleranceSource b;
+        b.domain = "acoustic"; b.key = "tol_i_room"; b.enabled = false; b.center = -1.5; b.spread = 3.0;
+        p1.toleranceSources() = { a, b };
+        QTemporaryFile f;
+        f.setFileTemplate(QDir::tempPath() + "/ofdx_tol_XXXXXX.ofdx");
+        if (f.open()) {
+            check(OfdxIO::save(f.fileName(), p1), "tolsrc ofdx save");
+            Project p2;
+            check(OfdxIO::load(f.fileName(), p2), "tolsrc ofdx load");
+            const QVector<ToleranceSource> &r = p2.toleranceSources();
+            check(r.size() == 2 && r[0].domain == "em" && r[0].key == "tol_i_epsr"
+                      && r[0].enabled && nearlyEq(r[0].center, 0.02) && nearlyEq(r[0].spread, 0.07)
+                      && r[1].domain == "acoustic" && r[1].key == "tol_i_room" && !r[1].enabled
+                      && nearlyEq(r[1].center, -1.5) && nearlyEq(r[1].spread, 3.0),
+                  "tolsrc: rows round-trip");
+            QFile jf(f.fileName());
+            check(jf.open(QIODevice::ReadOnly), "tolsrc ofdx reopen");
+            const QJsonObject root = QJsonDocument::fromJson(jf.readAll()).object();
+            check(root.value("tolerance").toObject().value("sources").toArray().size() == 2
+                      && root.contains("optical") && root.contains("acoustic"),
+                  "tolsrc: tolerance.sources written next to the existing sections");
+        }
+    }
+    // 3) 旧 .ofdx (tolerance キー無し) を読むと空のまま。clear() でも空に戻る
+    {
+        Project p;
+        ToleranceSource t;
+        t.domain = "em"; t.key = "x";
+        p.toleranceSources().push_back(t);
+        p.clear();
+        check(p.toleranceSources().isEmpty(), "tolsrc: clear() drops the edits");
+        QTemporaryFile old;
+        old.setFileTemplate(QDir::tempPath() + "/ofdx_tol_old_XXXXXX.ofdx");
+        if (old.open()) {
+            old.write("{ \"schemaVersion\": \"1.0\", \"domain\": \"em\" }");
+            old.flush();
+            Project q;
+            check(OfdxIO::load(old.fileName(), q) && q.toleranceSources().isEmpty(),
+                  "tolsrc: a legacy .ofdx without the key leaves the list empty");
+        }
+    }
+}
+
 // ── メッシュ細分化領域 (.ofdx "geometry.refine_regions") ────────────────────
 static void testRefineRegions()
 {
@@ -22543,6 +22848,33 @@ static void testMeshRefine()
         zero.divs  = { 0 };
         check(!refineAxis(zero, {}).valid,
               "meshrefine: a zero-division axis is rejected");
+    }
+
+    // ── 精度スライダ → メッシュ (refineToMaxSpacing) ─────────────────────
+    {
+        MeshAxis two;
+        two.nodes = { 0.0, 0.1, 0.3 };
+        two.divs  = { 10, 4 };   // セル幅 0.01 と 0.05
+        // 0.02 以下へ: 細かい方 (0.01) は残し、粗い方を 0.2/0.02 = 10 分割へ
+        const MeshRefineResult r = refineToMaxSpacing(two, 0.02);
+        check(r.valid && r.axis.nodes == two.nodes
+                  && r.axis.divs == QVector<int>({ 10, 10 })
+                  && r.cellsBefore == 14 && r.cellsAfter == 20 && r.spansApplied == 1,
+              "meshrefine: max spacing refines only the coarse segment, nodes kept");
+        check(std::fabs(r.maxStepRatio - 2.0) < 1e-12
+                  && std::fabs(r.minSpacingAfter - 0.01) < 1e-15,
+              "meshrefine: max spacing reports the neighbour ratio and smallest cell");
+        // 割り切れる長さで 1 つ余分に増えない (0.1 / 0.01 は浮動小数で 10.000…2)
+        check(refineToMaxSpacing(uni, 0.1).axis.divs == QVector<int>({ 10 })
+                  && refineToMaxSpacing(two, 0.01).axis.divs == QVector<int>({ 10, 20 }),
+              "meshrefine: an exact division does not add a cell");
+        // 既に十分細かければ入力のまま (ビット等価)、粗くはしない
+        check(sameAxis(refineToMaxSpacing(two, 0.5).axis, two)
+                  && refineToMaxSpacing(two, 0.5).cellsAfter == 14,
+              "meshrefine: max spacing never coarsens");
+        check(!refineToMaxSpacing(two, 0.0).valid && !refineToMaxSpacing(two, -1).valid
+                  && !refineToMaxSpacing(MeshAxis(), 0.01).valid,
+              "meshrefine: max spacing rejects a non-positive spacing or empty axis");
     }
 }
 
@@ -24664,6 +24996,35 @@ static void testFlankingTransmission()
     }
 }
 
+// ── 素床の床衝撃音の予測 (core/ImpactSound, EN 12354-2 附属書 B) ─────────────
+// 判定は式そのものの代数: m' = 100 で 164 − 70 = 94 dB、面密度が 10 倍で
+// 35 dB 下がる。範囲 (100〜600 kg/m²) の端、タブが RC スラブで出す値。
+static void testImpactSound()
+{
+    g_file = "impact";
+    namespace im = ofd::impact;
+    auto approx = [](double a, double b, double tol) { return std::fabs(a - b) <= tol; };
+    const im::BareFloor b100 = im::bareFloorLnw(100.0);
+    check(b100.valid && b100.inRange && approx(b100.lnEqW_dB, 94.0, 1e-12),
+          "impact: m' = 100 kg/m2 gives 164 - 70 = 94 dB");
+    const im::BareFloor b1000 = im::bareFloorLnw(1000.0);
+    check(b1000.valid && !b1000.inRange && approx(b1000.lnEqW_dB, 59.0, 1e-12),
+          "impact: ten times the mass is 35 dB lower (and out of range)");
+    check(im::bareFloorLnw(600.0).inRange && !im::bareFloorLnw(600.001).inRange
+              && !im::bareFloorLnw(99.999).inRange,
+          "impact: the fitted range is 100 to 600 kg/m2");
+    check(!im::bareFloorLnw(0.0).valid && !im::bareFloorLnw(-5.0).valid
+              && !im::bareFloorLnw(std::nan("")).valid,
+          "impact: a non-positive or NaN mass is rejected");
+    check(approx(im::surfaceMass(150.0, 2300.0), 345.0, 1e-12)
+              && approx(im::surfaceMass(200.0, 2300.0), 460.0, 1e-12),
+          "impact: surface mass is thickness times density");
+    // 手計算 (PowerShell): 164 − 35·log10(345) = 75.1763316724354、460 → 70.8034758911449
+    check(approx(im::bareFloorLnw(345.0).lnEqW_dB, 75.1763316724354, 1e-12)
+              && approx(im::bareFloorLnw(460.0).lnEqW_dB, 70.8034758911449, 1e-12),
+          "impact: RC 150 / 200 mm slabs by hand");
+}
+
 // ── 微分なし最適化 PSO / GA (core/Optimizer) ───────────────────────────────
 // 判定は **最適解が解析的に分かっているテスト関数**との比較。数値の丸写しでは
 // なく「箱の中でランダムに取ると数十のオーダーの値が、4 桁以上落ちて既知の
@@ -24914,6 +25275,73 @@ static void testOptimizer()
         check(opt.generation() == 0 && !opt.hasBest(),
               "optimizer: a mismatched number of results does not advance the "
               "run");
+    }
+
+    // ── ベイズ最適化 (GP + EI) ────────────────────────────────────────────
+    {
+        // 1 世代目はラテン超方格: 各変数の 8 区画に 1 点ずつ、1 点目は初期値
+        std::vector<op::Variable> vars(2);
+        for (op::Variable &v : vars) { v.lo = -1.0; v.hi = 3.0; }
+        vars[1].init = 0.5; vars[1].hasInit = true;
+        op::Options o;
+        o.method = op::Method::Bayesian; o.population = 8; o.generations = 3;
+        op::Optimizer opt(vars, o);
+        check(opt.valid() && opt.ask().size() == 8, "optimizer: Bayesian starts with a batch of P");
+        bool strat = true;
+        for (int j = 0; j < 2; ++j) {
+            std::vector<int> seen(8, 0);
+            for (int i = (j == 1 ? 1 : 0); i < 8; ++i) {
+                const int cell = int((opt.ask()[size_t(i)][size_t(j)] + 1.0) / 0.5);
+                if (cell < 0 || cell > 7) strat = false; else ++seen[size_t(cell)];
+            }
+            for (int s : seen) if (s > 1) strat = false;
+        }
+        check(strat, "optimizer: Bayesian initial design is a Latin hypercube");
+        check(opt.ask()[0][1] == 0.5, "optimizer: Bayesian uses the initial value as the first point");
+        // 全点 NaN の世代のあとも、箱の中の点を出し続ける
+        opt.tell(std::vector<double>(8, std::numeric_limits<double>::quiet_NaN()));
+        bool inBox = opt.ask().size() == 8;
+        for (const auto &p : opt.ask())
+            for (double x : p) inBox = inBox && x >= -1.0 && x <= 3.0;
+        check(inBox && !opt.hasBest(), "optimizer: Bayesian survives an all-NaN batch");
+    }
+    {
+        // sphere 3 変数を 4 点 × 10 世代 (40 回) で。同じ 40 回のラテン超方格
+        // (1 世代 × 40 点 = 代理モデルを使わない) より桁で良くなる
+        RunOut bo, lhs;
+        sweep(op::Method::Bayesian, 3, -5.0, 5.0, 4, 10, false, 7, sphere, &bo);
+        sweep(op::Method::Bayesian, 3, -5.0, 5.0, 40, 1, false, 7, sphere, &lhs);
+        check(bo.hasBest && bo.inBounds && bo.monotone && bo.evaluations == 40,
+              "optimizer: Bayesian stays in the box and never worsens the best");
+        check(bo.best < 0.05 && bo.best < 0.1 * lhs.best,
+              "optimizer: Bayesian beats the same budget of space filling on sphere");
+        // 同じ seed なら同じ列 (再現性)
+        RunOut again;
+        sweep(op::Method::Bayesian, 3, -5.0, 5.0, 4, 10, false, 7, sphere, &again);
+        check(again.x == bo.x && again.best == bo.best,
+              "optimizer: Bayesian is deterministic for a given seed");
+        // 最大化: −sphere の最大は 0
+        RunOut mx;
+        sweep(op::Method::Bayesian, 2, -5.0, 5.0, 4, 8, true, 11,
+              [&](const std::vector<double> &x) { return -sphere(x); }, &mx);
+        check(mx.hasBest && mx.best > -0.05 && mx.monotone,
+              "optimizer: Bayesian maximizes when asked");
+        // 多峰 (Branin 型ではなく 1 変数の多峰): f = sin(3x) + 0.3 x²、[-3, 3] の
+        // 大域最小は x ≈ −0.491 (f ≈ −0.923、0.0001 刻みの総当たり)。局所解 x ≈ 1.53 (f ≈ −0.29) に捕まらない
+        RunOut mm;
+        sweep(op::Method::Bayesian, 1, -3.0, 3.0, 3, 8, false, 3,
+              [](const std::vector<double> &x) { return std::sin(3.0 * x[0]) + 0.3 * x[0] * x[0]; },
+              &mm);
+        check(mm.hasBest && mm.best < -0.9 && std::fabs(mm.x[0] + 0.491) < 0.05,
+              "optimizer: Bayesian finds the global minimum of a 1-D multimodal function");
+        // 一部が NaN でも進む
+        RunOut nn;
+        sweep(op::Method::Bayesian, 2, -5.0, 5.0, 4, 6, false, 5,
+              [&](const std::vector<double> &x) {
+                  return x[0] > 3.0 ? std::numeric_limits<double>::quiet_NaN() : sphere(x);
+              }, &nn);
+        check(nn.hasBest && nn.inBounds && nn.best < 0.5,
+              "optimizer: Bayesian keeps going when some points fail (NaN)");
     }
 }
 
@@ -34135,6 +34563,7 @@ int main(int argc, char *argv[])
     testMeshDiagnostics();
     testMeshAxes();
     testRefineRegions();
+    testToleranceSources();
     testEmcStandards();
     testLumpedRlc();
     testReflection();
@@ -34162,6 +34591,7 @@ int main(int argc, char *argv[])
     testTouchstoneToCsv();
     testOptimizer();
     testFlankingTransmission();
+    testImpactSound();
     testTransmissionLine();
     testReceiverNoise();
     testTidy3dExportOptions();

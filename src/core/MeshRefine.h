@@ -52,6 +52,14 @@ struct MeshRefineResult {
 MeshRefineResult refineAxis(const MeshAxis &axis,
                             const QVector<RefineSpan> &spans);
 
+// 区間のセル幅が maxSpacing [m] を超えるところだけ分割数を増やす
+// (分割数 = max(元の分割数, ceil(区間長 / maxSpacing)))。節点は変えない。
+// **細かくするだけで粗くはしない** — 利用者が局所的に細かくした区間を
+// 消さないため。ソルバー設定タブの精度スライダ (1 波長の分割数) から
+// メッシュを作り直すのに使う。maxSpacing が正でない / axis が不正なら
+// valid = false。どの区間も既に十分細かければ入力をそのまま返す。
+MeshRefineResult refineToMaxSpacing(const MeshAxis &axis, double maxSpacing);
+
 } // namespace ofd
 
 #endif // OFD_CORE_MESHREFINE_H

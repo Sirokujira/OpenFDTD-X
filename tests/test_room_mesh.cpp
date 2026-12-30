@@ -14,6 +14,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPixmap>
 #include <QPlainTextEdit>
@@ -223,6 +224,42 @@ static void solverRuns(Project &p, const QString &mock)
     qunsetenv("OFDX_MOCK_OLD_SOLVER");
     check(run("acs_hy_runhigh") && QFile::exists(dir + "hybrid_ga/rir.wav"),
           "high band only: the result is kept");
+
+    // solver.log の注意は画面のログと状態欄に出る (無ければ出ない)
+    const QString note = I18n::tr("acs_warn_count").section('%', 0, 0);
+    check(!shows("warning: mock") && !shows(note), "no warning: nothing is shown");
+    qputenv("OFDX_MOCK_WARNING", "1");
+    p.operaAcoustic().rirPath.clear();
+    p.touch();
+    auto *cross = tab.findChild<QLineEdit *>("hyCross");
+    check(cross != nullptr, "the crossover field exists");
+    if (!cross) return;
+    cross->setText("500");
+    // 一括 : 2 本 → 合成 (別スレッド) → 可聴化の RIR
+    const QString mixed = dir + "hybrid_fdtd/hybrid_rir.wav";
+    check(run("acs_hy_runall") && QFile::exists(mixed)
+          && p.operaAcoustic().rirPath == mixed && shows("warning: mock")
+          && shows(I18n::tr("acs_warn_count").arg(2)),
+          "both bands: the combined result is used and the warnings are counted");
+    qunsetenv("OFDX_MOCK_WARNING");
+    // 合成の途中で入力が変わったら使わない
+    QFile::remove(mixed);
+    auto *mix = buttonIn(&tab, "acs_hy_run");
+    mix->click();
+    check(!mix->isEnabled() && !buttonIn(&tab, "acs_run")->isEnabled()
+          && !buttonIn(&tab, "acs_hy_runall")->isEnabled(),
+          "nothing else can start while combining");
+    cross->setText("600");
+    QElapsedTimer t;
+    t.start();
+    while (!mix->isEnabled() && t.elapsed() < 30000) {
+        QThread::msleep(5);
+        QApplication::processEvents();
+    }
+    check(mix->isEnabled() && !QFile::exists(mixed) && shows(I18n::tr("acs_hy_stale")),
+          "a change while combining: the result is thrown away");
+    check(run("acs_hy_run") && QFile::exists(mixed) && !shows(I18n::tr("acs_hy_stale")),
+          "and combining again works");
     qunsetenv("OPENFDTD_ACOUSTICS_HOME");
 }
 
@@ -249,7 +286,7 @@ static void inMainWindow(const roommesh::Mesh &mesh)
     project->touch();
     sec->refresh();
     view->setDomain(Domain::Acoustic);
-    view->setSolidMode(true);
+    view->setViewStyle(ViewStyle::Solid);
     view->grab();                                  // 1 回目は大きさが決まるだけ
     const QImage a = view->grab().toImage();
     table->selectRow(0);

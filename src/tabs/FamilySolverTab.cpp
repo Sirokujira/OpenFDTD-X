@@ -522,10 +522,16 @@ void FamilySolverTab::refreshStfElectrodes()
         // 形状名は共通キー (ge_shape_<code>) を使う。外接直方体の寸法を添える。
         const QString shape =
             I18n::tr(QStringLiteral("ge_shape_%1").arg(g.shape));
+        double len[3];
+        for (int a = 0; a < 3; ++a) {
+            double lo, hi;
+            g.bounds(a, &lo, &hi);
+            len[a] = hi - lo;
+        }
         const QString size = QStringLiteral("%1 × %2 × %3 m")
-            .arg(g.g[1] - g.g[0], 0, 'g', 3)
-            .arg(g.g[3] - g.g[2], 0, 'g', 3)
-            .arg(g.g[5] - g.g[4], 0, 'g', 3);
+            .arg(len[0], 0, 'g', 3)
+            .arg(len[1], 0, 'g', 3)
+            .arg(len[2], 0, 'g', 3);
         m_stfElectrodes->setItem(r, 3,
             new QTableWidgetItem(shape + "  " + size));
     }
